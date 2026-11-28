@@ -19,9 +19,12 @@ compare coding-agent Configurations on reproducible repository-editing Tasks.
 Results stay local unless the user explicitly exports them. Inference still
 connects to Copilot services; local storage does not mean offline inference.
 
-Task execution uses Linux containers through the native
-`Microsoft.WSL.Containers` API, not a Docker Desktop dependency. Windows-only
-projects and native Windows task execution are outside version 1.
+Each Task selects a Linux or Windows environment. Linux Tasks run in Linux
+containers through the native `Microsoft.WSL.Containers` API, not a Docker
+Desktop dependency. Windows Tasks run in a Windows process sandbox through MXC
+ProcessContainer, and remain blocked until their protections are proven. See
+[ADR 0001](./adr/0001-windows-and-linux-task-environments.md). Windows
+containers and Windows Sandbox are outside version 1.
 
 ## Decision tree
 
@@ -31,6 +34,7 @@ technical gates are recorded in the [specification](./spec.md).
 * Local Windows application
   * WinUI 3, C#/.NET, and the official Copilot SDK
   * Native WSL container integration for Linux task execution
+  * MXC ProcessContainer for Windows task execution, once proven
   * Explicit sign-in, local history, and user-initiated exports
 * Reproducible coding Tasks
   * Fixed project snapshot, prompt, environment, and resource limits
@@ -51,7 +55,9 @@ Each Task specifies:
 
 * A local Git repository and explicit starting commit
 * The coding prompt and predefined acceptance checks
-* A Linux container image or build recipe and dependency setup commands
+* Its environment: a Linux container image or build recipe, or a Windows
+  process sandbox with a declared host toolchain, plus dependency setup
+  commands
 * CPU, memory, and other applicable execution resource limits
 * Evaluation commands and their independent time limit
 * Any explicitly supplied initial contextual inputs
@@ -61,7 +67,9 @@ feature or fix a bug by editing the Task's disposable project copy, not the
 original repository.
 
 Resolve container images to immutable digests and record the prepared
-environment identity. Complete dependency setup outside timed agent execution.
+environment identity. For Windows Tasks, record the toolchain identity and
+versions, and show that they are not pinned like an image digest.
+Complete dependency setup outside timed agent execution.
 Every competitor receives the same starting project snapshot and prepared
 environment for a given Task.
 
@@ -301,6 +309,9 @@ Before full application development, prove the following together on Windows:
    durable capture of ephemeral events.
 1. Protected-check Evaluation against resulting code in a separate clean
    environment.
+1. For Windows Tasks, the same guarantees through MXC ProcessContainer,
+   including host-file, credential, network, and termination negative tests.
+   Linux Task feasibility does not depend on this item.
 
 Microsoft documents WSL container support starting with WSL 2.9.3 and provides
 the C# `Microsoft.WSL.Containers` API. This establishes API availability, not
