@@ -17,4 +17,7 @@ That guide also describes the [isolated Copilot Run](src/WslContainerFeasibility
 console harness, private token entry, and billable-work confirmation.
 
 The separate [MXC WSLC Evaluation spike](src/MxcWslcFeasibility/README.md)
-compares the packaged MXC policy/SDK layer with the native WSL baseline.
+compares the packaged MXC policy/SDK layer with the native WSL baseline. The
+[MXC MicroVM Evaluation spike](src/MxcMicroVmFeasibility/README.md) tries the
+same synthetic Evaluation in MXC's experimental per-Evaluation MicroVM. It is
+currently blocked before sample execution by the guest's capability boundary.

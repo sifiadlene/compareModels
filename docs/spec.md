@@ -24,7 +24,9 @@ to understand the results without overstating Correctness or actual spend.
 ## Solution
 
 Provide a single-user WinUI 3 desktop application using C#/.NET, the official
-GitHub Copilot SDK, and native WSL containers for Linux task execution.
+GitHub Copilot SDK, native WSL containers for Linux task execution, and MXC
+ProcessContainer for Windows task execution once its protections are proven
+([ADR 0001](./adr/0001-windows-and-linux-task-environments.md)).
 
 Users define reproducible Tasks and reusable Configurations, select model
 strategies including Auto and Fusion when supported, and launch repeated,
@@ -59,7 +61,8 @@ unsandboxed fallback.
 7. As a developer, I want to supply a coding prompt and acceptance checks, so
    that Task success is defined before any competitor attempts it.
 8. As a developer, I want to supply a Linux container image or build recipe,
-   so that Tasks have the dependencies their projects require.
+   or a Windows process sandbox with a declared toolchain, so that Tasks have
+   the dependencies their projects require.
 9. As a developer, I want prepared environments pinned to recorded image
    digests, so that mutable image tags do not silently change the experiment.
 10. As a developer, I want to declare setup commands and resource limits, so
@@ -200,7 +203,11 @@ unsandboxed fallback.
 * Build a Windows-only WinUI 3 application using C#/.NET and the Windows App
   SDK. WPF is not the selected UI framework.
 * Use the official .NET Copilot SDK and native
-  `Microsoft.WSL.Containers` integration. Do not require Docker Desktop.
+  `Microsoft.WSL.Containers` integration for Linux Tasks. Do not require
+  Docker Desktop.
+* Run Windows Tasks only through MXC ProcessContainer, selected explicitly.
+  Never fall back to another backend, environment kind, or unsandboxed path.
+  Windows Tasks remain blocked until their feasibility tests pass.
 * Separate desktop presentation from the public Comparison workflow. That
   workflow is the primary behavioral contract for orchestration, terminal
   outcomes, persisted evidence, and exports.
@@ -231,8 +238,10 @@ unsandboxed fallback.
   timeout, cancelled, and interrupted must remain distinguishable from
   acceptance-check outcomes and Evaluation infrastructure failures.
 * Resolve container images to immutable digests and record the prepared
-  environment identity. Do not claim that a pinned snapshot makes
-  nondeterministic inference or external services reproducible.
+  environment identity. For Windows Tasks, record the toolchain identity and
+  versions, and show that they are not pinned like an image digest. Do not
+  claim that a pinned snapshot makes nondeterministic inference or external
+  services reproducible.
 
 ### Capabilities and external access
 
@@ -398,6 +407,9 @@ prove:
   built-in tools, and local or remote MCP
 * Actual descendant-process termination after cancellation and timeout
 * Separate clean Evaluation with protected acceptance checks
+* For Windows Tasks, MXC ProcessContainer execution with the same host-file,
+  credential, network, termination, and protected-Evaluation guarantees,
+  proven by negative tests
 * Real telemetry availability and attribution, including unavailable fields
   and strategy-dependent behavior
 
@@ -421,7 +433,8 @@ not duplicated through every UI control.
 * Application implementation under this documentation-only authorization
 * A WPF frontend or browser-based desktop shell
 * Docker Desktop as a prerequisite
-* Native Windows task execution, Windows containers, and Windows-only projects
+* Windows containers, Windows Sandbox, and native Windows task execution
+  outside MXC ProcessContainer
 * Automatic environment support for arbitrary languages or repositories
 * Unsandboxed task execution or inherited host configuration
 * Interactive coaching, mid-Run approval, and automatic patch application from

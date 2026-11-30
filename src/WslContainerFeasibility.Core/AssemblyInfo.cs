@@ -6,3 +6,5 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("IsolatedCopilotRun.Tests")]
 [assembly: InternalsVisibleTo("MxcWslcFeasibility")]
 [assembly: InternalsVisibleTo("MxcWslcFeasibility.Tests")]
+[assembly: InternalsVisibleTo("MxcMicroVmFeasibility")]
+[assembly: InternalsVisibleTo("MxcMicroVmFeasibility.Tests")]
