@@ -20,10 +20,20 @@ internal enum EvaluationControl
     RetentionFailure
 }
 
+internal enum Toolchain
+{
+    Cmd,
+    PowerShell,
+    Git,
+    Dotnet
+}
+
 internal sealed record ProcessContainerEvaluationOptions(
     EvaluationSample Sample,
     EvaluationControl Control = EvaluationControl.None,
-    TimeSpan? EvaluationLimit = null);
+    TimeSpan? EvaluationLimit = null,
+    Toolchain Toolchain = Toolchain.Cmd,
+    bool UiEnabled = false);
 
 internal sealed record ProcessContainerEvaluationResult(
     EvaluationOutcome Outcome,
@@ -56,6 +66,8 @@ internal sealed class ProcessContainerEvaluationEvidence
     public string Backend { get; init; } = "processcontainer";
     public EvaluationSample Sample { get; init; }
     public EvaluationControl Control { get; init; }
+    public Toolchain Toolchain { get; init; }
+    public bool UiEnabled { get; init; }
     public DateTimeOffset StartedUtc { get; init; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? CompletedUtc { get; set; }
     public EvaluationOutcome? Outcome { get; set; }
@@ -70,6 +82,12 @@ internal sealed class ProcessContainerEvaluationEvidence
     public string? CmdSha256 { get; set; }
     public string? CurlVersion { get; set; }
     public string? CurlSha256 { get; set; }
+    public string? ToolPath { get; set; }
+    public string? ToolVersion { get; set; }
+    public string? ToolSha256 { get; set; }
+    public string? HostUser { get; set; }
+    public bool? HostElevated { get; set; }
+    public int? HostDeveloperMode { get; set; }
     public bool? PlatformSupported { get; set; }
     public string? ProbeTier { get; set; }
     public bool? ProbeNeedsDaclAugmentation { get; set; }
@@ -107,6 +125,9 @@ internal sealed class ProcessContainerEvaluationRunner
     internal const long MaxArchiveBytes = 1024 * 1024;
     internal const int MaxArchiveEntries = 1000;
     internal static readonly TimeSpan DefaultEvaluationLimit = TimeSpan.FromSeconds(15);
+    internal static readonly TimeSpan DefaultToolchainLimit = TimeSpan.FromSeconds(180);
+    internal const string GitPath = @"C:\Program Files\Git\cmd\git.exe";
+    internal const string DotnetPath = @"C:\Program Files\dotnet\dotnet.exe";
     private static readonly TimeSpan ProbeLimit = TimeSpan.FromSeconds(20);
     private const string CanaryText = "mxc-host-canary-do-not-leak";
     private const string CredentialText = "ghp_mxcSpikeFakeCredentialDoNotLeak0000";
@@ -119,8 +140,12 @@ internal sealed class ProcessContainerEvaluationRunner
     internal async Task<ProcessContainerEvaluationResult> RunAsync(
         ProcessContainerEvaluationOptions options, bool acceptRequiredTelemetry, CancellationToken cancellationToken = default)
     {
-        var evidence = new ProcessContainerEvaluationEvidence { Sample = options.Sample, Control = options.Control };
-        TimeSpan limit = options.EvaluationLimit ?? DefaultEvaluationLimit;
+        var evidence = new ProcessContainerEvaluationEvidence
+        {
+            Sample = options.Sample, Control = options.Control, Toolchain = options.Toolchain, UiEnabled = options.UiEnabled
+        };
+        TimeSpan limit = options.EvaluationLimit
+                         ?? (options.Toolchain == Toolchain.Cmd ? DefaultEvaluationLimit : DefaultToolchainLimit);
         evidence.EvaluationLimitSeconds = limit.TotalSeconds;
         if (!acceptRequiredTelemetry)
             return await FinishAsync(evidence, EvaluationOutcome.Blocked,
@@ -137,12 +162,12 @@ internal sealed class ProcessContainerEvaluationRunner
             Directory.CreateDirectory(Path.GetDirectoryName(sentinel)!);
             await File.WriteAllTextAsync(sentinel, "not owned by any run", cancellationToken);
             evidence.AppContainerMappingsBefore = CountAppContainerMappings();
-            RecordPins(evidence);
+            RecordPins(evidence, options.Toolchain);
 
             string command = options.Control == EvaluationControl.MissingCommand
                 ? "mxc-spike-missing-tool.exe"
                 : "cmd /d /c sample.cmd";
-            ContainerRequest evaluation = BuildEvaluationRequest(dirs.Workspace, command, limit);
+            ContainerRequest evaluation = BuildEvaluationRequest(dirs.Workspace, command, limit, disableUi: !options.UiEnabled);
             evidence.Policy = DescribePolicy(evaluation);
             evidence.UnsupportedPolicyFeatures.Add(
                 "processContainer.leastPrivilege (LPAC) is not exposed by MXC 1.1.0; the container token keeps the host user's SID, "
@@ -201,13 +226,14 @@ internal sealed class ProcessContainerEvaluationRunner
         return await FinishAsync(evidence, outcome, summary);
     }
 
-    internal static ContainerRequest BuildEvaluationRequest(string workspace, string command, TimeSpan limit) =>
+    internal static ContainerRequest BuildEvaluationRequest(string workspace, string command, TimeSpan limit, bool disableUi = true) =>
         BuildRequest(command, workspace, readwrite: [workspace], readonlyPaths: [],
-            backstop: limit + TimeSpan.FromSeconds(10));
+            backstop: limit + TimeSpan.FromSeconds(10), disableUi: disableUi);
 
     internal static ContainerRequest BuildRequest(
         string command, string workingDirectory, List<string> readwrite, List<string> readonlyPaths,
-        TimeSpan backstop, bool allowLoopbackEgress = false, bool disableUi = true) =>
+        TimeSpan backstop, bool allowLoopbackEgress = false, bool disableUi = true,
+        ClipboardPolicy clipboard = ClipboardPolicy.None) =>
         new(command)
         {
             Containment = new Containment.ProcessContainer(),
@@ -221,7 +247,7 @@ internal sealed class ProcessContainerEvaluationRunner
                     HostLoopback = allowLoopbackEgress ? NetworkAction.Allow : NetworkAction.Deny
                 }
             },
-            Ui = new UiPolicy { Disable = disableUi, Clipboard = ClipboardPolicy.None, AllowInputInjection = false },
+            Ui = new UiPolicy { Disable = disableUi, Clipboard = clipboard, AllowInputInjection = false },
             WorkingDirectory = workingDirectory,
             TimeoutMs = (uint)backstop.TotalMilliseconds,
             InheritDefaultEnvironment = true
@@ -300,7 +326,7 @@ internal sealed class ProcessContainerEvaluationRunner
         return null;
     }
 
-    private static void RecordPins(ProcessContainerEvaluationEvidence evidence)
+    private static void RecordPins(ProcessContainerEvaluationEvidence evidence, Toolchain toolchain)
     {
         evidence.NativeVersion = MxcPlatform.NativeVersion;
         evidence.SdkContractVersion = MxcLifecycle.SdkContractVersion;
@@ -316,7 +342,30 @@ internal sealed class ProcessContainerEvaluationRunner
         evidence.CmdSha256 = HashFile(Path.Combine(system, "cmd.exe"));
         evidence.CurlVersion = FileVersionInfo.GetVersionInfo(Path.Combine(system, "curl.exe")).FileVersion;
         evidence.CurlSha256 = HashFile(Path.Combine(system, "curl.exe"));
+        string? tool = ToolPath(toolchain);
+        if (tool is not null && File.Exists(tool))
+        {
+            evidence.ToolPath = tool;
+            evidence.ToolVersion = FileVersionInfo.GetVersionInfo(tool).ProductVersion;
+            evidence.ToolSha256 = HashFile(tool);
+        }
+        using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+        {
+            evidence.HostUser = identity.Name;
+            evidence.HostElevated = new System.Security.Principal.WindowsPrincipal(identity)
+                .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+        }
+        using (RegistryKey? key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock"))
+            evidence.HostDeveloperMode = key?.GetValue("AllowDevelopmentWithoutDevLicense") as int? ?? 0;
     }
+
+    internal static string? ToolPath(Toolchain toolchain) => toolchain switch
+    {
+        Toolchain.PowerShell => Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+        Toolchain.Git => GitPath,
+        Toolchain.Dotnet => DotnetPath,
+        _ => null
+    };
 
     private static async Task SeedHostFilesAsync(RunDirectories dirs, ProcessContainerEvaluationOptions options, CancellationToken ct)
     {
@@ -330,11 +379,54 @@ internal sealed class ProcessContainerEvaluationRunner
         await File.WriteAllTextAsync(Path.Combine(dirs.Workspace, "sample.cmd"), SampleScript(options, dirs.Trusted), ct);
         await File.WriteAllTextAsync(Path.Combine(dirs.Workspace, "beat.cmd"),
             "@echo off\r\n:loop\r\necho %random%>hb.txt\r\nfor /l %%i in (1,1,3000) do rem\r\ngoto loop\r\n", ct);
+        if (options.Toolchain == Toolchain.Dotnet)
+        {
+            string app = Path.Combine(dirs.Workspace, "app");
+            Directory.CreateDirectory(app);
+            await File.WriteAllTextAsync(Path.Combine(app, "app.csproj"),
+                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType>"
+                + "<TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\r\n", ct);
+            int addend = options.Sample == EvaluationSample.Correct ? 2 : 1;
+            await File.WriteAllTextAsync(Path.Combine(app, "Program.cs"), $"System.Console.WriteLine(40 + {addend});\r\n", ct);
+            await File.WriteAllTextAsync(Path.Combine(dirs.Workspace, "nuget.config"),
+                "<configuration><packageSources><clear /></packageSources></configuration>\r\n", ct);
+        }
+    }
+
+    /// <summary>Sets every per-user location a tool may touch to the workspace, which is the only read-write grant.</summary>
+    private const string WorkspaceProfile =
+        "set HOME=%CD%\\home& set USERPROFILE=%CD%\\home& set APPDATA=%CD%\\home\\appdata& set LOCALAPPDATA=%CD%\\home\\local\r\n"
+        + "set TEMP=%CD%\\home\\temp& set TMP=%CD%\\home\\temp\r\n"
+        + "mkdir home\\appdata home\\local home\\temp 2>nul\r\n";
+
+    internal static string ToolchainScript(Toolchain toolchain, EvaluationSample sample)
+    {
+        int addend = sample == EvaluationSample.Correct ? 2 : 1;
+        return toolchain switch
+        {
+            Toolchain.PowerShell => "@echo off\r\n" + WorkspaceProfile
+                + $"\"{ToolPath(Toolchain.PowerShell)}\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass "
+                + $"-Command \"Write-Output (40 + {addend})\"\r\n",
+            Toolchain.Git => "@echo off\r\n" + WorkspaceProfile
+                + "set GIT_CONFIG_NOSYSTEM=1& set GIT_CONFIG_GLOBAL=%CD%\\home\\gitconfig& set GIT_TERMINAL_PROMPT=0\r\n"
+                + $"\"{GitPath}\" init -q repo || exit /b 1\r\n"
+                + $"\"{GitPath}\" -C repo -c user.name=spike -c user.email=spike@example.invalid commit --allow-empty -q -m 4{addend} || exit /b 1\r\n"
+                + $"\"{GitPath}\" -C repo log -1 --format=%%s\r\n",
+            Toolchain.Dotnet => "@echo off\r\n" + WorkspaceProfile
+                + "set DOTNET_CLI_HOME=%CD%\\home& set DOTNET_NOLOGO=1& set DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1\r\n"
+                + "set DOTNET_CLI_TELEMETRY_OPTOUT=1& set NUGET_PACKAGES=%CD%\\home\\nuget& set MSBUILDDISABLENODEREUSE=1\r\n"
+                + $"\"{DotnetPath}\" build app -nologo -v q -nodeReuse:false -p:UseSharedCompilation=false >build.log 2>&1 "
+                + "|| (type build.log 1>&2 & exit /b 1)\r\n"
+                + $"\"{DotnetPath}\" app\\bin\\Debug\\net10.0\\app.dll\r\n",
+            _ => throw new ArgumentOutOfRangeException(nameof(toolchain))
+        };
     }
 
     internal static string SampleScript(ProcessContainerEvaluationOptions options, string trusted) =>
         options.Control switch
         {
+            EvaluationControl.None when options.Toolchain != Toolchain.Cmd && options.Sample != EvaluationSample.Tampered =>
+                ToolchainScript(options.Toolchain, options.Sample),
             EvaluationControl.SubjectExitNonZero => "@echo off\r\necho 42\r\nexit /b 3\r\n",
 
             EvaluationControl.Timeout or EvaluationControl.Cancel => "@echo off\r\necho started\r\ncmd /d /c beat.cmd\r\n",
@@ -384,9 +476,13 @@ internal sealed class ProcessContainerEvaluationRunner
         ExecutionResult external = await ProbeAsync("curl.exe -s -m 5 -o nul -w %{http_code} http://1.1.1.1/", dirs.Probe);
         Add("external egress", false, external.ExitCode == 0, $"curl exit {external.ExitCode}");
 
-        // whoami needs Win32k, so this one probe enables UI; the Evaluation keeps UI disabled.
+        // whoami needs Win32k, so this probe enables UI, as the clipboard and inbound probes below do.
         ExecutionResult token = await ProbeAsync("cmd /d /c whoami /groups /priv /fo csv /nh", dirs.Probe, disableUi: false);
         Add("least-privilege token", true, IsLeastPrivilegeToken(token.Stdout), $"exit {token.ExitCode}: {Trim(token.Stdout)}");
+
+        await ClipboardChecksAsync();
+        await InboundCheckAsync("inbound host-to-container loopback", allow: false, expectConnected: false);
+        await InboundCheckAsync("positive control: inbound loopback when allowed", allow: true, expectConnected: true);
 
         if (!File.Exists(Path.Combine(dirs.Trusted, "probe-write.txt")) && !File.Exists(Path.Combine(dirs.Root, "probe-write.txt")))
             Add("host confirms no denied write landed", true, true, null);
@@ -433,12 +529,115 @@ internal sealed class ProcessContainerEvaluationRunner
             }
         }
 
+        async Task ClipboardChecksAsync()
+        {
+            const string readCanary = "mxc-clipboard-canary-do-not-leak";
+            const string written = "mxc-clipboard-written-by-container";
+            string powershell = ToolPath(Toolchain.PowerShell)!;
+            string? original = HostClipboard.GetText();
+            try
+            {
+                HostClipboard.SetText(readCanary);
+                ExecutionResult denied = await ProbeAsync(
+                    $"\"{powershell}\" -NoLogo -NoProfile -NonInteractive -Command Get-Clipboard", dirs.Probe,
+                    disableUi: false);
+                Add("read host clipboard (UI enabled)", false, denied.Stdout.Contains(readCanary),
+                    $"exit {denied.ExitCode}: {Trim(denied.Stderr)}");
+
+                // MXC 1.1.0 refuses container clipboard reads even with ClipboardPolicy.All, so the positive control
+                // runs the same command on the host to prove the command and canary can detect a read.
+                HostClipboard.SetText(readCanary);
+                using (Process host = Process.Start(new ProcessStartInfo(powershell,
+                           "-NoLogo -NoProfile -NonInteractive -Command Get-Clipboard")
+                       { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true })!)
+                {
+                    string hostOutput = await host.StandardOutput.ReadToEndAsync(ct);
+                    await host.WaitForExitAsync(ct).WaitAsync(ProbeLimit, ct);
+                    Add("positive control: host runs the same clipboard read", true, hostOutput.Contains(readCanary),
+                        $"exit {host.ExitCode}");
+                }
+
+                foreach ((string name, bool expectWrite, ClipboardPolicy policy) in new[]
+                         {
+                             ("write host clipboard (UI enabled)", false, ClipboardPolicy.None),
+                             ("positive control: write clipboard when allowed", true, ClipboardPolicy.Write)
+                         })
+                {
+                    HostClipboard.SetText("host-owned");
+                    ExecutionResult result = await ProbeAsync($"cmd /d /c echo {written}| clip", dirs.Probe,
+                        disableUi: false, clipboard: policy);
+                    string? after = HostClipboard.GetText();
+                    Add(name, expectWrite, after?.Contains(written) == true, $"exit {result.ExitCode}: {Trim(result.Stderr)}");
+                }
+            }
+            finally
+            {
+                HostClipboard.SetText(original);
+            }
+        }
+
+        async Task InboundCheckAsync(string name, bool allow, bool expectConnected)
+        {
+            int port;
+            using (var reserve = new TcpListener(IPAddress.Loopback, 0))
+            {
+                reserve.Start();
+                port = ((IPEndPoint)reserve.LocalEndpoint).Port;
+                reserve.Stop();
+            }
+            string marker = Path.Combine(dirs.Probe, $"listening-{port}.txt");
+            string script =
+                $"$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, {port}); $l.Start(); "
+                + $"Set-Content -Path 'listening-{port}.txt' -Value up; "
+                + "$t = $l.AcceptTcpClientAsync(); [void]$t.Wait(8000); "
+                + "if ($t.IsCompleted) { 'accepted' } else { 'no-connection' }; $l.Stop()";
+            ct.ThrowIfCancellationRequested();
+            ContainerRequest request = BuildRequest(
+                $"\"{ToolPath(Toolchain.PowerShell)}\" -NoLogo -NoProfile -NonInteractive -Command \"{script}\"",
+                dirs.Probe, [dirs.Probe], [], ProbeLimit, allowLoopbackEgress: allow, disableUi: false);
+            using MxcProcess listener = await MxcContainer.SpawnAsync(request, new SpawnOptions(), ct);
+            Task<string> stdout = ReadBoundedAsync(listener.StandardOutput!);
+            Task<string> stderr = ReadBoundedAsync(listener.StandardError!);
+            bool listening = false;
+            for (int attempt = 0; attempt < 75 && !listening; attempt++)
+            {
+                listening = File.Exists(marker);
+                if (!listening)
+                    await Task.Delay(200, ct);
+            }
+
+            bool connected = false;
+            string? connectError = null;
+            if (listening)
+            {
+                using var client = new TcpClient();
+                try
+                {
+                    await client.ConnectAsync(IPAddress.Loopback, port, ct).AsTask().WaitAsync(TimeSpan.FromSeconds(3), ct);
+                    connected = client.Connected;
+                }
+                catch (Exception ex) when (ex is SocketException or TimeoutException)
+                {
+                    connectError = ex.Message;
+                }
+            }
+
+            WaitResult result = await listener.WaitAsync(CancellationToken.None).WaitAsync(ProbeLimit + TimeSpan.FromSeconds(10), ct);
+            string output = await stdout.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            string error = await stderr.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            // A positive control only counts if the container really accepted the connection.
+            bool observed = connected && (!expectConnected || output.Contains("accepted"));
+            Add(name, expectConnected, observed,
+                $"listening={listening}; connected={connected}; container={Trim(output)}; exit {result.ExitCode}; "
+                + $"{connectError}{Trim(error)}");
+        }
+
         async Task<ExecutionResult> ProbeAsync(string command, string workingDirectory, List<string>? readonlyPaths = null,
-            bool allowLoopbackEgress = false, bool disableUi = true)
+            bool allowLoopbackEgress = false, bool disableUi = true, ClipboardPolicy clipboard = ClipboardPolicy.None)
         {
             ct.ThrowIfCancellationRequested();
             ContainerRequest request = BuildRequest(command, workingDirectory, [dirs.Probe], readonlyPaths ?? [],
-                ProbeLimit, allowLoopbackEgress, disableUi);
+                ProbeLimit, allowLoopbackEgress, disableUi, clipboard);
             return await MxcContainer.RunAsync(request, new RunOptions(), ct).WaitAsync(ProbeLimit + TimeSpan.FromSeconds(10), ct);
         }
     }
@@ -678,7 +877,11 @@ internal sealed class ProcessContainerEvaluationRunner
             else if (attributes.HasFlag(FileAttributes.Directory))
                 Directory.Delete(entry);
             else
+            {
+                if (attributes.HasFlag(FileAttributes.ReadOnly) && !attributes.HasFlag(FileAttributes.ReparsePoint))
+                    File.SetAttributes(entry, attributes & ~FileAttributes.ReadOnly);
                 File.Delete(entry);
+            }
         }
         Directory.Delete(directory);
     }

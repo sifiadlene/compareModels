@@ -74,6 +74,20 @@ dotnet run --project src\MxcProcessContainerFeasibility -- <correct|incorrect|ta
 | `cancel` (heartbeat descendant) | Cancelled |
 | `retention-failure` | InfrastructureFailure |
 
+Add `--toolchain powershell|git|dotnet --ui-enabled` to run a real tool
+offline instead of `cmd`. UI-enabled runs also check that the container cannot
+read or write the host clipboard and that the host cannot connect inbound.
+Without `--ui-enabled`, real tools fail to start.
+
+To run the full suite as a standard user with developer mode off, in this
+order (Setup and Remove must be elevated):
+
+```powershell
+src\MxcProcessContainerFeasibility\scripts\StandardUserRun.ps1 -Step Setup
+src\MxcProcessContainerFeasibility\scripts\StandardUserRun.ps1 -Step Run
+src\MxcProcessContainerFeasibility\scripts\StandardUserRun.ps1 -Step Remove
+```
+
 ```powershell
 dotnet test src\MxcProcessContainerFeasibility.Tests --filter "Category!=WindowsIntegration"
 $env:MXC_SPIKE_ACCEPT_REQUIRED_TELEMETRY = '1'

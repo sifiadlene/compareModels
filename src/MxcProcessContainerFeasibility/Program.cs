@@ -6,7 +6,8 @@ using WslContainerFeasibility;
 
 const string Usage =
     "Usage: identify --accept-required-telemetry | " +
-    "<correct|incorrect|tampered> [missing-command|subject-exit-nonzero|timeout|cancel|retention-failure] --accept-required-telemetry";
+    "<correct|incorrect|tampered> [missing-command|subject-exit-nonzero|timeout|cancel|retention-failure] " +
+    "[--toolchain cmd|powershell|git|dotnet] [--ui-enabled] --accept-required-telemetry";
 
 var json = new JsonSerializerOptions { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
 
@@ -20,9 +21,21 @@ if (args is ["identify", "--accept-required-telemetry"])
     return 0;
 }
 
-if (args.Length is 2 or 3 && args[^1] == "--accept-required-telemetry"
-    && Enum.TryParse<EvaluationSample>(args[0], ignoreCase: true, out var sample) && Enum.IsDefined(sample)
-    && TryParseControl(args.Length == 3 ? args[1] : null, out var control))
+var rest = args.ToList();
+bool uiEnabled = rest.Remove("--ui-enabled");
+var toolchain = Toolchain.Cmd;
+int toolchainFlag = rest.IndexOf("--toolchain");
+bool toolchainValid = true;
+if (toolchainFlag >= 0)
+{
+    toolchainValid = toolchainFlag + 1 < rest.Count
+                     && Enum.TryParse(rest[toolchainFlag + 1], ignoreCase: true, out toolchain) && Enum.IsDefined(toolchain);
+    rest.RemoveRange(toolchainFlag, Math.Min(2, rest.Count - toolchainFlag));
+}
+
+if (toolchainValid && rest.Count is 2 or 3 && rest[^1] == "--accept-required-telemetry"
+    && Enum.TryParse<EvaluationSample>(rest[0], ignoreCase: true, out var sample) && Enum.IsDefined(sample)
+    && TryParseControl(rest.Count == 3 ? rest[1] : null, out var control))
 {
     using var cancellation = new CancellationTokenSource();
     ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; cancellation.Cancel(); };
@@ -30,7 +43,8 @@ if (args.Length is 2 or 3 && args[^1] == "--accept-required-telemetry"
     try
     {
         TimeSpan? limit = control == EvaluationControl.Timeout ? TimeSpan.FromSeconds(5) : null;
-        var result = await new ProcessContainerEvaluationRunner().RunAsync(new(sample, control, limit), true, cancellation.Token);
+        var result = await new ProcessContainerEvaluationRunner()
+            .RunAsync(new(sample, control, limit, toolchain, uiEnabled), true, cancellation.Token);
         Console.WriteLine($"{result.Outcome}: {result.Summary}");
         Console.WriteLine($"Evidence: {result.EvidencePath}");
         Console.WriteLine($"Retained workspace archive (untrusted): {result.WorkspaceArchivePath ?? "unavailable"}");

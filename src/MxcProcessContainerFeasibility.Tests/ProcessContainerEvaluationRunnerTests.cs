@@ -26,6 +26,17 @@ public sealed class ProcessContainerEvaluationRunnerTests
         Assert.Equal(25_000u, request.TimeoutMs);
     }
 
+    [Fact]
+    public void UiEnabledEvaluationStillBlocksClipboardAndInputInjection()
+    {
+        var request = ProcessContainerEvaluationRunner.BuildEvaluationRequest(
+            @"C:\run\workspace", "cmd /d /c sample.cmd", TimeSpan.FromSeconds(15), disableUi: false);
+
+        Assert.False(request.Ui!.Disable);
+        Assert.Equal(ClipboardPolicy.None, request.Ui.Clipboard);
+        Assert.False(request.Ui.AllowInputInjection);
+    }
+
     [Theory]
     [InlineData(0, "42\r\n", false, false, null, true, EvaluationOutcome.Passed)]
     [InlineData(0, "41\r\n", false, false, null, false, EvaluationOutcome.Failed)]
@@ -104,6 +115,37 @@ public sealed class ProcessContainerEvaluationRunnerTests
         using var json = JsonDocument.Parse(await File.ReadAllTextAsync(result.EvidencePath));
         var root = json.RootElement;
 
+        AssertProtectedRun(result, expected, root);
+        if (control is EvaluationControl.Timeout or EvaluationControl.Cancel)
+        {
+            var descendants = root.GetProperty("descendants");
+            Assert.NotEmpty(descendants.GetProperty("observedBeforeStop").EnumerateArray());
+            Assert.Empty(descendants.GetProperty("aliveAfterStop").EnumerateArray());
+            Assert.True(descendants.GetProperty("heartbeatStopped").GetBoolean());
+        }
+    }
+
+    [Theory]
+    [Trait("Category", "WindowsIntegration")]
+    [InlineData(EvaluationSample.Correct, Toolchain.PowerShell, true, EvaluationOutcome.Passed)]
+    [InlineData(EvaluationSample.Correct, Toolchain.Git, true, EvaluationOutcome.Passed)]
+    [InlineData(EvaluationSample.Correct, Toolchain.Dotnet, true, EvaluationOutcome.Passed)]
+    [InlineData(EvaluationSample.Incorrect, Toolchain.Dotnet, true, EvaluationOutcome.Failed)]
+    [InlineData(EvaluationSample.Correct, Toolchain.PowerShell, false, EvaluationOutcome.Failed)]
+    internal async Task RealToolchainsRunOfflineOnlyWithUiEnabled(
+        EvaluationSample sample, Toolchain toolchain, bool uiEnabled, EvaluationOutcome expected)
+    {
+        RequireTelemetryApproval();
+        var result = await new ProcessContainerEvaluationRunner()
+            .RunAsync(new(sample, Toolchain: toolchain, UiEnabled: uiEnabled), true);
+        using var json = JsonDocument.Parse(await File.ReadAllTextAsync(result.EvidencePath));
+
+        AssertProtectedRun(result, expected, json.RootElement);
+        Assert.False(json.RootElement.GetProperty("subjectTimedOut").GetBoolean());
+    }
+
+    private static void AssertProtectedRun(ProcessContainerEvaluationResult result, EvaluationOutcome expected, JsonElement root)
+    {
         Assert.True(expected == result.Outcome, $"{result.Outcome}: {result.Summary} ({result.EvidencePath})");
         Assert.Equal("BaseContainer", root.GetProperty("probeTier").GetString());
         Assert.All(root.GetProperty("boundaryChecks").EnumerateArray(),
@@ -112,13 +154,6 @@ public sealed class ProcessContainerEvaluationRunnerTests
         Assert.Empty(root.GetProperty("cleanupErrors").EnumerateArray());
         Assert.Empty(root.GetProperty("remainingSandboxProfiles").EnumerateArray());
         Assert.True(root.GetProperty("unrelatedSentinelSurvived").GetBoolean());
-        if (control is EvaluationControl.Timeout or EvaluationControl.Cancel)
-        {
-            var descendants = root.GetProperty("descendants");
-            Assert.NotEmpty(descendants.GetProperty("observedBeforeStop").EnumerateArray());
-            Assert.Empty(descendants.GetProperty("aliveAfterStop").EnumerateArray());
-            Assert.True(descendants.GetProperty("heartbeatStopped").GetBoolean());
-        }
     }
 
     private static void RequireTelemetryApproval()
