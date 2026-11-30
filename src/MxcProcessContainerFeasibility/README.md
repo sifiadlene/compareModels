@@ -12,7 +12,9 @@ process. The native WSL, [MXC WSLC](../MxcWslcFeasibility/README.md) and
 
 **Required protections proven on this host.** On Windows 11 build
 26300.9974 (26H2), all eight integration controls produced their expected
-outcomes, and every boundary probe held. See the
+outcomes, and every boundary probe held. The follow-up verdict is **Go**: all
+32 tests, including the PowerShell, git and dotnet toolchains with UI enabled,
+pass as a standard user with developer mode off. See the
 [research notes](../../docs/research/mxc-processcontainer-protected-evaluation.md)
 for limits and unverified guarantees.
 

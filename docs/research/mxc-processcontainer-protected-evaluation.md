@@ -78,9 +78,25 @@ boundary check holds (including the clipboard and inbound checks), every
 toolchain step finishes within its deadline, and all eight outcome cases
 classify correctly. Anything else is No-go.
 
-**Verdict: pending.** All 32 tests pass on this host (filtered admin,
-developer mode on). The standard-user run uses
-[`scripts\StandardUserRun.ps1`](../../src/MxcProcessContainerFeasibility/scripts/StandardUserRun.ps1).
+**Verdict: Go**, for this host and these pins, with UI enabled for real
+toolchains and the documented-only risks below. Run with
+[`scripts\StandardUserRun.ps1`](../../src/MxcProcessContainerFeasibility/scripts/StandardUserRun.ps1)
+as `mxcspike`, a local standard user (BUILTIN\Users only, Medium integrity,
+not elevated) with developer mode set to 0:
+
+- all 32 tests passed (4 min 55 s), and the 13 evidence files record that user and developer mode 0;
+- all 19 boundary checks held in every Evaluation, including the clipboard and inbound checks;
+- the 8 outcome cases classified as expected;
+- PowerShell (1.3 s), git (0.4 s) and dotnet (about 5 s per Evaluation) finished within the 180 s deadline.
+
+The same 32 tests also pass as the filtered admin `adlene` with developer mode on.
+
+A first standard-user attempt failed 14 tests with access denied to
+`C:\Users\adlene\AppData`. `Start-Process -Credential` had passed the
+launching user's environment to the new process. That was a launcher defect,
+not an isolation result. The script now takes the profile paths from the
+running account's SID. Whether to unblock Windows Tasks is still a decision
+for ADR 0001.
 
 ## Unverified guarantees and open risks
 

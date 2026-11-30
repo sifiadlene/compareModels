@@ -54,20 +54,40 @@ switch ($Step) {
     }
 
     'Run' {
-        $runner = Join-Path $Results 'run.cmd'
-        Set-Content -Path $runner -Encoding ascii -Value @"
-@echo off
-set MXC_SPIKE_ACCEPT_REQUIRED_TELEMETRY=1
-whoami /groups /fo csv > "$Results\whoami.csv"
-dotnet test "$Tests\MxcProcessContainerFeasibility.Tests.dll" --logger "trx;LogFileName=standard-user.trx" --results-directory "$Results" > "$Results\test-output.txt" 2>&1
-echo %ERRORLEVEL% > "$Results\exit-code.txt"
-xcopy "%LOCALAPPDATA%\compareModels\Feasibility\Evidence" "$Results\evidence\" /y /q > nul
-"@
+        $runner = Join-Path $Results 'run.ps1'
+        Set-Content -Path $runner -Encoding ascii -Value @'
+param([string]$Tests, [string]$Results)
+$ErrorActionPreference = 'Stop'
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"
+$env:USERPROFILE = [Environment]::ExpandEnvironmentVariables((Get-ItemProperty $profileKey).ProfileImagePath)
+$env:HOME = $env:USERPROFILE
+$env:APPDATA = Join-Path $env:USERPROFILE 'AppData\Roaming'
+$env:LOCALAPPDATA = Join-Path $env:USERPROFILE 'AppData\Local'
+$env:TEMP = Join-Path $env:LOCALAPPDATA 'Temp'
+$env:TMP = $env:TEMP
+$env:DOTNET_CLI_HOME = $env:USERPROFILE
+New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
+$env:MXC_SPIKE_ACCEPT_REQUIRED_TELEMETRY = '1'
+whoami /groups /fo csv | Set-Content (Join-Path $Results 'whoami.csv')
+& 'C:\Program Files\dotnet\dotnet.exe' test (Join-Path $Tests 'MxcProcessContainerFeasibility.Tests.dll') `
+    --logger 'trx;LogFileName=standard-user.trx' --results-directory $Results `
+    *> (Join-Path $Results 'test-output.txt')
+$testExitCode = $LASTEXITCODE
+Set-Content (Join-Path $Results 'exit-code.txt') $testExitCode
+$evidence = Join-Path $env:LOCALAPPDATA 'compareModels\Feasibility\Evidence'
+if (Test-Path $evidence) {
+    Copy-Item $evidence (Join-Path $Results 'evidence') -Recurse -Force
+}
+exit $testExitCode
+'@
         $credential = Get-Credential -UserName $UserName -Message "Password for the standard user '$UserName'"
-        Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/d', '/c', "`"$runner`"" `
-            -Credential $credential -LoadUserProfile -WorkingDirectory $Results -Wait -WindowStyle Minimized
+        $process = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
+            -ArgumentList "-NoProfile -File `"$runner`" -Tests `"$Tests`" -Results `"$Results`"" `
+            -Credential $credential -LoadUserProfile -WorkingDirectory $Results -Wait -WindowStyle Minimized -PassThru
         Get-Content (Join-Path $Results 'test-output.txt') -Tail 5
         Write-Host "Results: $Results"
+        if ($process.ExitCode -ne 0) { throw "Standard-user tests failed (exit $($process.ExitCode)). See $Results." }
     }
 
     'Remove' {
