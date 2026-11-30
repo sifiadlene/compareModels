@@ -8,3 +8,5 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("MxcWslcFeasibility.Tests")]
 [assembly: InternalsVisibleTo("MxcMicroVmFeasibility")]
 [assembly: InternalsVisibleTo("MxcMicroVmFeasibility.Tests")]
+[assembly: InternalsVisibleTo("MxcProcessContainerFeasibility")]
+[assembly: InternalsVisibleTo("MxcProcessContainerFeasibility.Tests")]
