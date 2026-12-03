@@ -76,6 +76,43 @@ with mode `0660`.
 
 The same-session `wslc` check is suitable only as an explicit, version-pinned
 maintainer test. Do not expose it to workloads or describe it as a supported
-application API. If it is unavailable or changes, fail closed and treat
-effective privileged-mode verification as blocked until WSL exposes a
-supported check.
+application API. If it is unavailable or changes, fail closed. The milestone's
+acceptance of the missing supported query rests on the version-pinned
+criterion below, not on this check.
+
+## First-party CLI capture spike
+
+On 2026-11-30, `wslc 3.0.5.0` help exposed `cp` and `export`; both accept
+`--session`. The 3.0.5 source registers these commands and the service export
+rejects a running container
+([`WSLCContainer::Export`](https://github.com/microsoft/WSL/blob/3.0.5/src/windows/wslcsession/WSLCContainer.cpp#L2153-L2160)).
+The shipped CLI is first-party, but its `cp`/`export` behavior is not described
+in the public WSL container overview. Do not infer a production support
+guarantee from source or command help.
+
+The focused [`WslCliCaptureSpikeTests`](../src/WslContainerFeasibility.Tests/WslCliCaptureSpikeTests.cs)
+passed against an SDK-created 3.0.5 session on Windows `10.0.26300.9974` and
+WSL `3.0.5.0`. `wslc export` rejected the running container; after it was
+stopped, `wslc cp <id>:/workspace -` returned a tar stream containing the
+expected file and the symlink as a link, without extracting it. Stopped
+`wslc export` also worked, but captured the entire container filesystem.
+These assertions cover a controlled synthetic tree only; they do not establish
+general archive safety or production compatibility.
+
+The focused capture test passed, and a combined run of the protected-Evaluation
+and capture tests passed all 13 cases. The NuGet index still lists 3.0.5 as
+the latest released SDK. The current default-branch
+[`InspectHostConfig`](https://github.com/microsoft/WSL/blob/639f6adc83f85f062679d9a952cbf60758454c27/src/windows/inc/wslc_schema.h#L82-L101)
+also omits `Privileged`; this source snapshot is not a released SDK contract.
+The test also confirmed that a missing project path returns nonzero and that
+the local `wslc exec` process is killed on timeout/cancellation before
+container teardown. It did not verify cancellation of an exec request already
+accepted by the WSL service.
+
+The production Evaluation runner has not been changed: both effective
+privilege inspection and workspace capture still use the version-pinned
+debug-only session command. The CLI spike addresses capture feasibility only.
+For the feasibility milestone, the per-run supported privilege query is no
+longer mandatory: the 3.0.5 normal creation path cannot request privileged
+mode (see the [revised criterion](research/wsl-protected-evaluation-api-options.md#decision)).
+That decision is version-pinned and must be re-checked on each WSL upgrade.
