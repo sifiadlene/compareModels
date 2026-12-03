@@ -53,6 +53,79 @@
                 Text="No evidence saved yet."
                 TextWrapping="Wrap"
                 IsTextSelectionEnabled="True" />
+            <TextBlock Text="Protected Evaluation" Style="{ThemeResource SubtitleTextBlockStyle}" />
+            <TextBlock
+                Text="Evaluate a fixed sample in a fresh container without a live agent."
+                TextWrapping="Wrap" />
+            <RadioButtons
+                x:Name="EvaluationSampleSelector"
+                AutomationProperties.AutomationId="EvaluationSampleSelector"
+                Header="Sample change"
+                SelectedIndex="0"
+                MaxColumns="3">
+                <RadioButton AutomationProperties.AutomationId="EvaluationSampleCorrect" Content="Correct" />
+                <RadioButton AutomationProperties.AutomationId="EvaluationSampleIncorrect" Content="Incorrect" />
+                <RadioButton AutomationProperties.AutomationId="EvaluationSampleTampered" Content="Tampered" />
+            </RadioButtons>
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <Button
+                    x:Name="EvaluationButton"
+                    AutomationProperties.AutomationId="RunEvaluationButton"
+                    Content="Evaluate sample"
+                    Click="EvaluationButton_Click" />
+                <Button
+                    x:Name="EvaluationCancelButton"
+                    AutomationProperties.AutomationId="CancelEvaluationButton"
+                    Content="Cancel Evaluation"
+                    IsEnabled="False"
+                    Click="EvaluationCancelButton_Click" />
+            </StackPanel>
+            <TextBlock
+                x:Name="EvaluationOutcomeText"
+                AutomationProperties.AutomationId="EvaluationOutcome"
+                AutomationProperties.LiveSetting="Polite"
+                Text="Not run." />
+            <TextBlock
+                x:Name="EvaluationStatusText"
+                AutomationProperties.AutomationId="EvaluationStatus"
+                AutomationProperties.LiveSetting="Polite"
+                Text="No Evaluation has been started."
+                TextWrapping="Wrap" />
+            <TextBlock
+                x:Name="EvaluationTimingText"
+                AutomationProperties.AutomationId="EvaluationTiming"
+                Text="Limit and elapsed time are not available."
+                TextWrapping="Wrap" />
+            <TextBlock Text="Protected check output" Style="{ThemeResource SubtitleTextBlockStyle}" />
+            <TextBlock
+                Text="Output can include untrusted sample text; the outcome comes from the protected check."
+                TextWrapping="Wrap" />
+            <TextBox
+                x:Name="EvaluationOutputText"
+                AutomationProperties.AutomationId="EvaluationOutput"
+                AutomationProperties.Name="Protected check output"
+                Text="No check output available."
+                IsReadOnly="True"
+                AcceptsReturn="True"
+                TextWrapping="Wrap"
+                ScrollViewer.VerticalScrollBarVisibility="Auto"
+                MinHeight="120"
+                MaxHeight="240" />
+            <TextBlock
+                x:Name="EvaluationEvidenceText"
+                AutomationProperties.AutomationId="EvaluationEvidencePath"
+                Text="Evidence: not saved yet."
+                TextWrapping="Wrap"
+                IsTextSelectionEnabled="True" />
+            <TextBlock
+                x:Name="EvaluationProjectText"
+                AutomationProperties.AutomationId="EvaluationProjectPath"
+                Text="Project archive: not saved yet."
+                TextWrapping="Wrap"
+                IsTextSelectionEnabled="True" />
+            <TextBlock
+                Text="The project archive is untrusted and may contain links."
+                TextWrapping="Wrap" />
         </StackPanel>
     </ScrollViewer>
 </Window>

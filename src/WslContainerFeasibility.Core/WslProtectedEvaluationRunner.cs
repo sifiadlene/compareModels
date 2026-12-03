@@ -32,7 +32,17 @@ public enum EvaluationOutcome
 
 /// <summary>Reports a protected Evaluation and its retained evidence.</summary>
 public sealed record EvaluationRunResult(
-    EvaluationOutcome Outcome, string Summary, string EvidencePath, string? ProjectArchivePath);
+    EvaluationOutcome Outcome, string Summary, string EvidencePath, string? ProjectArchivePath)
+{
+    public double EvaluationLimitMilliseconds { get; init; }
+    public double? EvaluationElapsedMilliseconds { get; init; }
+    public bool CheckStarted { get; init; }
+    public int? CheckExitCode { get; init; }
+    public string? CheckStandardOutput { get; init; }
+    public string? CheckStandardError { get; init; }
+    public bool OutputTruncated { get; init; }
+    public EvaluationOutcome EvaluationOutcomeBeforeCapture { get; init; }
+}
 
 /// <summary>Evaluates only a fixed synthetic project in a disposable WSL container.</summary>
 public sealed class WslProtectedEvaluationRunner
@@ -711,7 +721,17 @@ public sealed class WslProtectedEvaluationRunner
             EvaluationOutcome.Cancelled => "The Evaluation was cancelled.",
             _ => "The Evaluation could not complete."
         };
-        return new(evidence.Outcome, summary, evidencePath, evidence.ProjectArchivePath);
+        return new(evidence.Outcome, summary, evidencePath, evidence.ProjectArchivePath)
+        {
+            EvaluationLimitMilliseconds = evidence.EvaluationLimitMilliseconds,
+            EvaluationElapsedMilliseconds = evidence.EvaluationElapsedMilliseconds,
+            CheckStarted = evidence.CheckStarted,
+            CheckExitCode = evidence.CheckExitCode,
+            CheckStandardOutput = evidence.CheckStandardOutput,
+            CheckStandardError = evidence.CheckStandardError,
+            OutputTruncated = evidence.OutputTruncated,
+            EvaluationOutcomeBeforeCapture = evidence.EvaluationOutcomeBeforeCapture
+        };
     }
 
     internal static string[] CreateBlockedNetworkProbe(string address, int port) =>

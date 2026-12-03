@@ -138,6 +138,14 @@ public sealed class WslProtectedEvaluationRunnerTests
                 Assert.Contains("CHECK_PASSED", root.GetProperty("checkStandardOutput").GetString());
                 Assert.True(root.GetProperty("evaluationLimitMilliseconds").GetDouble() > 0);
                 Assert.True(root.GetProperty("evaluationElapsedMilliseconds").GetDouble() >= 0);
+                Assert.Equal(root.GetProperty("evaluationLimitMilliseconds").GetDouble(), result.EvaluationLimitMilliseconds);
+                Assert.Equal(root.GetProperty("evaluationElapsedMilliseconds").GetDouble(), result.EvaluationElapsedMilliseconds);
+                Assert.True(result.CheckStarted);
+                Assert.Equal(0, result.CheckExitCode);
+                Assert.Equal(root.GetProperty("checkStandardOutput").GetString(), result.CheckStandardOutput);
+                Assert.Equal(root.GetProperty("checkStandardError").GetString(), result.CheckStandardError);
+                Assert.False(result.OutputTruncated);
+                Assert.Equal(EvaluationOutcome.Passed, result.EvaluationOutcomeBeforeCapture);
                 var boundaries = root.GetProperty("boundaries");
                 Assert.False(boundaries.TryGetProperty("outcome", out _));
                 foreach (string field in new[]
@@ -192,6 +200,9 @@ public sealed class WslProtectedEvaluationRunnerTests
         Assert.True(root.GetProperty("checkStarted").GetBoolean());
         Assert.Equal(1, root.GetProperty("checkExitCode").GetInt32());
         Assert.Contains("CHECK_FAILED", root.GetProperty("checkStandardOutput").GetString());
+        Assert.Equal(1, result.CheckExitCode);
+        Assert.Contains("CHECK_FAILED", result.CheckStandardOutput);
+        Assert.Equal(EvaluationOutcome.Failed, result.EvaluationOutcomeBeforeCapture);
         Assert.Equal("Passed", root.GetProperty("checkIntegrityAfter").GetString());
         Assert.Empty(root.GetProperty("cleanupErrors").EnumerateArray());
         Assert.Contains("41", ReadProjectFile(result, "workspace/sample.sh"));
@@ -223,6 +234,11 @@ public sealed class WslProtectedEvaluationRunnerTests
         Assert.Equal(11, root.GetProperty("checkPreflightExitCode").GetInt32());
         Assert.Equal(JsonValueKind.Null, root.GetProperty("checkExitCode").ValueKind);
         Assert.Equal(JsonValueKind.Null, root.GetProperty("evaluationElapsedMilliseconds").ValueKind);
+        Assert.False(result.CheckStarted);
+        Assert.Null(result.CheckExitCode);
+        Assert.Null(result.EvaluationElapsedMilliseconds);
+        Assert.Null(result.CheckStandardOutput);
+        Assert.Equal(EvaluationOutcome.Unrunnable, result.EvaluationOutcomeBeforeCapture);
         Assert.Contains("41", ReadProjectFile(result, "workspace/sample.sh"));
     }
 
@@ -270,6 +286,8 @@ public sealed class WslProtectedEvaluationRunnerTests
         Assert.True(root.GetProperty("checkStarted").GetBoolean());
         Assert.Equal(0, root.GetProperty("checkExitCode").GetInt32());
         Assert.Equal("Passed", root.GetProperty("evaluationOutcomeBeforeCapture").GetString());
+        Assert.Equal(EvaluationOutcome.Passed, result.EvaluationOutcomeBeforeCapture);
+        Assert.Contains("CHECK_PASSED", result.CheckStandardOutput);
         Assert.Contains("Could not capture", root.GetProperty("captureError").GetString());
         Assert.Null(result.ProjectArchivePath);
         Assert.Empty(root.GetProperty("cleanupErrors").EnumerateArray());
@@ -362,6 +380,11 @@ public sealed class WslProtectedEvaluationRunnerTests
             Assert.True(result.Outcome == (timedOut ? EvaluationOutcome.TimedOut : EvaluationOutcome.Cancelled),
                 $"{result.Summary}; {result.EvidencePath}");
             Assert.True(root.GetProperty("checkStarted").GetBoolean());
+            Assert.True(result.CheckStarted);
+            Assert.Equal(root.GetProperty("evaluationLimitMilliseconds").GetDouble(), result.EvaluationLimitMilliseconds);
+            Assert.Equal(root.GetProperty("evaluationElapsedMilliseconds").GetDouble(), result.EvaluationElapsedMilliseconds);
+            Assert.Contains("CHILD_READY", result.CheckStandardError);
+            Assert.Equal(result.Outcome, result.EvaluationOutcomeBeforeCapture);
             Assert.NotNull(childPid);
             Assert.True(childStateAfterStop?.Contains("PROCESS_ABSENT", StringComparison.Ordinal) == true
                 || Regex.IsMatch(childStateAfterStop ?? "", @"State:\s+Z"), childStateAfterStop);

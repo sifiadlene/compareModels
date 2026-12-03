@@ -1,6 +1,6 @@
 ---
 title: WSL container feasibility
-description: Run the controlled Windows fixture and integration checks for native WSL containers.
+description: Run the controlled Windows fixture and protected Evaluation for native WSL containers.
 ---
 
 ## Purpose
@@ -8,7 +8,9 @@ description: Run the controlled Windows fixture and integration checks for nativ
 This Windows-only feasibility slice exercises the native
 `Microsoft.WSL.Containers` API with a pinned Alpine image, without Docker
 Desktop. The WinUI interface checks prerequisites, runs a fixed non-sensitive
-fixture, supports cancellation, and displays its outcome and evidence path.
+fixture, and evaluates fixed synthetic changes with a protected check. It
+supports cancellation and displays outcomes, check output, timing, and retained
+evidence paths.
 
 Before the fixture starts, the runner inspects its no-mount, no-network
 container and tests synthetic host-file, credential-file, environment, and
@@ -33,19 +35,26 @@ user container.
 
 ## Run the interface
 
-Use an x64 Windows machine with .NET 10 and WSL Containers `3.0.5` or later.
-The app reports missing WSL prerequisites without installing them. Build from
-a Windows-local copy of the repository: the Windows manifest tool used by the
-self-contained Windows App SDK build failed on the `\\wsl.localhost` path
-tested here, and WinUI activation failed when launched from that share.
+Use an x64 Windows machine with .NET 10, WinApp CLI 0.7 or later, and WSL
+Containers `3.0.5` or later. Protected Evaluation requires the WSL container
+service to be exactly `3.0.5`. The app reports missing WSL prerequisites
+without installing them. Build from a Windows-local copy of the repository:
+the Windows manifest tool used by the self-contained Windows App SDK build
+failed on the `\\wsl.localhost` path tested here, and WinUI activation failed
+when launched from that share.
 
 ```powershell
-dotnet build src/WslContainerFeasibility.WinUI/WslContainerFeasibility.WinUI.csproj
-.\src\WslContainerFeasibility.WinUI\bin\Debug\net10.0-windows10.0.26100.0\win-x64\WslContainerFeasibility.WinUI.exe
+winapp run .\src\WslContainerFeasibility.WinUI\WslContainerFeasibility.WinUI.csproj --detach --json
 ```
 
 Select **Check prerequisites**, then **Run fixture**. The run repeats the
-prerequisite check even if it was not selected separately.
+prerequisite check even if it was not selected separately. Under **Protected
+Evaluation**, select **Correct**, **Incorrect**, or **Tampered** and choose
+**Evaluate sample**. The correct sample should pass; the other two should
+fail. The interface shows the check's outcome and exit status, bounded standard
+output and error, the separate time limit and elapsed time, and paths to the
+saved evidence and available project archive. Output can include untrusted
+sample text and is not itself the authoritative result.
 
 ## Isolated Copilot Run
 
@@ -133,15 +142,17 @@ These tests pull the pinned image and save local evidence.
 The separate [MXC WSLC spike (#31)](../MxcWslcFeasibility/README.md) reuses
 these synthetic acceptance checks to assess MXC's policy and .NET layer.
 
-This console-only spike evaluates fixed synthetic changes, not a user project
-or a live agent. It requires the **3.0.5** WSL container service, .NET 10,
-the WSL CLI, and access to the pinned public Alpine and Debian images:
+This fixed-sample proof can be run from the WinUI interface or the console. It
+evaluates synthetic changes, not a user project or a live agent. It requires
+the **3.0.5** WSL container service, .NET 10, the WSL CLI, and access to the
+pinned public Alpine and Debian images:
 
 ```powershell
 dotnet run --project .\src\WslContainerFeasibility\WslContainerFeasibility.csproj -- --protected-evaluation correct
 dotnet run --project .\src\WslContainerFeasibility\WslContainerFeasibility.csproj -- --protected-evaluation incorrect
 dotnet run --project .\src\WslContainerFeasibility\WslContainerFeasibility.csproj -- --protected-evaluation tampered
 dotnet test .\src\WslContainerFeasibility.Tests\WslContainerFeasibility.Tests.csproj --filter "FullyQualifiedName~WslProtectedEvaluationRunnerTests"
+dotnet test .\src\WslContainerFeasibility.Tests\WslContainerFeasibility.Tests.csproj --filter "FullyQualifiedName~WslCliCaptureSpikeTests"
 ```
 
 `correct` is expected to pass; `incorrect` and `tampered` are expected to
@@ -161,20 +172,28 @@ confirm the exact container is non-privileged. The SDK's `Privileged` setting
 alone is insufficient; an unavailable or mismatched inspection blocks the
 spike. Workspace capture also uses this unsupported same-session debugging
 interface against the stopped container. It is not a production API.
+The separate [`wslc` capture spike](../../docs/research/wsl-protected-evaluation-api-options.md)
+verified that the shipped 3.0.5 CLI can stream a stopped SDK-created
+container's workspace as a tar archive while preserving a fixture symlink.
+This is not a documented production support guarantee, so the runner has not
+switched to it. Because 3.0.5's normal creation path cannot request privileged
+mode, a supported per-run privilege query is no longer required for this
+feasibility proof. The decision is version-pinned; see the
+[revised criterion](../../docs/research/wsl-protected-evaluation-api-options.md#decision).
 
 Evidence JSON records runtime and image identities, controls, check output,
 the separate Evaluation limit and elapsed time, terminal outcome, and
 capture/cleanup errors. It is written under
-`%LOCALAPPDATA%\compareModels\Feasibility\Evidence`; the retained
-`workspace.tar` is under
+`%LOCALAPPDATA%\compareModels\Feasibility\Evidence`; when available, the
+retained `workspace.tar` is under
 `%LOCALAPPDATA%\compareModels\Feasibility\ProtectedEvaluation\<run-id>`.
 The archive is untrusted and may contain symlinks; inspect it rather than
 extracting it into a sensitive directory. Timeout and cancellation stop the
 container before its filesystem is copied. The tests observe a running
 descendant before stopping and verify that it is no longer running afterward.
-Cancellation is exercised through the runner's cancellation token; the
-console harness does not wire Ctrl+C to that token, and abrupt termination
-and crash recovery are not verified.
+The WinUI Cancel button and window close request cancellation and wait for
+cleanup. The console harness does not wire Ctrl+C to the runner's cancellation
+token, and abrupt termination and crash recovery are not verified.
 
 WSL 3.0.5 can report exit 126 for a nonexistent executable instead of failing
 process creation. The spike checks the trusted command's executability before
@@ -199,6 +218,7 @@ the observed image ID was
 | Isolation and unsafe controls | The host-file, synthetic credential and network controls passed. Root, an incomplete capability drop, a writable authoritative check, and an unavailable post-check verification were rejected; effective privileged mode was verified as false. |
 | Distinct outcomes | A missing check was `Unrunnable`; a subject exiting 126 produced an executed failed check; a simulated project-capture failure was `InfrastructureFailure`. Timeout and cancellation were recorded separately. |
 | Termination and retention | The timeout and cancellation tests observed a descendant before stopping and its absence or zombie state afterward. Evidence and project archives remained accessible after cleanup, and a container in another session remained usable. |
+| Desktop flow | The existing fixture completed; the correct sample passed and the incorrect and tampered samples failed in fresh containers. The interface displayed check output, timing, and retained paths; cancellation and closing an active Evaluation saved cancelled evidence after cleanup. |
 
 These are observations of the fixed fixture on that environment, not a
 general security certification. The per-run JSON and project archive provide

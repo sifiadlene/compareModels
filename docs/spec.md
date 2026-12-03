@@ -624,6 +624,36 @@ Tasks remains unverified; do not treat passing canary tests as proof against
 every possible escape. If a required guarantee fails or cannot be demonstrated,
 stop and record the specific blocker rather than using an unsandboxed fallback.
 
+### Protected Evaluation desktop feasibility
+
+The [native WSL fixed-sample proof](../src/WslContainerFeasibility/README.md#protected-evaluation-spike-30)
+now has a WinUI flow for [issue #4](https://github.com/sifiadlene/compareModels/issues/4).
+On Windows `10.0.26300.9974` with WSL `3.0.5.0`, container service/package
+`3.0.5`, and .NET runtime `10.0.15`, all 12 protected-Evaluation integration
+cases passed. The desktop flow passed the correct sample and failed the
+incorrect and tampered samples, displayed the check output and separate
+Evaluation timing, and retained evidence and project archives. Cancelling or
+closing during an active Evaluation saved a cancelled outcome after cleanup;
+the original fixture and an unrelated test control container remained usable.
+
+This is a fixed synthetic proof, not an arbitrary-project or live-agent
+evaluator. Effective non-privileged inspection and stopped-container archive
+capture still rely on an unsupported, version-pinned WSL debug interface; a
+failed or unverifiable boundary blocks execution without an unsandboxed
+fallback. The separate Isolated Copilot Run evaluator copies checks into its
+writable workspace and does not inherit this protected-check proof. These
+results do not prove resistance to deliberate container escapes or establish
+production readiness.
+
+A separate [WSL CLI capture spike](research/wsl-protected-evaluation-api-options.md)
+verified `wslc cp` against a stopped, SDK-created synthetic container, but this
+undocumented CLI behavior has not replaced the debug-only production capture.
+Because WSL 3.0.5's normal creation path cannot request privileged mode, the
+feasibility milestone no longer requires a per-run supported privilege query.
+This version-pinned decision is recorded in the
+[research note](research/wsl-protected-evaluation-api-options.md#decision);
+production hardening remains follow-up work.
+
 ### Isolated Copilot Run proof
 
 Status on 2026-11-17: `src/IsolatedCopilotRun` implements and completed one
