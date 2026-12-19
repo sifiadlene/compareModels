@@ -6,8 +6,8 @@ ms.date: 2026-11-28
 
 ## Status
 
-Accepted on 2026-11-28. Windows Task execution remains blocked until a
-ProcessContainer protected-Evaluation spike proves the required protections.
+Superseded by [ADR 0002](./0002-wsl-containers-and-copilot-sdk-only.md) on
+2026-12-19. Originally accepted on 2026-11-28.
 
 ## Context
 
