@@ -27,6 +27,38 @@ public sealed class HostControlsTests : IDisposable
     }
 
     [Theory]
+    [InlineData("2.0.16", "1.0.129", 4, true)]
+    [InlineData("2.0.17", "1.0.129", 4, false)]
+    [InlineData("2.0.16", "1.0.130", 4, false)]
+    [InlineData("2.0.16", "1.0.129", 3, false)]
+    [InlineData(null, "1.0.129", 4, false)]
+    public void SdkGate_RequiresExactLoadedSdkAndRuntimeIdentity(string? sdk, string runtime, int protocol, bool expected)
+    {
+        if (expected)
+        {
+            SdkRuntimeGate.VerifyVersion(sdk, runtime, protocol);
+        }
+        else
+        {
+            Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyVersion(sdk, runtime, protocol));
+        }
+    }
+
+    [Fact]
+    public void SdkGate_RejectsMissingDuplicateUnexpectedAndNonHostTools()
+    {
+        (string Name, bool IsHostOwned)[] tools =
+            [("view", true), ("bash", true), ("edit", true), ("create", true), ("grep", true), ("glob", true)];
+
+        SdkRuntimeGate.VerifyTools(tools);
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyTools(null));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyTools(tools[..^1]));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyTools([.. tools, ("bash", true)]));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyTools([.. tools, ("web_fetch", true)]));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyTools([("view", false), .. tools[1..]]));
+    }
+
+    [Theory]
     [InlineData("sandbox", "run_command", true)]
     [InlineData("sandbox", "sandbox-run_command", true)]
     [InlineData("sandbox", "run_command_extra", false)]

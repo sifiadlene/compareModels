@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <PackageReference Include="GitHub.Copilot.SDK" Version="1.0.34" />
+    <PackageReference Include="Microsoft.Copilot.SDK" Version="[2.0.16]" />
     <ProjectReference Include="../WslContainerFeasibility.Core/WslContainerFeasibility.Core.csproj" />
     <None Include="images/**" CopyToOutputDirectory="PreserveNewest" LinkBase="images" />
     <None Include="tasks/**" CopyToOutputDirectory="PreserveNewest" LinkBase="tasks" />

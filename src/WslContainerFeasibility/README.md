@@ -79,6 +79,20 @@ dotnet run --project .\src\IsolatedCopilotRun\IsolatedCopilotRun.csproj -- gate
 dotnet test .\src\IsolatedCopilotRun.Tests\IsolatedCopilotRun.Tests.csproj
 ```
 
+Run the separate SDK 2 compatibility gate without a Copilot token or inference:
+
+```powershell
+dotnet run --project .\src\IsolatedCopilotRun\IsolatedCopilotRun.csproj -- sdk-gate
+```
+
+It verifies the `Microsoft.Copilot.SDK` 2.0.16 / standalone runtime 1.0.129
+pair (protocol 4) in a fresh WSL agent container, checks the downloaded archive
+against its pinned SHA-256, and records the Windows and WSL versions and actual
+initialized tool names in `sdk-gate.json` at the printed evidence path. Only
+the six host-owned tool declarations are allowed in the Empty-mode session.
+They do not execute in this gate; the existing live Run still uses the older
+CLI and mailbox path.
+
 For a live Run, create a fine-grained token with only **Copilot Requests**
 permission. Do not paste it into chat, source files, command history, or a
 cloud Copilot environment. Run this from the repository root in an interactive

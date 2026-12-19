@@ -17,12 +17,15 @@ Console.CancelKeyPress += (_, eventArgs) =>
 
 switch (command)
 {
+    case "sdk-gate":
+        return await SdkRuntimeGate.RunAsync(cancellation.Token);
     case "gate":
         return await IsolatedRun.GateAsync(taskDirectory, cancellation.Token);
     case "run" when Option("--model") is { } model:
         return await IsolatedRun.RunAsync(taskDirectory, model, cancellation.Token);
     default:
-        Console.Error.WriteLine("Usage: IsolatedCopilotRun gate [--task <dir>]");
+        Console.Error.WriteLine("Usage: IsolatedCopilotRun sdk-gate");
+        Console.Error.WriteLine("       IsolatedCopilotRun gate [--task <dir>]");
         Console.Error.WriteLine("       IsolatedCopilotRun run --model <id> [--task <dir>]");
         Console.Error.WriteLine("run requires COPILOT_GITHUB_TOKEN and COMPAREMODELS_LIVE_RUN=1.");
         return 2;
