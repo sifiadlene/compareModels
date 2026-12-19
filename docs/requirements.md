@@ -14,17 +14,16 @@ The full comparison application and Copilot integration are not implemented.
 Canonical terms are defined in the [glossary](../GLOSSARY.md).
 
 Version 1 is a single-user Windows desktop application built with C#/.NET,
-WinUI 3, and the Windows App SDK. It uses the official GitHub Copilot SDK to
+WinUI 3, and the Windows App SDK. It uses the official Microsoft Copilot SDK
+(formerly GitHub Copilot SDK) to
 compare coding-agent Configurations on reproducible repository-editing Tasks.
 Results stay local unless the user explicitly exports them. Inference still
 connects to Copilot services; local storage does not mean offline inference.
 
-Each Task selects a Linux or Windows environment. Linux Tasks run in Linux
-containers through the native `Microsoft.WSL.Containers` API, not a Docker
-Desktop dependency. Windows Tasks run in a Windows process sandbox through MXC
-ProcessContainer, and remain blocked until their protections are proven. See
-[ADR 0001](./adr/0001-windows-and-linux-task-environments.md). Windows
-containers and Windows Sandbox are outside version 1.
+Tasks run in Linux containers through the native `Microsoft.WSL.Containers`
+API, not a Docker Desktop dependency. Microsoft MXC, native Windows task
+execution, Windows containers, and Windows Sandbox are outside version 1. See
+[ADR 0002](./adr/0002-wsl-containers-and-copilot-sdk-only.md).
 
 ## Decision tree
 
@@ -32,9 +31,8 @@ The product decisions are settled. The feasibility results and remaining
 technical gates are recorded in the [specification](./spec.md).
 
 * Local Windows application
-  * WinUI 3, C#/.NET, and the official Copilot SDK
-  * Native WSL container integration for Linux task execution
-  * MXC ProcessContainer for Windows task execution, once proven
+  * WinUI 3, C#/.NET, and the official Microsoft Copilot SDK
+  * Native WSL container integration for task execution
   * Explicit sign-in, local history, and user-initiated exports
 * Reproducible coding Tasks
   * Fixed project snapshot, prompt, environment, and resource limits
@@ -55,9 +53,8 @@ Each Task specifies:
 
 * A local Git repository and explicit starting commit
 * The coding prompt and predefined acceptance checks
-* Its environment: a Linux container image or build recipe, or a Windows
-  process sandbox with a declared host toolchain, plus dependency setup
-  commands
+* Its environment: a Linux container image or build recipe, plus dependency
+  setup commands
 * CPU, memory, and other applicable execution resource limits
 * Evaluation commands and their independent time limit
 * Any explicitly supplied initial contextual inputs
@@ -67,8 +64,7 @@ feature or fix a bug by editing the Task's disposable project copy, not the
 original repository.
 
 Resolve container images to immutable digests and record the prepared
-environment identity. For Windows Tasks, record the toolchain identity and
-versions, and show that they are not pinned like an image digest.
+environment identity.
 Complete dependency setup outside timed agent execution.
 Every competitor receives the same starting project snapshot and prepared
 environment for a given Task.
@@ -309,9 +305,6 @@ Before full application development, prove the following together on Windows:
    durable capture of ephemeral events.
 1. Protected-check Evaluation against resulting code in a separate clean
    environment.
-1. For Windows Tasks, the same guarantees through MXC ProcessContainer,
-   including host-file, credential, network, and termination negative tests.
-   Linux Task feasibility does not depend on this item.
 
 Microsoft documents WSL container support starting with WSL 2.9.3 and provides
 the C# `Microsoft.WSL.Containers` API. This establishes API availability, not
@@ -331,14 +324,17 @@ or falling back to unsandboxed execution.
 
 ## Source references
 
-Public documentation consulted during the interview on 2026-11-11:
+Public documentation consulted during the interview on 2026-11-11. The SDK
+repository has since moved to
+[`microsoft/copilot-sdk`](https://github.com/microsoft/copilot-sdk); the links
+below were re-pointed on 2026-12-19:
 
-* [GitHub Copilot SDK overview](https://github.com/github/copilot-sdk/blob/main/README.md)
-* [SDK configuration and model types](https://github.com/github/copilot-sdk/blob/main/nodejs/src/types.ts)
-* [SDK usage and billing](https://github.com/github/copilot-sdk/blob/main/docs/features/usage-and-billing.md)
-* [SDK MCP configuration](https://github.com/github/copilot-sdk/blob/main/docs/features/mcp.md)
-* [SDK authentication](https://github.com/github/copilot-sdk/blob/main/docs/auth/authenticate.md)
-* [SDK compatibility guidance](https://github.com/github/copilot-sdk/blob/main/docs/troubleshooting/compatibility.md)
+* [Microsoft Copilot SDK overview](https://github.com/microsoft/copilot-sdk/blob/main/README.md)
+* [SDK v2 breaking changes](https://github.com/microsoft/copilot-sdk/blob/main/docs/v2-breaking-changes.md)
+* [SDK usage and billing](https://github.com/microsoft/copilot-sdk/blob/main/docs/features/usage-and-billing.md)
+* [SDK MCP configuration](https://github.com/microsoft/copilot-sdk/blob/main/docs/features/mcp.md)
+* [SDK authentication](https://github.com/microsoft/copilot-sdk/blob/main/docs/auth/authenticate.md)
+* [SDK compatibility guidance](https://github.com/microsoft/copilot-sdk/blob/main/docs/troubleshooting/compatibility.md)
 * [WSL container overview and C# API](https://learn.microsoft.com/en-us/windows/wsl/wsl-container?tabs=csharp)
 * [WSL container API reference](https://wsl.dev/api-reference/)
 * [WSL container settings](https://learn.microsoft.com/en-us/windows/wsl/wsl-container-settings)

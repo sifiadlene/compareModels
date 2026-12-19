@@ -1,5 +1,10 @@
 # MXC MicroVM protected Evaluation research
 
+> Historical. Superseded by
+> [ADR 0002](../adr/0002-wsl-containers-and-copilot-sdk-only.md); the spike
+> code was removed and remains at commit
+> [`c0ea42f`](https://github.com/sifiadlene/compareModels/tree/c0ea42f4790f96f06d16ccd2660b64429104b07c/src/MxcMicroVmFeasibility).
+
 Issue: [#32](https://github.com/sifiadlene/compareModels/issues/32).
 Follows the native WSL baseline (`WslProtectedEvaluationRunner`) and the
 [MXC WSLC spike](mxc-wslc-protected-evaluation.md) (#31).

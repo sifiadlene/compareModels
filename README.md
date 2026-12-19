@@ -16,11 +16,5 @@ documented in [`src/WslContainerFeasibility/README.md`](src/WslContainerFeasibil
 That guide also describes the [isolated Copilot Run](src/WslContainerFeasibility/README.md#isolated-copilot-run)
 console harness, private token entry, and billable-work confirmation.
 
-The separate [MXC WSLC Evaluation spike](src/MxcWslcFeasibility/README.md)
-compares the packaged MXC policy/SDK layer with the native WSL baseline. The
-[MXC MicroVM Evaluation spike](src/MxcMicroVmFeasibility/README.md) tries the
-same synthetic Evaluation in MXC's experimental per-Evaluation MicroVM. It is
-currently blocked before sample execution by the guest's capability boundary.
-The [MXC ProcessContainer Evaluation spike](src/MxcProcessContainerFeasibility/README.md)
-runs it in a Windows process container; its required protections are proven on
-the test host.
+Microsoft MXC is not used ([ADR 0002](docs/adr/0002-wsl-containers-and-copilot-sdk-only.md)).
+Earlier MXC spike results remain in [`docs/research`](docs/research/).

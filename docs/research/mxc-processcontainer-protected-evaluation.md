@@ -1,12 +1,17 @@
 # MXC ProcessContainer protected Evaluation research
 
+> Historical. Superseded by
+> [ADR 0002](../adr/0002-wsl-containers-and-copilot-sdk-only.md); the spike
+> code was removed and remains at commit
+> [`c0ea42f`](https://github.com/sifiadlene/compareModels/tree/c0ea42f4790f96f06d16ccd2660b64429104b07c/src/MxcProcessContainerFeasibility).
+
 ## Plan and decision
 
 Issue [#35](https://github.com/sifiadlene/compareModels/issues/35) asks whether
 MXC ProcessContainer can run the same protected Evaluation as the native WSL
 baseline. Windows Tasks stay blocked under
 [ADR 0001](../adr/0001-windows-and-linux-task-environments.md) until this is shown.
-The spike ([`src/MxcProcessContainerFeasibility`](../../src/MxcProcessContainerFeasibility/README.md))
+The spike ([`src/MxcProcessContainerFeasibility`](https://github.com/sifiadlene/compareModels/blob/c0ea42f4790f96f06d16ccd2660b64429104b07c/src/MxcProcessContainerFeasibility/README.md))
 uses the following design:
 
 - It explicitly selects `processcontainer`, and any protection it cannot prove makes the result Blocked.
@@ -80,7 +85,7 @@ classify correctly. Anything else is No-go.
 
 **Verdict: Go**, for this host and these pins, with UI enabled for real
 toolchains and the documented-only risks below. Run with
-[`scripts\StandardUserRun.ps1`](../../src/MxcProcessContainerFeasibility/scripts/StandardUserRun.ps1)
+[`scripts\StandardUserRun.ps1`](https://github.com/sifiadlene/compareModels/blob/c0ea42f4790f96f06d16ccd2660b64429104b07c/src/MxcProcessContainerFeasibility/scripts/StandardUserRun.ps1)
 as `mxcspike`, a local standard user (BUILTIN\Users only, Medium integrity,
 not elevated) with developer mode set to 0:
 

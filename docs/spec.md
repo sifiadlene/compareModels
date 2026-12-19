@@ -24,9 +24,9 @@ to understand the results without overstating Correctness or actual spend.
 ## Solution
 
 Provide a single-user WinUI 3 desktop application using C#/.NET, the official
-GitHub Copilot SDK, native WSL containers for Linux task execution, and MXC
-ProcessContainer for Windows task execution once its protections are proven
-([ADR 0001](./adr/0001-windows-and-linux-task-environments.md)).
+Microsoft Copilot SDK (formerly GitHub Copilot SDK), and native WSL containers
+for task execution
+([ADR 0002](./adr/0002-wsl-containers-and-copilot-sdk-only.md)).
 
 Users define reproducible Tasks and reusable Configurations, select model
 strategies including Auto and Fusion when supported, and launch repeated,
@@ -202,12 +202,13 @@ unsandboxed fallback.
 
 * Build a Windows-only WinUI 3 application using C#/.NET and the Windows App
   SDK. WPF is not the selected UI framework.
-* Use the official .NET Copilot SDK and native
-  `Microsoft.WSL.Containers` integration for Linux Tasks. Do not require
-  Docker Desktop.
-* Run Windows Tasks only through MXC ProcessContainer, selected explicitly.
-  Never fall back to another backend, environment kind, or unsandboxed path.
-  Windows Tasks remain blocked until their feasibility tests pass.
+* Use the official .NET Microsoft Copilot SDK 2.x (`Microsoft.Copilot.SDK`)
+  in Empty mode and native `Microsoft.WSL.Containers` integration. Do not
+  require Docker Desktop or Microsoft MXC.
+* Run the Copilot runtime in a token-holding WSL agent container, not in the
+  application process. Execute every model tool through host-owned tools in
+  a separate token-free WSL executor container. Never fall back to an
+  unsandboxed path.
 * Separate desktop presentation from the public Comparison workflow. That
   workflow is the primary behavioral contract for orchestration, terminal
   outcomes, persisted evidence, and exports.
@@ -238,8 +239,7 @@ unsandboxed fallback.
   timeout, cancelled, and interrupted must remain distinguishable from
   acceptance-check outcomes and Evaluation infrastructure failures.
 * Resolve container images to immutable digests and record the prepared
-  environment identity. For Windows Tasks, record the toolchain identity and
-  versions, and show that they are not pinned like an image digest. Do not
+  environment identity. Do not
   claim that a pinned snapshot makes nondeterministic inference or external
   services reproducible.
 
@@ -407,9 +407,6 @@ prove:
   built-in tools, and local or remote MCP
 * Actual descendant-process termination after cancellation and timeout
 * Separate clean Evaluation with protected acceptance checks
-* For Windows Tasks, MXC ProcessContainer execution with the same host-file,
-  credential, network, termination, and protected-Evaluation guarantees,
-  proven by negative tests
 * Real telemetry availability and attribution, including unavailable fields
   and strategy-dependent behavior
 
@@ -433,8 +430,8 @@ not duplicated through every UI control.
 * Application implementation under this documentation-only authorization
 * A WPF frontend or browser-based desktop shell
 * Docker Desktop as a prerequisite
-* Windows containers, Windows Sandbox, and native Windows task execution
-  outside MXC ProcessContainer
+* Windows containers, Windows Sandbox, native Windows task execution, and
+  Microsoft MXC backends
 * Automatic environment support for arbitrary languages or repositories
 * Unsandboxed task execution or inherited host configuration
 * Interactive coaching, mid-Run approval, and automatic patch application from
@@ -460,7 +457,7 @@ preparation.
 documents WSL 2.9.3 or later and the C# container API. API availability alone
 does not verify this specification's isolation requirements.
 
-The [Copilot SDK](https://github.com/github/copilot-sdk) has model-, binding-,
+The [Microsoft Copilot SDK](https://github.com/microsoft/copilot-sdk) has model-, binding-,
 account-, policy-, and runtime-dependent capabilities. Revalidate exact .NET
 bindings, Auto/Fusion selection, restriction semantics, and telemetry against
 pinned versions during the Windows feasibility milestone. Experimental
@@ -479,7 +476,38 @@ this specification was published as
 [issue #1](https://github.com/sifiadlene/compareModels/issues/1) with the
 `ready-for-agent` label and no additional triage.
 
+### Microsoft Copilot SDK 2.x capability map
+
+Status on 2026-12-19: documentation review only; nothing below has been
+executed. Migration and proof are tracked in
+[#40](https://github.com/sifiadlene/compareModels/issues/40) and
+[#5](https://github.com/sifiadlene/compareModels/issues/5).
+
+Pin: NuGet `Microsoft.Copilot.SDK` 2.0.16 (namespace `Microsoft.Copilot`),
+runtime 1.0.129, SDK protocol 4
+([release](https://github.com/microsoft/copilot-sdk/releases/tag/v2.0.16)).
+SDK and runtime must be upgraded together; protocol 3 runtimes are
+incompatible. The SDK hosts the runtime in-process by default, which is
+neither a sandbox nor crash isolation; this project attaches to a runtime in
+the WSL agent container with `RuntimeConnection.ForTcp(host, port)`.
+
+| Need | SDK 2.x mechanism | Status |
+| --- | --- | --- |
+| No ambient host capabilities | `CopilotClientMode.Empty` with explicit `Tools.AvailableTools` | Documented; mode alone is not proof that web, MCP, or sub-agent tools are absent |
+| Commands and files in the executor | Host-owned tools via `CopilotTool.DefineTool` with `OverridesBuiltInTool` / `OnlyOverridesBuiltInTool` | Documented pattern; no container sample; replaces the mailbox MCP relay |
+| Fixed permissions | `Permissions.OnRequest`; kinds include shell, read, write, URL, MCP, custom tool, memory | Documented |
+| MCP | `Mcp.Servers` (`McpStdioServerConfig`, `McpHttpServerConfig`), per-server `Tools`, `Mcp.DisabledServers` | Documented; no custom MCP launcher |
+| Network | Experimental `Network` proxy callbacks; `allowedUrls` and `sandbox` settings; `Permissions.Sandbox` for MCP | Not an egress firewall; coverage of web tools, remote MCP, and provider-hosted search is unverified |
+| Models | `ListModelsAsync` with policy and billing multiplier; `Inference.ReasoningEffort`; Auto tiers | Documented |
+| Usage | `AssistantUsageEvent`, `SessionAutoModeResolvedEvent`, `SessionUsageCheckpointEvent` | Documented; fields may be absent |
+| Context controls | `Skills`, `Instructions`, `Agents`, `State.Memory`, `Tools.Search`, `Hooks` | Documented |
+| Lifecycle | `AbortAsync` stops the turn, not processes; `ResumeSessionAsync`, `DeleteSessionAsync` | Documented |
+
+Network enforcement remains the WSL container boundary.
+
 ### Copilot SDK to headless CLI feasibility
+
+Historical: this evidence predates the move to SDK 2.x and protocol 4.
 
 On Linux x64, the .NET `GitHub.Copilot.SDK` 1.0.34 connected through
 `RuntimeConnection.ForUri` to an external CLI 1.0.112 server started with

@@ -1,5 +1,10 @@
 # MXC WSLC protected Evaluation research
 
+> Historical. Superseded by
+> [ADR 0002](../adr/0002-wsl-containers-and-copilot-sdk-only.md); the spike
+> code was removed and remains at commit
+> [`c0ea42f`](https://github.com/sifiadlene/compareModels/tree/c0ea42f4790f96f06d16ccd2660b64429104b07c/src/MxcWslcFeasibility).
+
 Issue: [#31](https://github.com/sifiadlene/compareModels/issues/31).
 Research and synthetic Windows observations: 2026-11-21.
 
@@ -55,7 +60,7 @@ The in-guest probes observed UID/GID 65534,
 zero capabilities, `NoNewPrivs=1`, denied check/source writes, and writable
 workspace controls. The owned session disappeared and its store was removed.
 Detailed per-control observations and commands are maintained in the
-[spike guide](../../src/MxcWslcFeasibility/README.md).
+[spike guide](https://github.com/sifiadlene/compareModels/blob/c0ea42f4790f96f06d16ccd2660b64429104b07c/src/MxcWslcFeasibility/README.md).
 
 All 12 MXC Windows controls subsequently passed, covering the two failing
 samples, unsafe protection controls, outcome distinctions, termination,
