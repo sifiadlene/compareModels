@@ -83,7 +83,8 @@ public static class RunImages
         string packages,
         string repository,
         Action<string> log,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? runImageDirectory = null)
     {
         string imagesDirectory = Path.Combine(AppContext.BaseDirectory, "images");
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -101,16 +102,17 @@ public static class RunImages
             }
 
             string tag = $"{repository}:{Convert.ToHexStringLower(digest.GetHashAndReset())[..16]}";
-            string tarPath = Path.Combine(CacheDirectory, "images", tag.Replace(':', '-') + ".tar");
+            string outputDirectory = runImageDirectory ?? Path.Combine(CacheDirectory, "images");
+            string tarPath = Path.Combine(outputDirectory, tag.Replace(':', '-') + ".tar");
             string idPath = tarPath + ".id";
-            if (File.Exists(tarPath) && File.Exists(idPath))
+            if (runImageDirectory is null && File.Exists(tarPath) && File.Exists(idPath))
             {
                 log($"Reusing cached image {tag}.");
                 return new(tag, (await File.ReadAllTextAsync(idPath, cancellationToken)).Trim(), tarPath,
                     await HashFileAsync(tarPath, cancellationToken));
             }
 
-            Directory.CreateDirectory(Path.GetDirectoryName(tarPath)!);
+            Directory.CreateDirectory(outputDirectory);
             string iidFile = Path.Combine(context, "iid");
             log($"Building {tag} with wslc build...");
             await WslcAsync(cancellationToken, "build", "--progress", "plain", "-f",
@@ -120,7 +122,10 @@ public static class RunImages
             string partial = tarPath + ".partial";
             await WslcAsync(cancellationToken, "save", "-o", partial, tag);
             File.Move(partial, tarPath, overwrite: true);
-            await File.WriteAllTextAsync(idPath, imageId, cancellationToken);
+            if (runImageDirectory is null)
+            {
+                await File.WriteAllTextAsync(idPath, imageId, cancellationToken);
+            }
             return new(tag, imageId, tarPath, await HashFileAsync(tarPath, cancellationToken));
         }
         finally

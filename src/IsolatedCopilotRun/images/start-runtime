@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+IFS= read -r COPILOT_CONNECTION_TOKEN
+export COPILOT_CONNECTION_TOKEN COPILOT_TELEMETRY_DISABLED=true
+cd "$HOME"
+exec /opt/copilot/copilot-runtime --server --host 127.0.0.1 --port 3000 </dev/null
