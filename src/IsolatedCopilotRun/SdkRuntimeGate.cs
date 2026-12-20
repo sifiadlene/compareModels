@@ -179,7 +179,7 @@ internal static class SdkRuntimeGate
             wsl.Terminate();
         }
 
-        await VerifySessionTerminatedAsync(name, cancellationToken);
+        await Wsl.VerifySessionTerminatedAsync(name, cancellationToken);
     }
 
     private static async Task<string> VerifyContainerAsync(
@@ -189,20 +189,8 @@ internal static class SdkRuntimeGate
         var inspection = Wsl.Inspect(container);
         string privilege = await IsolationGate.VerifyRolePrivilegeAsync(
             container, inspection, sessionName, image, network, dropWorkload, cancellationToken);
-        if (inspection.GetProperty("Mounts").GetArrayLength() != (hasWorkspace ? 1 : 0))
-        {
-            throw new InvalidOperationException($"Unexpected mount count in {network} container.");
-        }
-
-        // The pinned SDK's Inspect mount entries do not use the Docker Destination/RW schema.
-        var mounts = await Wsl.ProbeAsync(container, ["/usr/bin/awk",
-            "{for(i=7;i<=NF;i++) if($i==\"-\"){if($(i+1)==\"virtiofs\" || $(i+1)==\"9p\"){split($6,m,\",\"); print $5, m[1]} break}}",
-            "/proc/self/mountinfo"], cancellationToken);
-        if (mounts.ExitCode != 0 || mounts.Output.Trim() != (hasWorkspace ? $"{PermissionPolicy.Workspace} rw" : ""))
-        {
-            throw new InvalidOperationException($"Unexpected host shares in {network} container.");
-        }
-
+        await Wsl.VerifyHostMountsAsync(container, inspection, hasWorkspace ? [$"{PermissionPolicy.Workspace} rw"] : [],
+            cancellationToken);
         return privilege;
     }
 
@@ -275,7 +263,7 @@ internal static class SdkRuntimeGate
             wsl.Terminate();
         }
 
-        await VerifySessionTerminatedAsync(name, cancellationToken);
+        await Wsl.VerifySessionTerminatedAsync(name, cancellationToken);
         if (IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(endpoint => endpoint.Port == port))
         {
             throw new InvalidOperationException("The SDK gate port is still listening after cleanup.");
@@ -289,15 +277,6 @@ internal static class SdkRuntimeGate
         if (container.State != ContainerState.Deleted)
         {
             throw new InvalidOperationException("The SDK gate container was not deleted.");
-        }
-    }
-
-    private static async Task VerifySessionTerminatedAsync(string name, CancellationToken cancellationToken)
-    {
-        string active = await RunImages.WslcAsync(cancellationToken, "system", "session", "list");
-        if (active.Split('\n').Any(line => line.TrimEnd().EndsWith($" {name}", StringComparison.OrdinalIgnoreCase)))
-        {
-            throw new InvalidOperationException($"SDK gate WSL session {name} is still active.");
         }
     }
 

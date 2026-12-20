@@ -96,6 +96,16 @@ checks privileges, mounts, process visibility, the loopback connection token,
 both executor network modes, and workload and container cleanup. The live Run
 still uses the older CLI and mailbox path.
 
+The opt-in protected `slugify` Evaluation test scores known correct and
+incorrect candidates and the task's starting file. It uses a read-only
+candidate copy in a fresh network-less WSL container and compares outputs on
+the host. This proof is not wired into the live Run:
+
+```powershell
+$env:COMPAREMODELS_WSL_TESTS = '1'
+dotnet test .\src\IsolatedCopilotRun.Tests\IsolatedCopilotRun.Tests.csproj -c Release --filter FullyQualifiedName~ProtectedSlugifyEvaluationTests
+```
+
 For a live Run, create a fine-grained token with only **Copilot Requests**
 permission. Do not paste it into chat, source files, command history, or a
 cloud Copilot environment. Run this from the repository root in an interactive

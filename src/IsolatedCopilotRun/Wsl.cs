@@ -95,6 +95,30 @@ public static class Wsl
         return document.RootElement.Clone();
     }
 
+    internal static async Task VerifyHostMountsAsync(
+        Container container, JsonElement inspection, string[] expected, CancellationToken cancellationToken)
+    {
+        // The pinned SDK's Inspect mount entries do not use the Docker Destination/RW schema.
+        var mounts = await ProbeAsync(container, ["/usr/bin/awk",
+            "{for(i=7;i<=NF;i++) if($i==\"-\"){if($(i+1)==\"virtiofs\" || $(i+1)==\"9p\"){split($6,m,\",\"); print $5, m[1]} break}}",
+            "/proc/self/mountinfo"], cancellationToken);
+        if (inspection.GetProperty("Mounts").GetArrayLength() != expected.Length
+            || mounts.ExitCode != 0
+            || !mounts.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).SequenceEqual(expected))
+        {
+            throw new InvalidOperationException($"Expected host shares: {(expected.Length == 0 ? "none" : string.Join(", ", expected))}.");
+        }
+    }
+
+    internal static async Task VerifySessionTerminatedAsync(string name, CancellationToken cancellationToken)
+    {
+        string active = await RunImages.WslcAsync(cancellationToken, "system", "session", "list");
+        if (active.Split('\n').Any(line => line.TrimEnd().EndsWith($" {name}", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidOperationException($"WSL session {name} is still active.");
+        }
+    }
+
     /// <summary>Runs a command as root (limited capabilities) for host-side probes.</summary>
     public static async Task<CommandOutput> ProbeAsync(
         Container container, string[] command, CancellationToken cancellationToken, int seconds = 30)
