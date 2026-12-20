@@ -26,9 +26,18 @@ public sealed record Comparison(
     public int PlannedRunCount => checked(Tasks.Length * Configurations.Length * Repetitions);
 }
 
+public sealed record UsageAttribution(
+    string? ModelId = null, string? AgentId = null, long? InputTokens = null, long? OutputTokens = null,
+    long? CacheReadTokens = null, long? CacheWriteTokens = null, long? ReasoningTokens = null)
+{
+    internal bool HasTokenCounts => InputTokens is not null || OutputTokens is not null
+        || CacheReadTokens is not null || CacheWriteTokens is not null || ReasoningTokens is not null;
+}
+
 public sealed record ReportedUsage(
     long? InputTokens = null, long? OutputTokens = null, long? CacheReadTokens = null,
-    long? CacheWriteTokens = null, long? ReasoningTokens = null, bool IsPartial = false)
+    long? CacheWriteTokens = null, long? ReasoningTokens = null, bool IsPartial = false,
+    ImmutableArray<UsageAttribution>? Attribution = null)
 {
     [JsonIgnore]
     public long? TotalTokens => checked(InputTokens + OutputTokens);
@@ -37,20 +46,27 @@ public sealed record ReportedUsage(
     public UsageCompleteness Completeness =>
         InputTokens is null && OutputTokens is null && CacheReadTokens is null
             && CacheWriteTokens is null && ReasoningTokens is null
+            && !(Attribution is { IsDefaultOrEmpty: false } entries && entries.Any(entry => entry.HasTokenCounts))
             ? UsageCompleteness.Unavailable
             : IsPartial || TotalTokens is null ? UsageCompleteness.Partial : UsageCompleteness.Complete;
 }
 
+/// <summary>Independent measurements supplied by the executor; agent elapsed excludes setup and Evaluation.</summary>
+public sealed record RunTiming(
+    TimeSpan? AgentElapsed = null, TimeSpan? ApiDuration = null, TimeSpan? FirstTokenLatency = null);
+
 public sealed record Run(
     Guid Id, Guid ComparisonId, int Sequence, int Repetition, string TaskId, string ConfigurationId,
-    RunOutcome Outcome, RunOutcome? AgentOutcome = null, ReportedUsage? Usage = null, EvaluationResult? Evaluation = null);
+    RunOutcome Outcome, RunOutcome? AgentOutcome = null, ReportedUsage? Usage = null, EvaluationResult? Evaluation = null,
+    RunTiming? Timing = null);
 
 public sealed record ExecutionRequest(
     Guid RunId, string StartingCommit, string Prompt, string PreparedEnvironment, TimeSpan Timeout,
     Configuration Configuration);
 
 public sealed record RunArtifacts(string? CodePatch = null, string? Transcript = null);
-public sealed record ExecutionResult(RunOutcome Outcome, ReportedUsage? Usage = null, RunArtifacts? Artifacts = null);
+public sealed record ExecutionResult(
+    RunOutcome Outcome, ReportedUsage? Usage = null, RunArtifacts? Artifacts = null, RunTiming? Timing = null);
 
 public interface IRunExecutor
 {

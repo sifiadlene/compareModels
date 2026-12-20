@@ -324,6 +324,9 @@ unsandboxed fallback.
   Do not compute a composite winner score.
 * Preserve token categories without adding cache or reasoning subsets twice.
   Missing optional telemetry remains unavailable, never zero.
+  Comparison Core preserves executor-supplied Run timings and attributed token
+  counts in history. Attributed counts are not added to Run totals, and an
+  unreported Model is not inferred from the Configuration.
 * Persist ephemeral usage events as received and retain attributable
   delegated-agent usage where available. Failed or cancelled Runs may have
   partial telemetry that must remain visible.
