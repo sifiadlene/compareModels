@@ -327,6 +327,9 @@ unsandboxed fallback.
 * Persist ephemeral usage events as received and retain attributable
   delegated-agent usage where available. Failed or cancelled Runs may have
   partial telemetry that must remain visible.
+  The SDK 2 gate records usage, Auto resolution, and usage checkpoints
+  delivered to its live callback in `usage.jsonl`, preserving the SDK event
+  and its reported fields rather than the original wire payload.
 * Interpret cost-shaped runtime fields using their documented units. Show
   monetary estimates only when a documented conversion is available, with
   pricing source, timestamp, and completeness.
