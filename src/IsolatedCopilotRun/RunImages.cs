@@ -71,10 +71,18 @@ public static class RunImages
         var agent = await PrepareAsync("agent.Dockerfile",
             [cli, .. new[] { "mailbox-mcp", "start-cli", "drop-workload", "check-state" }.Select(file => Path.Combine(images, file))],
             "", "comparemodels-agent", log, cancellationToken);
-        var taskImage = await PrepareAsync("executor.Dockerfile",
-            [.. new[] { "drop-workload", "check-state", "confine-workspace" }.Select(file => Path.Combine(images, file))],
-            task.Packages, $"comparemodels-task-{task.Id}", log, cancellationToken);
+        var taskImage = await PrepareTaskImageAsync(task.Packages, $"comparemodels-task-{task.Id}", log, cancellationToken);
         return (agent, taskImage);
+    }
+
+    internal static Task<PreparedImage> PrepareTaskImageAsync(
+        string packages, string repository, Action<string> log, CancellationToken cancellationToken,
+        string? runImageDirectory = null)
+    {
+        string images = Path.Combine(AppContext.BaseDirectory, "images");
+        return PrepareAsync("executor.Dockerfile",
+            [.. new[] { "drop-workload", "check-state", "confine-workspace" }.Select(file => Path.Combine(images, file))],
+            packages, repository, log, cancellationToken, runImageDirectory);
     }
 
     public static async Task<PreparedImage> PrepareAsync(
