@@ -228,6 +228,55 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Assert.Equal("partial response", workflow.GetArtifacts(run.Id).Transcript);
     }
 
+    [Fact]
+    public async Task CancelledRunKeepsAttributedUsageAndIndependentTimingsAfterRestart()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var timing = new RunTiming(TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(9));
+        UsageAttribution[] attributed =
+        [
+            new(ModelId: "observed", InputTokens: 10, OutputTokens: 2, CacheReadTokens: 4, ReasoningTokens: 1),
+            new(AgentId: "delegate-1", OutputTokens: 0)
+        ];
+        var executor = new Executor((_, _) =>
+        {
+            cancellation.Cancel();
+            return Task.FromResult(new ExecutionResult(RunOutcome.Cancelled,
+                new(Attribution: [.. attributed]), Timing: timing));
+        });
+        Guid id;
+        using (var workflow = new ComparisonWorkflow(_history, executor, NoEvaluation))
+        {
+            var config = Config("auto") with { Strategy = new(ModelStrategyKind.Auto, null) };
+            id = workflow.CreateComparison([NewTask("t")], [config], repetitions: 1).Id;
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => workflow.ExecuteAsync(id, cancellation.Token));
+        }
+
+        using var restarted = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
+        var run = Assert.Single(restarted.GetRuns(id));
+        Assert.Equal(RunOutcome.Cancelled, run.Outcome);
+        Assert.Equal(timing, run.Timing);
+        var usage = Assert.IsType<ReportedUsage>(run.Usage);
+        Assert.Equal(UsageCompleteness.Partial, usage.Completeness);
+        Assert.Null(usage.TotalTokens);
+        Assert.NotNull(usage.Attribution);
+        Assert.Equal(attributed, usage.Attribution.Value);
+    }
+
+    [Fact]
+    public void HistoricalPayloadAndIdentifierOnlyAttributionDoNotInventMeasurements()
+    {
+        var old = Assert.IsType<Run>(System.Text.Json.JsonSerializer.Deserialize<Run>("""
+            {"TaskId":"t","ConfigurationId":"c","Outcome":1,"Usage":{"InputTokens":20,"OutputTokens":5}}
+            """));
+        Assert.Null(old.Timing);
+        Assert.Null(old.Usage!.Attribution);
+        Assert.Equal(25, old.Usage.TotalTokens);
+        var attribution = new ReportedUsage(Attribution: [new(ModelId: "observed")]);
+        Assert.Equal(UsageCompleteness.Unavailable, attribution.Completeness);
+        Assert.Null(attribution.TotalTokens);
+    }
+
     private static Configuration Config(string id) => new(id, new(ModelStrategyKind.Fixed, "fake-model"), ["edit"], [], []);
 
     private static TaskDefinition NewTask(string id, params AcceptanceCheck[] checks) =>
