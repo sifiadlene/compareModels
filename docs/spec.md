@@ -489,6 +489,9 @@ runtime-originated tool calls, live usage delivery, or protected Evaluation.
 The synthetic gate also verifies workload privileges, runtime process
 visibility, both executor network modes, loopback connection authentication,
 and cleanup of timed-out workloads and owned containers.
+The separate `sdk-run --model <id>` route requires one interactive approval
+for the bundled `slugify` Task. It runs protected Evaluation only after the
+Run containers have been released. Live evidence is still required.
 The legacy `run` command and mailbox remain unchanged. Migration and proof
 are tracked in
 [#40](https://github.com/sifiadlene/compareModels/issues/40) and

@@ -104,24 +104,42 @@ non-Auto model on the isolated SDK 2 runtime without sending a prompt:
 & .\src\IsolatedCopilotRun\bin\Release\net10.0-windows10.0.26100.0\IsolatedCopilotRun.exe sdk-preflight --model $modelId
 ```
 
-The preflight checks the credential source, catalog, selected session model,
-tool metadata, and cleanup. Its `sdk-preflight.json` report does not establish
+The preflight checks the credential source, catalog, selected session model
+and exact model restriction, tool metadata, and cleanup. Its
+`sdk-preflight.json` report does not establish
 inference, runtime-originated tool dispatch, or Evaluation.
 
-The opt-in protected `slugify` Evaluation test scores known correct and
-incorrect candidates and the task's starting file. It uses a read-only
-candidate copy in a fresh network-less WSL container and compares outputs on
-the host. This proof is not wired into the live Run:
+For one explicitly approved SDK 2 Run, use the same built executable and
+process-local credential in an interactive terminal:
+
+```powershell
+& .\src\IsolatedCopilotRun\bin\Release\net10.0-windows10.0.26100.0\IsolatedCopilotRun.exe sdk-run --model $modelId
+```
+
+`sdk-run` accepts only the bundled `slugify` Task and a fixed model. Check the
+selected model and billing context, then type the displayed `RUN <run-id>`
+only if you approve that attempt. Confirmation expires after two minutes.
+One Run may make several model calls; the timeout is not a spending cap.
+There is no automatic retry or legacy fallback. The command reports agent
+completion, runtime tool dispatch, protected Evaluation, and cleanup
+separately in `sdk-run.json`. It retains observed typed usage without
+claiming complete totals. An authenticated Run remains to be verified.
+
+The protected Evaluation copies only `slugify.py` into a fresh network-less
+WSL container after Run roles have been released. It mounts that copy read-only
+and compares values against trusted cases on the host. The opt-in test scores
+known correct and incorrect candidates and the Task's starting file:
 
 ```powershell
 $env:COMPAREMODELS_WSL_TESTS = '1'
 dotnet test .\src\IsolatedCopilotRun.Tests\IsolatedCopilotRun.Tests.csproj -c Release --filter FullyQualifiedName~ProtectedSlugifyEvaluationTests
 ```
 
-For a live Run, create a fine-grained token with only **Copilot Requests**
+For either live route, create a fine-grained token with only **Copilot Requests**
 permission. Do not paste it into chat, source files, command history, or a
 cloud Copilot environment. Run this from the repository root in an interactive
-PowerShell terminal; the hidden prompt reads it into process-local memory:
+PowerShell terminal; the hidden prompt reads it into process-local memory.
+The following example invokes the unchanged legacy `run` command:
 
 ```powershell
 $secret = Read-Host 'Copilot token (input hidden)' -AsSecureString
