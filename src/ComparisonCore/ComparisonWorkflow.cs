@@ -52,6 +52,17 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         return _history.ReadArtifacts(runId);
     }
 
+    /// <summary>Saves human review text on a terminal Run. Pass null to clear it.</summary>
+    public void SetHumanReview(Guid runId, string? note)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (note is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(note);
+        }
+        _history.SetHumanReview(runId, note);
+    }
+
     public async Task ExecuteAsync(Guid comparisonId, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

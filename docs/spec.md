@@ -307,7 +307,8 @@ unsandboxed fallback.
   command outcomes alongside check results and distinguish checks that could
   not run.
 * Give Evaluation its own time limit and timing measurement. Identify withheld
-  checks separately and allow optional human review.
+  checks separately and allow optional human review. Comparison Core stores a
+  human review note on a terminal Run separately from automated Correctness.
 * For a Configuration with no editing mechanism, warn before execution, retain
   the response, and evaluate the unchanged project. Do not apply a generated
   patch on the competitor's behalf.

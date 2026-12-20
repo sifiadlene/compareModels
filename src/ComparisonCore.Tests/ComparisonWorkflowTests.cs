@@ -277,6 +277,65 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Assert.Null(attribution.TotalTokens);
     }
 
+    [Fact]
+    public async Task HumanReviewSurvivesRestartWithoutChangingProtectedResults()
+    {
+        const string note = "Reviewed manually.\n{\"correctness\":\"not a check\"}";
+        RunArtifacts evidence = new("fake patch", "retained transcript");
+        Guid id;
+        using (var workflow = new ComparisonWorkflow(_history,
+            Returns(new(RunOutcome.Finished, Artifacts: evidence)), Evaluate(_ => [new("tests", 1)])))
+        {
+            id = workflow.CreateComparison([NewTask("t", new AcceptanceCheck("tests", "test"))], [Config("a")], repetitions: 1).Id;
+            await workflow.ExecuteAsync(id);
+            var run = Assert.Single(workflow.GetRuns(id));
+            Assert.Null(run.HumanReview);
+            workflow.SetHumanReview(run.Id, "Initial note");
+            workflow.SetHumanReview(run.Id, note);
+            Assert.Throws<ArgumentException>(() => workflow.SetHumanReview(run.Id, " "));
+        }
+
+        using var reopened = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
+        var saved = Assert.Single(reopened.GetRuns(id));
+        Assert.Equal(note, saved.HumanReview);
+        Assert.Equal(RunOutcome.Finished, saved.Outcome);
+        Assert.Equal(RunOutcome.Finished, saved.AgentOutcome);
+        Assert.Equal(Correctness.Failed, saved.Evaluation?.Correctness);
+        Assert.Equal(CommandOutcome.Failed, Assert.Single(saved.Evaluation!.Commands).Outcome);
+        Assert.Equal(evidence, reopened.GetArtifacts(saved.Id));
+
+        reopened.SetHumanReview(saved.Id, null);
+        Assert.Null(Assert.Single(reopened.GetRuns(id)).HumanReview);
+    }
+
+    [Fact]
+    public async Task HumanReviewCannotChangeAnActiveOrUnknownRun()
+    {
+        var started = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource<ExecutionResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executor = new Executor((request, _) =>
+        {
+            started.SetResult(request.RunId);
+            return finish.Task;
+        });
+        using var workflow = new ComparisonWorkflow(_history, executor, NoEvaluation);
+        var comparison = workflow.CreateComparison([NewTask("t")], [Config("a")], repetitions: 1);
+        var running = workflow.ExecuteAsync(comparison.Id);
+        try
+        {
+            var runId = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Throws<InvalidOperationException>(() => workflow.SetHumanReview(runId, "Too soon"));
+            Assert.Throws<InvalidOperationException>(() => workflow.SetHumanReview(Guid.NewGuid(), "Unknown Run"));
+        }
+        finally
+        {
+            finish.SetResult(new(RunOutcome.Finished));
+            await running;
+        }
+
+        Assert.Null(Assert.Single(workflow.GetRuns(comparison.Id)).HumanReview);
+    }
+
     private static Configuration Config(string id) => new(id, new(ModelStrategyKind.Fixed, "fake-model"), ["edit"], [], []);
 
     private static TaskDefinition NewTask(string id, params AcceptanceCheck[] checks) =>
