@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Text.Json.Nodes;
 using Microsoft.Copilot;
+using Microsoft.Copilot.Rpc;
 using Microsoft.Extensions.AI;
 using Microsoft.WSL.Containers;
 using WslContainerFeasibility;
@@ -42,7 +43,7 @@ internal static class SdkRuntimeGate
             report["runtimeArchiveSha256"] = ArchiveSha256;
             report["agentImage"] = image.ImageId;
             report["agentImageTarSha256"] = image.TarSha256;
-            await VerifyInContainerAsync(paths, image, sdk, connectionToken, report, token);
+            await VerifyInContainerAsync(paths, image, sdk, connectionToken, evidence, report, token);
             Directory.Delete(paths.Work, recursive: true);
             report["cleanup"] = "Complete";
             token.ThrowIfCancellationRequested();
@@ -110,7 +111,8 @@ internal static class SdkRuntimeGate
     }
 
     private static async Task VerifyInContainerAsync(
-        RunPaths paths, PreparedImage image, string? sdk, string connectionToken, JsonObject report, CancellationToken cancellationToken)
+        RunPaths paths, PreparedImage image, string? sdk, string connectionToken, EvidenceStore evidence,
+        JsonObject report, CancellationToken cancellationToken)
     {
         string name = $"cmsdk-{Guid.NewGuid():N}"[..18];
         using var wsl = Wsl.StartSession(name, paths.SessionStorage("agent"));
@@ -141,7 +143,7 @@ internal static class SdkRuntimeGate
                     null, null, cancellationToken)).Process;
                 using var runtime = (await Wsl.StartWorkloadAsync(container, ["/opt/copilot/start-runtime"],
                     $"listening on port {AgentRuntime.CliPort}", [connectionToken], cancellationToken)).Process;
-                await VerifySessionAsync(port, sdk, connectionToken, report, cancellationToken);
+                await VerifySessionAsync(port, sdk, connectionToken, evidence, report, cancellationToken);
             }
             finally
             {
@@ -156,7 +158,8 @@ internal static class SdkRuntimeGate
 
 #pragma warning disable MCPSDK001 // The pinned SDK's actual initialized tool metadata is evaluation-only.
     private static async Task VerifySessionAsync(
-        int port, string? sdk, string connectionToken, JsonObject report, CancellationToken cancellationToken)
+        int port, string? sdk, string connectionToken, EvidenceStore evidence, JsonObject report,
+        CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
@@ -172,13 +175,25 @@ internal static class SdkRuntimeGate
         report["protocol"] = status.ProtocolVersion;
         VerifyVersion(sdk, status.Version, status.ProtocolVersion);
 
+        await using var session = await client.CreateSessionAsync(CreateSessionOptions(evidence), token);
+        await session.Rpc.Tools.InitializeAndValidateAsync(token);
+        var metadata = await session.Rpc.Tools.GetCurrentMetadataAsync(token);
+        var tools = metadata?.Tools?.Select(tool =>
+            (tool.Name, IsHostOwned: tool.McpServerName is null && tool.Description == ToolDescription)).ToArray();
+        report["tools"] = new JsonArray(tools?.Select(tool => (JsonNode?)tool.Name).ToArray() ?? []);
+        VerifyTools(tools);
+    }
+#pragma warning restore MCPSDK001
+
+    internal static CreateSessionOptions CreateSessionOptions(EvidenceStore evidence)
+    {
         var available = new ToolSet();
         foreach (string name in ToolNames)
         {
             available.AddCustom(name);
         }
 
-        await using var session = await client.CreateSessionAsync(new CreateSessionOptions
+        return new CreateSessionOptions
         {
             Tools = new SessionToolOptions
             {
@@ -188,15 +203,37 @@ internal static class SdkRuntimeGate
                     new CopilotToolOptions { OverridesBuiltInTool = true },
                     new AIFunctionFactoryOptions { Name = name, Description = ToolDescription }))
                     .ToArray()
+            },
+            Permissions = new SessionPermissionOptions
+            {
+                OnRequest = CreatePermissionHandler(evidence)
             }
-        }, token);
-        await session.Rpc.Tools.InitializeAndValidateAsync(token);
-        var metadata = await session.Rpc.Tools.GetCurrentMetadataAsync(token);
-        var tools = metadata?.Tools?.Select(tool =>
-            (tool.Name, IsHostOwned: tool.McpServerName is null && tool.Description == ToolDescription)).ToArray();
-        report["tools"] = new JsonArray(tools?.Select(tool => (JsonNode?)tool.Name).ToArray() ?? []);
-        VerifyTools(tools);
+        };
     }
+
+#pragma warning disable MCPSDK001 // The pinned SDK 2 permission decision type is evaluation-only.
+    internal static Func<PermissionRequest, PermissionInvocation, Task<PermissionDecision>> CreatePermissionHandler(
+        EvidenceStore evidence) =>
+        (request, invocation) =>
+        {
+            var decision = SdkPermissionPolicy.Decide(request, invocation.RequiresHumanApproval);
+            if (!decision.Approved)
+            {
+                evidence.AppendLine("permissions.jsonl", new JsonObject
+                {
+                    ["time"] = DateTimeOffset.UtcNow,
+                    ["kind"] = decision.Kind,
+                    ["approved"] = false,
+                    ["reason"] = decision.Reason,
+                    ["requiresHumanApproval"] = invocation.RequiresHumanApproval,
+                    ["requestId"] = invocation.RequestId is null ? null : JsonValue.Create(invocation.RequestId)
+                }.ToJsonString());
+            }
+
+            return Task.FromResult(decision.Approved
+                ? PermissionDecision.ApproveOnce()
+                : PermissionDecision.Reject(decision.Reason));
+        };
 #pragma warning restore MCPSDK001
 
     internal static void VerifyVersion(string? sdk, string? runtime, int protocol)
@@ -217,4 +254,7 @@ internal static class SdkRuntimeGate
             throw new InvalidOperationException($"Initialized tool metadata must contain only: {string.Join(", ", ToolNames)}.");
         }
     }
+
+    internal static bool IsHostOwnedToolName(string? name) =>
+        name is not null && ToolNames.Contains(name, StringComparer.Ordinal);
 }
