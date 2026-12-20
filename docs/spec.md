@@ -481,8 +481,13 @@ this specification was published as
 
 ### Microsoft Copilot SDK 2.x capability map
 
-Status on 2026-12-19: documentation review only; nothing below has been
-executed. Migration and proof are tracked in
+The no-inference `sdk-gate` checks initialized SDK 2 tool metadata on the
+pinned runtime with no GitHub credentials. It separately calls the same typed
+SDK functions locally to verify a write/read round trip and an outside-path
+rejection in a token-free executor with no network. This does not prove
+runtime-originated tool calls, live usage delivery, or protected Evaluation.
+The legacy `run` command and mailbox remain unchanged. Migration and proof
+are tracked in
 [#40](https://github.com/sifiadlene/compareModels/issues/40) and
 [#5](https://github.com/sifiadlene/compareModels/issues/5).
 

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.AI;
 using Xunit;
 
 namespace IsolatedCopilotRun.Tests;
@@ -74,6 +75,53 @@ public sealed class HostToolHandlersTests : IDisposable
         Assert.All(_calls.Skip(1), call => Assert.Equal(HostToolHandlers.FileToolTimeout, call.Timeout));
         Assert.Equal(1, _kills);
         Assert.All(Records(), record => Assert.Equal("completed", record.GetProperty("status").GetString()));
+    }
+
+    [Fact]
+    public async Task SdkDefinitions_ForwardNamedArgumentsAndReturnHandlerOutput()
+    {
+        var definitions = SdkRuntimeGate.CreateToolDefinitions(Handlers());
+        var options = SdkRuntimeGate.CreateSessionOptions(_evidence, new SdkUsageEvidence(_evidence), definitions);
+        var registered = options.Tools!.Definitions!.OfType<AIFunction>().ToDictionary(tool => tool.Name);
+
+        var calls = new (string Name, AIFunctionArguments Arguments)[]
+        {
+            ("bash", new() { ["command"] = "ls", ["timeoutSeconds"] = 5 }),
+            ("create", new() { ["path"] = "new.txt", ["fileText"] = "text" }),
+            ("edit", new() { ["path"] = "new.txt", ["oldStr"] = "text", ["newStr"] = "new" }),
+            ("glob", new() { ["pattern"] = "*.txt", ["path"] = "subdir" }),
+            ("grep", new() { ["pattern"] = "new" }),
+            ("view", new() { ["path"] = "new.txt" })
+        };
+
+        Assert.Equal(calls.Select(call => call.Name), registered.Keys.Order(StringComparer.Ordinal));
+        foreach (var (name, arguments) in calls)
+        {
+            object? result = await registered[name].InvokeAsync(arguments);
+            Assert.Equal(new HostToolResult("completed", "ok", 0, null),
+                Assert.IsType<JsonElement>(result).Deserialize<HostToolResult>(JsonSerializerOptions.Web));
+        }
+
+        Assert.Equal(TimeSpan.FromSeconds(5), _calls[0].Timeout);
+        Assert.Equal("ls", _calls[0].CommandLine[^1]);
+        Assert.Equal("text", _calls[1].StandardInput);
+        Assert.Equal(["/workspace/new.txt", "text", "new"], _calls[2].CommandLine.Skip(6).Take(3));
+        Assert.Equal(["*.txt", "/workspace/subdir"], _calls[3].CommandLine.Skip(6));
+        Assert.Equal(["new", "/workspace"], _calls[4].CommandLine.Skip(6));
+        Assert.Equal("/workspace/new.txt", _calls[5].CommandLine[^1]);
+    }
+
+    [Fact]
+    public async Task SdkDefinition_PreservesRejectedPathResultWithoutDispatching()
+    {
+        var view = SdkRuntimeGate.CreateToolDefinitions(Handlers()).Single(tool => tool.Name == "view");
+
+        object? result = await view.InvokeAsync(new() { ["path"] = "../outside.txt" });
+
+        Assert.Equal(new HostToolResult("rejected", "", null, "path outside /workspace"),
+            Assert.IsType<JsonElement>(result).Deserialize<HostToolResult>(JsonSerializerOptions.Web));
+        Assert.Empty(_calls);
+        Assert.Equal("rejected", Assert.Single(Records()).GetProperty("status").GetString());
     }
 
     [Fact]

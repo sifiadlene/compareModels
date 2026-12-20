@@ -13,7 +13,7 @@ public sealed class SdkUsageEvidenceTests : IDisposable
     {
         var evidence = new EvidenceStore(_root);
         var usage = new SdkUsageEvidence(evidence);
-        var onEvent = Assert.IsType<Action<SessionEvent>>(SdkRuntimeGate.CreateSessionOptions(evidence, usage).Events?.OnEvent);
+        var onEvent = Assert.IsType<Action<SessionEvent>>(SdkRuntimeGate.CreateSessionOptions(evidence, usage, []).Events?.OnEvent);
         string path = Path.Combine(_root, "usage.jsonl");
         var events = new[]
         {
@@ -51,7 +51,7 @@ public sealed class SdkUsageEvidenceTests : IDisposable
         var evidence = new EvidenceStore(_root);
         evidence.AddSecret(rejectedValue);
         var usage = new SdkUsageEvidence(evidence);
-        var onEvent = Assert.IsType<Action<SessionEvent>>(SdkRuntimeGate.CreateSessionOptions(evidence, usage).Events?.OnEvent);
+        var onEvent = Assert.IsType<Action<SessionEvent>>(SdkRuntimeGate.CreateSessionOptions(evidence, usage, []).Events?.OnEvent);
         var retained = CreateEvent("assistant.usage", """{"model":"synthetic"}""");
 
         onEvent(CreateEvent("assistant.usage", $$"""{"model":"{{rejectedValue}}"}"""));

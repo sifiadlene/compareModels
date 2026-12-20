@@ -177,7 +177,7 @@ public sealed class HostControlsTests : IDisposable
     public async Task Sdk2PermissionHandler_RejectsAndRecordsOnlyBoundedEvidence()
     {
         var evidence = new EvidenceStore(Path.Combine(_root, "sdk2-evidence"));
-        var options = SdkRuntimeGate.CreateSessionOptions(evidence, new SdkUsageEvidence(evidence));
+        var options = SdkRuntimeGate.CreateSessionOptions(evidence, new SdkUsageEvidence(evidence), []);
         var handler = Assert.IsType<Func<Sdk2PermissionRequest, Sdk2PermissionInvocation, Task<Microsoft.Copilot.Rpc.PermissionDecision>>>(
             options.Permissions?.OnRequest);
         using var args = JsonDocument.Parse("{\"payload\":\"raw-tool-argument\"}");
