@@ -486,6 +486,9 @@ pinned runtime with no GitHub credentials. It separately calls the same typed
 SDK functions locally to verify a write/read round trip and an outside-path
 rejection in a token-free executor with no network. This does not prove
 runtime-originated tool calls, live usage delivery, or protected Evaluation.
+The synthetic gate also verifies workload privileges, runtime process
+visibility, both executor network modes, loopback connection authentication,
+and cleanup of timed-out workloads and owned containers.
 The legacy `run` command and mailbox remain unchanged. Migration and proof
 are tracked in
 [#40](https://github.com/sifiadlene/compareModels/issues/40) and

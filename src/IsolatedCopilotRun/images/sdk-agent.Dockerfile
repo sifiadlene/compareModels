@@ -4,5 +4,5 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 1000 workload \
     && useradd --uid 1000 --gid 1000 --create-home workload
-COPY copilot-runtime runtime.node start-runtime drop-workload /opt/copilot/
+COPY copilot-runtime runtime.node start-runtime drop-workload check-state /opt/copilot/
 RUN chown -R root:root /opt/copilot && chmod 0555 /opt/copilot/*

@@ -89,9 +89,12 @@ It verifies the `Microsoft.Copilot.SDK` 2.0.16 / standalone runtime 1.0.129
 pair (protocol 4) in a fresh WSL agent container, checks the downloaded archive
 against its pinned SHA-256, and records the Windows and WSL versions and actual
 initialized tool names in `sdk-gate.json` at the printed evidence path. Only
-the six host-owned tool declarations are allowed in the Empty-mode session.
-They do not execute in this gate; the existing live Run still uses the older
-CLI and mailbox path.
+the six host-owned tool definitions are allowed in the Empty-mode session.
+The gate calls the definitions locally to check dispatch to the executor; it
+does not send a model request or observe runtime-originated tool calls. It also
+checks privileges, mounts, process visibility, the loopback connection token,
+both executor network modes, and workload and container cleanup. The live Run
+still uses the older CLI and mailbox path.
 
 For a live Run, create a fine-grained token with only **Copilot Requests**
 permission. Do not paste it into chat, source files, command history, or a

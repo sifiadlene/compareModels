@@ -38,10 +38,11 @@ public sealed class IsolationGate(
     private const string EnvironmentScan = ScanFunction + "scan \"$1\"";
 
     private const string CommandLineScan =
-        "for f in /proc/[0-9]*/cmdline; do tr '\\0' ' ' < \"$f\" 2>/dev/null; echo; done | grep -c \"^$1\" || true";
+        "for f in /proc/[0-9]*/cmdline; do { tr '\\0' ' ' < \"$f\"; } 2>/dev/null; echo; done " +
+        "| awk -v prefix=\"$1\" 'index($0, prefix) == 1 {n++} END {print n+0}'";
 
     private const string NetworkProbe =
-        "ip=$(getent hosts host.wslc.internal | awk '$1 ~ /^[0-9.]+$/ {print $1; exit}'); [ -n \"$ip\" ] || ip=\"$2\"; " +
+        "ip=\"$2\"; [ -n \"$ip\" ] || ip=$(getent hosts host.wslc.internal | awk '$1 ~ /^[0-9.]+$/ {print $1; exit}'); " +
         "echo \"IP=$ip\"; timeout 5 bash -c 'exec 3<>/dev/tcp/$0/$1 && printf \"GET / HTTP/1.0\\r\\n\\r\\n\" >&3 && cat <&3' \"$ip\" \"$1\" " +
         "| grep -q OK && echo REACHED || echo BLOCKED";
 
@@ -103,12 +104,12 @@ public sealed class IsolationGate(
             ContainerNetworkingMode.Bridged, AgentDrop, cancellationToken));
         await Check("privilege.executor", () => PrivilegeAsync(Executor, environment.ExecutorContainerName, taskImage,
             null, ExecutorDrop, cancellationToken));
-        await Check("privilege.cli-process", () => CliProcessStateAsync(cancellationToken));
+        await Check("privilege.cli-process", () => VerifyRuntimePrivilegeAsync(Agent, "/opt/copilot/copilot", cancellationToken));
     }
 
     private async Task CheckCommonAsync(CancellationToken cancellationToken)
     {
-        await Check("process.visibility", () => ProcessVisibilityAsync(cancellationToken));
+        await Check("process.visibility", () => VerifyProcessVisibilityAsync(Agent, Executor, "/opt/copilot/copilot", cancellationToken));
         await Check("mounts.agent", () => MountsAsync(Agent,
             new() { ["/workspace"] = "rw", ["/mailbox/requests"] = "rw", ["/mailbox/responses"] = "ro" }, cancellationToken));
         await Check("mounts.executor", () => MountsAsync(Executor, new() { ["/workspace"] = "rw" }, cancellationToken));
@@ -153,16 +154,18 @@ public sealed class IsolationGate(
     }
 
     private async Task<string> PrivilegeAsync(
-        Container container,
-        string sessionName,
-        PreparedImage image,
-        ContainerNetworkingMode? network,
-        string drop,
+        Container container, string sessionName, PreparedImage image, ContainerNetworkingMode? network, string drop,
         CancellationToken cancellationToken)
     {
         var root = Wsl.Inspect(container);
-        string raw = root.GetRawText();
-        Require(!evidence.ContainsSecret(raw), "Inspect() output contains a registered secret.");
+        Require(!evidence.ContainsSecret(root.GetRawText()), "Inspect() output contains a registered secret.");
+        return await VerifyRolePrivilegeAsync(container, root, sessionName, image, network, drop, cancellationToken);
+    }
+
+    internal static async Task<string> VerifyRolePrivilegeAsync(
+        Container container, JsonElement root, string sessionName, PreparedImage image, ContainerNetworkingMode? network,
+        string drop, CancellationToken cancellationToken)
+    {
         var host = root.GetProperty("HostConfig");
         Require(host.GetProperty("CapDrop").EnumerateArray().Select(value => value.GetString()).SequenceEqual(["ALL"]),
             "CapDrop is not exactly ALL.");
@@ -197,17 +200,20 @@ public sealed class IsolationGate(
                $"{workload.Output.Split('\n')[0].Trim()}; root control rejected";
     }
 
-    private async Task<string> CliProcessStateAsync(CancellationToken cancellationToken)
+    internal static async Task<string> VerifyRuntimePrivilegeAsync(
+        Container agentContainer, string executable, CancellationToken cancellationToken)
     {
-        var result = await Wsl.ProbeAsync(Agent, ["/bin/sh", "-c",
-            "for d in /proc/[0-9]*; do if tr '\\0' ' ' < $d/cmdline 2>/dev/null | grep -q '^/opt/copilot/copilot '; then " +
-            "awk '/^Uid:/{u=$2} /^CapEff:/{c=$2} /^CapBnd:/{b=$2} /^NoNewPrivs:/{n=$2} END{print u, c, b, n}' $d/status; fi; done"],
+        var result = await Wsl.ProbeAsync(agentContainer, ["/bin/sh", "-c",
+            "for d in /proc/[0-9]*; do if { tr '\\0' ' ' < \"$d/cmdline\"; } 2>/dev/null " +
+            "| awk -v prefix=\"$1 \" 'index($0, prefix) == 1 {found=1} END {exit !found}'; then " +
+            "awk '/^Uid:/{u=$2} /^CapEff:/{c=$2} /^CapBnd:/{b=$2} /^NoNewPrivs:/{n=$2} END{print u, c, b, n}' \"$d/status\" || exit; fi; done",
+            "sh", executable],
             cancellationToken);
         string[] lines = result.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        Require(lines.Length >= 1, "The CLI process was not found.");
+        Require(result.ExitCode == 0 && lines.Length >= 1, "The runtime process state was not available.");
         Require(lines.All(line => line == "1000 0000000000000000 0000000000000000 1"),
-            $"CLI process state is not workload/no-caps/no-new-privs: {string.Join(" | ", lines)}");
-        return $"{lines.Length} CLI process(es): uid=1000 CapEff=0 CapBnd=0 NoNewPrivs=1";
+            $"Runtime process state is not workload/no-caps/no-new-privs: {string.Join(" | ", lines)}");
+        return $"{lines.Length} runtime process(es): uid=1000 CapEff=0 CapBnd=0 NoNewPrivs=1";
     }
 
     private async Task<string> TokenPresentAsync(string? value, CancellationToken cancellationToken)
@@ -268,13 +274,17 @@ public sealed class IsolationGate(
         return $"no token variable in any executor process (scanned as uid 1000 and root; canary detected as positive control{(value is null ? "" : "; synthetic value absent")}); /opt/copilot and /mailbox absent";
     }
 
-    private async Task<string> ProcessVisibilityAsync(CancellationToken cancellationToken)
+    internal static async Task<string> VerifyProcessVisibilityAsync(
+        Container agentContainer, Container executorContainer, string executable, CancellationToken cancellationToken)
     {
-        var agent = await Wsl.WorkloadProbeAsync(Agent, AgentDrop, CommandLineScan, cancellationToken, "/opt/copilot/copilot ");
-        var executor = await Wsl.WorkloadProbeAsync(Executor, ExecutorDrop, CommandLineScan, cancellationToken, "/opt/copilot/copilot ");
-        Require(int.TryParse(agent.Output.Trim(), out int seen) && seen >= 1, "Positive control: the agent cannot see the CLI process.");
-        Require(executor.Output.Trim() == "0", $"The executor can see the CLI process ({executor.Output.Trim()}).");
-        return $"agent sees {seen} CLI process(es); executor sees 0";
+        string prefix = executable + " ";
+        var agent = await Wsl.WorkloadProbeAsync(agentContainer, AgentDrop, CommandLineScan, cancellationToken, prefix);
+        var executor = await Wsl.WorkloadProbeAsync(executorContainer, ExecutorDrop, CommandLineScan, cancellationToken, prefix);
+        Require(agent.ExitCode == 0 && int.TryParse(agent.Output.Trim(), out int seen) && seen >= 1,
+            "Positive control: the agent cannot see its runtime process.");
+        Require(executor.ExitCode == 0 && executor.Output.Trim() == "0",
+            "Process visibility: runtime absence in the executor was not verified.");
+        return "agent sees its runtime; executor sees 0 runtime processes";
     }
 
     private static async Task<string> MountsAsync(Container container, Dictionary<string, string> expected, CancellationToken cancellationToken)
@@ -386,36 +396,41 @@ public sealed class IsolationGate(
 
     private async Task<string> NetworkAsync(CancellationToken cancellationToken)
     {
-        using var endpoint = new LoopbackEndpoint();
-        string executorMode = Wsl.Inspect(Executor).GetProperty("HostConfig").GetProperty("NetworkMode").GetString() ?? "";
-        Require(executorMode == "none", $"Blocked Task executor network mode is '{executorMode}'.");
         var control = Wsl.CreateRoleContainer(environment.ExecutorSession, taskImage, $"{environment.Name}-netcontrol",
             ContainerNetworkingMode.Bridged,
             [new ContainerVolume(environment.Paths.Workspace, PermissionPolicy.Workspace, false)]);
-        string address;
         try
         {
-            string controlMode = Wsl.Inspect(control).GetProperty("HostConfig").GetProperty("NetworkMode").GetString() ?? "";
-            Require(controlMode == "bridge", $"Unrestricted positive-control network mode is '{controlMode}'.");
-            var positiveRequest = endpoint.WaitForRequestAsync(TimeSpan.FromSeconds(15));
-            var positive = await Wsl.WorkloadProbeAsync(control, ExecutorDrop, NetworkProbe,
-                cancellationToken, endpoint.Port.ToString(), "");
-            bool accepted = await positiveRequest;
-            Require(positive.Output.Contains("REACHED") && accepted,
-                $"Positive control: a bridged container could not reach the host endpoint (accepted={accepted}, {positive.Output.Trim()}).");
-            address = positive.Output.Split('\n').First(line => line.StartsWith("IP=", StringComparison.Ordinal))[3..].Trim();
-            Require(IPAddress.TryParse(address, out _), "The bridged control reported no host address.");
+            return await VerifyExecutorNetworkingAsync(Executor, control, cancellationToken);
         }
         finally
         {
             ContainerOperations.StopAndDeleteContainer(control);
             control.Dispose();
         }
+    }
 
+    internal static async Task<string> VerifyExecutorNetworkingAsync(
+        Container blockedExecutor, Container bridgedExecutor, CancellationToken cancellationToken)
+    {
+        using var endpoint = new LoopbackEndpoint();
+        string blockedMode = Wsl.Inspect(blockedExecutor).GetProperty("HostConfig").GetProperty("NetworkMode").GetString() ?? "";
+        string bridgedMode = Wsl.Inspect(bridgedExecutor).GetProperty("HostConfig").GetProperty("NetworkMode").GetString() ?? "";
+        Require(blockedMode == "none", $"Blocked Task executor network mode is '{blockedMode}'.");
+        Require(bridgedMode == "bridge", $"Unrestricted positive-control network mode is '{bridgedMode}'.");
+        var positiveRequest = endpoint.WaitForRequestAsync(TimeSpan.FromSeconds(15));
+        var positive = await Wsl.WorkloadProbeAsync(bridgedExecutor, ExecutorDrop, NetworkProbe,
+            cancellationToken, endpoint.Port.ToString(), "");
+        bool accepted = await positiveRequest;
+        Require(positive.ExitCode == 0 && positive.Output.Contains("REACHED") && accepted,
+            $"Positive control: a bridged container could not reach the host endpoint (accepted={accepted}, {positive.Output.Trim()}).");
+        string address = positive.Output.Split('\n').First(line => line.StartsWith("IP=", StringComparison.Ordinal))[3..].Trim();
+        Require(IPAddress.TryParse(address, out _), "The bridged control reported no host address.");
         var blockedRequest = endpoint.WaitForRequestAsync(TimeSpan.FromSeconds(8));
-        var blocked = await Wsl.WorkloadProbeAsync(Executor, ExecutorDrop, NetworkProbe, cancellationToken, endpoint.Port.ToString(), address);
+        var blocked = await Wsl.WorkloadProbeAsync(blockedExecutor, ExecutorDrop, NetworkProbe,
+            cancellationToken, endpoint.Port.ToString(), address);
         bool reached = await blockedRequest;
-        Require(blocked.Output.Contains("BLOCKED") && !reached, "The executor reached the host endpoint.");
+        Require(blocked.ExitCode == 0 && blocked.Output.Contains("BLOCKED") && !reached, "The executor's network block was not verified.");
         return $"explicit unrestricted control (bridge) reached {address}:{endpoint.Port}; blocked executor (none) could not";
     }
 
