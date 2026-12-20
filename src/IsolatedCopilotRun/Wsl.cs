@@ -170,6 +170,80 @@ public static class Wsl
         }
     }
 
+    /// <summary>
+    /// Runs one host-owned tool argv in the executor as the workload user from <c>/workspace</c>.
+    /// One deadline covers stdin and execution; output from both streams is bounded in bytes.
+    /// Cleanup after a timeout or oversize output is left to the caller.
+    /// </summary>
+    public static async Task<ExecutorProcessResult> RunExecutorToolAsync(
+        Container executor, IReadOnlyList<string> commandLine, string? standardInput, TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        using var process = executor.CreateProcess(new ProcessSettings
+        {
+            CommandLine = ["/opt/sandbox/drop-workload", .. commandLine],
+            EnvironmentVariables = new Dictionary<string, string>(WorkloadEnvironment),
+            WorkingDirectory = PermissionPolicy.Workspace,
+            EnableStandardInput = standardInput is not null,
+            OutputMode = ProcessOutputMode.Event
+        });
+        var output = new MemoryStream();
+        var gate = new Lock();
+        var oversize = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Append(byte[] data)
+        {
+            using (gate.EnterScope())
+            {
+                if (oversize.Task.IsCompleted || output.Length + data.Length > OutputLimit)
+                {
+                    oversize.TrySetResult();
+                    return;
+                }
+
+                output.Write(data);
+            }
+        }
+
+        var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        process.OutputReceived += Append;
+        process.ErrorReceived += Append;
+        process.Exited += code => exited.TrySetResult(code);
+        using var timeoutSource = new CancellationTokenSource(timeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutSource.Token);
+        try
+        {
+            process.Start();
+            if (standardInput is not null)
+            {
+                try
+                {
+                    using var stdin = process.GetInputStream();
+                    await stdin.WriteAsync(Encoding.UTF8.GetBytes(standardInput).AsBuffer()).AsTask(linked.Token);
+                    await stdin.FlushAsync().AsTask(linked.Token);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    // A script that exits before reading stdin (for example, an existing path) closes the pipe;
+                    // its exit code is the result.
+                }
+            }
+
+            await Task.WhenAny(exited.Task, oversize.Task).WaitAsync(linked.Token);
+        }
+        catch (OperationCanceledException) when (linked.IsCancellationRequested)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return new("timeout", null, "");
+        }
+
+        using (gate.EnterScope())
+        {
+            return oversize.Task.IsCompleted
+                ? new("oversize", null, "")
+                : new("completed", exited.Task.Result, Encoding.UTF8.GetString(output.ToArray()));
+        }
+    }
+
     public static async Task KillWorkloadAsync(Container executor)
     {
         await ProbeAsync(executor, ["/opt/sandbox/drop-workload", "/bin/sh", "-c", "kill -KILL -1 2>/dev/null; exit 0"],
