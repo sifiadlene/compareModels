@@ -1,0 +1,78 @@
+using System.Text.Json;
+using Microsoft.Copilot;
+using Xunit;
+
+namespace IsolatedCopilotRun.Tests;
+
+public sealed class SdkUsageEvidenceTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), $"sdk-usage-{Guid.NewGuid():N}");
+
+    [Fact]
+    public void LiveCallback_PersistsOnlyUsageEventsWithReportedValues()
+    {
+        var evidence = new EvidenceStore(_root);
+        var usage = new SdkUsageEvidence(evidence);
+        var onEvent = Assert.IsType<Action<SessionEvent>>(SdkRuntimeGate.CreateSessionOptions(evidence, usage).Events?.OnEvent);
+        string path = Path.Combine(_root, "usage.jsonl");
+        var events = new[]
+        {
+            CreateEvent("assistant.usage", """{"model":"synthetic","inputTokens":0,"cost":0}"""),
+            CreateEvent("session.auto_mode_resolved", """{"chosenModel":"synthetic","confidence":0}"""),
+            CreateEvent("session.usage_checkpoint", """{"totalNanoAiu":0}""")
+        };
+        var expected = events.Select(sessionEvent => sessionEvent.ToJson()).ToArray();
+
+        onEvent(CreateEvent("session.idle", "{}"));
+        Assert.False(File.Exists(path));
+        foreach (var sessionEvent in events)
+        {
+            onEvent(sessionEvent);
+        }
+
+        usage.ThrowIfFailed();
+        var lines = File.ReadAllLines(path);
+        Assert.Equal(expected, lines);
+        using var call = JsonDocument.Parse(lines[0]);
+        Assert.Equal("delegate-1", call.RootElement.GetProperty("agentId").GetString());
+        Assert.True(call.RootElement.GetProperty("ephemeral").GetBoolean());
+        var callData = call.RootElement.GetProperty("data");
+        Assert.Equal(0, callData.GetProperty("inputTokens").GetInt64());
+        Assert.Equal(0, callData.GetProperty("cost").GetDouble());
+        Assert.False(callData.TryGetProperty("outputTokens", out _));
+        using var checkpoint = JsonDocument.Parse(lines[2]);
+        Assert.False(checkpoint.RootElement.GetProperty("data").TryGetProperty("totalPremiumRequests", out _));
+    }
+
+    [Fact]
+    public void LiveCallback_ReportsRejectedEvidenceEvenAfterAnotherWriteSucceeds()
+    {
+        const string rejectedValue = "synthetic-registered-secret";
+        var evidence = new EvidenceStore(_root);
+        evidence.AddSecret(rejectedValue);
+        var usage = new SdkUsageEvidence(evidence);
+        var onEvent = Assert.IsType<Action<SessionEvent>>(SdkRuntimeGate.CreateSessionOptions(evidence, usage).Events?.OnEvent);
+        var retained = CreateEvent("assistant.usage", """{"model":"synthetic"}""");
+
+        onEvent(CreateEvent("assistant.usage", $$"""{"model":"{{rejectedValue}}"}"""));
+        onEvent(retained);
+
+        var failure = Assert.Throws<InvalidOperationException>(usage.ThrowIfFailed);
+        Assert.Contains(nameof(SecretLeakException), failure.Message);
+        Assert.DoesNotContain(rejectedValue, failure.ToString());
+        Assert.Equal(retained.ToJson(), Assert.Single(File.ReadAllLines(Path.Combine(_root, "usage.jsonl"))));
+    }
+
+    private static SessionEvent CreateEvent(string type, string data) => SessionEvent.FromJson($$"""
+        {"type":"{{type}}","id":"{{Guid.NewGuid()}}","timestamp":"2026-01-01T00:00:00Z","parentId":null,
+         "agentId":"delegate-1","ephemeral":{{(type == "assistant.usage" ? "true" : "false")}},"data":{{data}}}
+        """);
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root))
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+    }
+}

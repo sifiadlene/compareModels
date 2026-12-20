@@ -175,17 +175,22 @@ internal static class SdkRuntimeGate
         report["protocol"] = status.ProtocolVersion;
         VerifyVersion(sdk, status.Version, status.ProtocolVersion);
 
-        await using var session = await client.CreateSessionAsync(CreateSessionOptions(evidence), token);
-        await session.Rpc.Tools.InitializeAndValidateAsync(token);
-        var metadata = await session.Rpc.Tools.GetCurrentMetadataAsync(token);
-        var tools = metadata?.Tools?.Select(tool =>
-            (tool.Name, IsHostOwned: tool.McpServerName is null && tool.Description == ToolDescription)).ToArray();
-        report["tools"] = new JsonArray(tools?.Select(tool => (JsonNode?)tool.Name).ToArray() ?? []);
-        VerifyTools(tools);
+        var usage = new SdkUsageEvidence(evidence);
+        await using (var session = await client.CreateSessionAsync(CreateSessionOptions(evidence, usage), token))
+        {
+            await session.Rpc.Tools.InitializeAndValidateAsync(token);
+            var metadata = await session.Rpc.Tools.GetCurrentMetadataAsync(token);
+            var tools = metadata?.Tools?.Select(tool =>
+                (tool.Name, IsHostOwned: tool.McpServerName is null && tool.Description == ToolDescription)).ToArray();
+            report["tools"] = new JsonArray(tools?.Select(tool => (JsonNode?)tool.Name).ToArray() ?? []);
+            VerifyTools(tools);
+        }
+
+        usage.ThrowIfFailed();
     }
 #pragma warning restore MCPSDK001
 
-    internal static CreateSessionOptions CreateSessionOptions(EvidenceStore evidence)
+    internal static CreateSessionOptions CreateSessionOptions(EvidenceStore evidence, SdkUsageEvidence usage)
     {
         var available = new ToolSet();
         foreach (string name in ToolNames)
@@ -207,6 +212,10 @@ internal static class SdkRuntimeGate
             Permissions = new SessionPermissionOptions
             {
                 OnRequest = CreatePermissionHandler(evidence)
+            },
+            Events = new SessionEventOptions
+            {
+                OnEvent = usage.Record
             }
         };
     }
