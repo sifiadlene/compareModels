@@ -23,7 +23,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         var comparison = workflow.CreateComparison([NewTask("one"), NewTask("two")], [Config("a"), Config("b"), Config("c")]);
         Assert.Equal(18, comparison.PlannedRunCount);
 
-        await workflow.ExecuteAsync(comparison.Id);
+        await workflow.ExecuteAsync(comparison.Id, comparison.PlannedRunCount);
 
         string[] rotated = ["a", "b", "c", "b", "c", "a", "c", "a", "b"];
         Assert.Equal(rotated.Concat(rotated), requests.Select(request => request.Configuration.Id));
@@ -34,8 +34,29 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Assert.Equal(requests.Select(request => request.RunId), runs.Select(run => run.Id));
         Assert.Equal(RunOutcome.Error, runs[0].Outcome);
         Assert.All(runs[1..], run => Assert.Equal(RunOutcome.Finished, run.Outcome));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => workflow.ExecuteAsync(comparison.Id));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => workflow.ExecuteAsync(comparison.Id, comparison.PlannedRunCount));
         Assert.Equal(18, requests.Count);
+    }
+
+    [Fact]
+    public async Task MismatchedConfirmationDoesNotStartComparisonOrDispatchRuns()
+    {
+        int dispatches = 0;
+        var executor = new Executor((_, _) =>
+        {
+            dispatches++;
+            return Task.FromResult(new ExecutionResult(RunOutcome.Finished));
+        });
+        using var workflow = new ComparisonWorkflow(_history, executor, NoEvaluation);
+        var comparison = workflow.CreateComparison([NewTask("t")], [Config("a"), Config("b")], repetitions: 2);
+
+        await Assert.ThrowsAsync<ArgumentException>("confirmedRunCount",
+            () => workflow.ExecuteAsync(comparison.Id, confirmedRunCount: 6));
+        Assert.Equal(0, dispatches);
+        Assert.Empty(workflow.GetRuns(comparison.Id));
+
+        await workflow.ExecuteAsync(comparison.Id, confirmedRunCount: 4);
+        Assert.Equal(4, dispatches);
     }
 
     [Fact]
@@ -56,7 +77,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
                 [NewTask("t", new("build", "build"), new("tests", "test", Withheld: true))],
                 [Config("fixed")], repetitions: 1);
             id = comparison.Id;
-            await workflow.ExecuteAsync(id);
+            await workflow.ExecuteAsync(id, comparison.PlannedRunCount);
         }
 
         using var reopened = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
@@ -94,8 +115,9 @@ public sealed class ComparisonWorkflowTests : IDisposable
                 throw new IOException("Simulate a host failure before Evaluation completes.");
             })))
         {
-            id = workflow.CreateComparison([NewTask("t", new AcceptanceCheck("check", "test"))], [Config("a"), Config("b")]).Id;
-            await Assert.ThrowsAsync<IOException>(() => workflow.ExecuteAsync(id));
+            var comparison = workflow.CreateComparison([NewTask("t", new AcceptanceCheck("check", "test"))], [Config("a"), Config("b")]);
+            id = comparison.Id;
+            await Assert.ThrowsAsync<IOException>(() => workflow.ExecuteAsync(id, comparison.PlannedRunCount));
             Assert.Equal(RunOutcome.InProgress, Assert.Single(workflow.GetRuns(id)).Outcome);
         }
 
@@ -106,7 +128,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Assert.Equal(RunOutcome.Finished, recovered.AgentOutcome);
         Assert.Equal("checkpoint", restarted.GetArtifacts(recovered.Id).Transcript);
         Assert.Equal(12, recovered.Usage?.InputTokens);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.ExecuteAsync(id));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.ExecuteAsync(id, restarted.GetComparison(id).PlannedRunCount));
         Assert.Single(restarted.GetRuns(id));
     }
 
@@ -121,7 +143,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
             [NewTask("t", new("missing", "test"), new("unrunnable", "test"), new("malformed", "test"), new("duplicate", "test"), new("skipped", "test"))],
             [Config("a")], repetitions: 1);
 
-        await workflow.ExecuteAsync(comparison.Id);
+        await workflow.ExecuteAsync(comparison.Id, comparison.PlannedRunCount);
 
         var run = Assert.Single(workflow.GetRuns(comparison.Id));
         Assert.Equal(RunOutcome.Finished, run.Outcome);
@@ -146,7 +168,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         using var workflow = new ComparisonWorkflow(_history, executor, NoEvaluation);
         var comparison = workflow.CreateComparison([NewTask("t")], [Config("complete"), Config("partial"), Config("missing")], repetitions: 1);
 
-        await workflow.ExecuteAsync(comparison.Id);
+        await workflow.ExecuteAsync(comparison.Id, comparison.PlannedRunCount);
 
         var runs = workflow.GetRuns(comparison.Id);
         var usage = Assert.IsType<ReportedUsage>(runs[0].Usage);
@@ -174,7 +196,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         var check = new AcceptanceCheck("tests", "test");
         var comparison = workflow.CreateComparison([NewTask("passes", check), NewTask("skips", check)], [Config("a")], repetitions: 1);
 
-        await workflow.ExecuteAsync(comparison.Id);
+        await workflow.ExecuteAsync(comparison.Id, comparison.PlannedRunCount);
 
         var runs = workflow.GetRuns(comparison.Id);
         Assert.Equal(Correctness.Passed, runs[0].Evaluation?.Correctness);
@@ -193,7 +215,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         var comparison = workflow.CreateComparison([NewTask("suite-error", check), NewTask("aggregate-failure", check)],
             [Config("a")], repetitions: 1);
 
-        await workflow.ExecuteAsync(comparison.Id);
+        await workflow.ExecuteAsync(comparison.Id, comparison.PlannedRunCount);
 
         Assert.All(workflow.GetRuns(comparison.Id), run =>
         {
@@ -220,7 +242,8 @@ public sealed class ComparisonWorkflowTests : IDisposable
         using var workflow = new ComparisonWorkflow(_history, executor, NoEvaluation);
         var comparison = workflow.CreateComparison([NewTask("t")], [Config("a"), Config("b")]);
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => workflow.ExecuteAsync(comparison.Id, cancellation.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => workflow.ExecuteAsync(comparison.Id, comparison.PlannedRunCount, cancellation.Token));
 
         var run = Assert.Single(workflow.GetRuns(comparison.Id));
         Assert.Equal(RunOutcome.Cancelled, run.Outcome);
@@ -248,8 +271,10 @@ public sealed class ComparisonWorkflowTests : IDisposable
         using (var workflow = new ComparisonWorkflow(_history, executor, NoEvaluation))
         {
             var config = Config("auto") with { Strategy = new(ModelStrategyKind.Auto, null) };
-            id = workflow.CreateComparison([NewTask("t")], [config], repetitions: 1).Id;
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => workflow.ExecuteAsync(id, cancellation.Token));
+            var comparison = workflow.CreateComparison([NewTask("t")], [config], repetitions: 1);
+            id = comparison.Id;
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => workflow.ExecuteAsync(id, comparison.PlannedRunCount, cancellation.Token));
         }
 
         using var restarted = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
@@ -286,8 +311,9 @@ public sealed class ComparisonWorkflowTests : IDisposable
         using (var workflow = new ComparisonWorkflow(_history,
             Returns(new(RunOutcome.Finished, Artifacts: evidence)), Evaluate(_ => [new("tests", 1)])))
         {
-            id = workflow.CreateComparison([NewTask("t", new AcceptanceCheck("tests", "test"))], [Config("a")], repetitions: 1).Id;
-            await workflow.ExecuteAsync(id);
+            var comparison = workflow.CreateComparison([NewTask("t", new AcceptanceCheck("tests", "test"))], [Config("a")], repetitions: 1);
+            id = comparison.Id;
+            await workflow.ExecuteAsync(id, comparison.PlannedRunCount);
             var run = Assert.Single(workflow.GetRuns(id));
             Assert.Null(run.HumanReview);
             workflow.SetHumanReview(run.Id, "Initial note");
@@ -320,7 +346,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         });
         using var workflow = new ComparisonWorkflow(_history, executor, NoEvaluation);
         var comparison = workflow.CreateComparison([NewTask("t")], [Config("a")], repetitions: 1);
-        var running = workflow.ExecuteAsync(comparison.Id);
+        var running = workflow.ExecuteAsync(comparison.Id, comparison.PlannedRunCount);
         try
         {
             var runId = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
