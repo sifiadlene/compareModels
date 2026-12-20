@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Formats.Tar;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -49,6 +48,7 @@ public sealed class WslProtectedEvaluationRunner
 {
     internal const string EvaluationImage =
         "docker.io/library/debian@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc";
+    private static readonly Version PinnedServiceVersion = new(3, 0, 5);
     private const string CheckPath = "/opt/comparemodels-evaluation/check.sh";
     private const string ExpectedOutput = "42\n";
     private const int SessionCpuCount = 1;
@@ -239,11 +239,16 @@ public sealed class WslProtectedEvaluationRunner
             var service = WslcService.GetVersion();
             var serviceVersion = new Version((int)service.Major, (int)service.Minor, (int)service.Revision);
             evidence.BoundaryData.WslContainerService = serviceVersion.ToString();
-            if (serviceVersion != new Version(3, 0, 5))
+            evidence.WslContainerCliVersion = File.Exists(WslWorkspaceCapture.CliPath)
+                ? FileVersionInfo.GetVersionInfo(WslWorkspaceCapture.CliPath).FileVersion : null;
+            if (serviceVersion != PinnedServiceVersion || evidence.WslContainerCliVersion != WslWorkspaceCapture.PinnedCliVersion)
             {
                 throw new EvaluationBoundaryException(
-                    "Effective privileged-mode inspection is only verified for WSL container service 3.0.5.");
+                    $"Protected Evaluation requires WSL container service {PinnedServiceVersion} and wslc "
+                    + $"{WslWorkspaceCapture.PinnedCliVersion}. Found service {serviceVersion} and wslc "
+                    + $"{evidence.WslContainerCliVersion ?? "unavailable"}.");
             }
+            evidence.PrivilegeVerification = "PinnedReleaseDoesNotSupportPrivilegedCreation";
 
             if (Directory.Exists(storagePath) || Directory.Exists(canaryDirectory)
                 || Environment.GetEnvironmentVariable(credentialVariable) is not null)
@@ -334,28 +339,6 @@ public sealed class WslProtectedEvaluationRunner
                 evidence.ContainerId = containerId;
                 evidence.ContainerName = name;
                 evidence.ContainerInspect = root.Clone();
-            }
-
-            var daemonEvidence = new StringBuilder();
-            try
-            {
-                var daemon = await InspectContainerThroughDaemonAsync(sessionName, containerId, daemonEvidence);
-                string[] fields = daemon.StandardOutput.Trim().Split('|');
-                if (daemon.ExitCode != 0 || fields.Length != 3 || fields[0] != containerId
-                    || fields[1] != $"/{containerName}" || fields[2] != "false")
-                {
-                    throw new EvaluationBoundaryException("The evaluator's effective non-privileged mode was not verified.");
-                }
-                evidence.EffectivePrivileged = "false";
-            }
-            catch (Exception exception) when (exception is not EvaluationBoundaryException)
-            {
-                throw new EvaluationBoundaryException(
-                    $"Effective non-privileged mode could not be inspected: {exception.Message}", exception);
-            }
-            finally
-            {
-                evidence.DaemonInspection = daemonEvidence.ToString();
             }
 
             try
@@ -609,14 +592,18 @@ public sealed class WslProtectedEvaluationRunner
                     {
                         container.Stop(Signal.SIGKILL, TimeSpan.FromSeconds(5));
                     }
-                    if (workspaceReady && containerId is not null)
+                    bool blockedBeforeCheck = evidence.Outcome == EvaluationOutcome.Blocked && !evidence.CheckStarted;
+                    if (workspaceReady && containerId is not null && !blockedBeforeCheck)
                     {
                         if (container.State != ContainerState.Exited)
                         {
                             throw new InvalidOperationException("The evaluator did not stop before artifact capture.");
                         }
-                        evidence.ProjectArchivePath = await CaptureProjectAsync(
-                            sessionName, containerId, artifactDirectory, options.MissingProjectForCapture);
+                        evidence.CaptureTransportCompleted = false;
+                        byte[] archive = await WslWorkspaceCapture.CopyAsync(
+                            sessionName, containerId, options.MissingProjectForCapture ? "/missing-workspace" : "/workspace");
+                        evidence.CaptureTransportCompleted = true;
+                        evidence.ProjectArchivePath = await WslWorkspaceCapture.RetainAsync(archive, artifactDirectory);
                     }
                 }
                 catch (Exception exception)
@@ -637,7 +624,7 @@ public sealed class WslProtectedEvaluationRunner
                 evidence.Outcome = EvaluationOutcome.InfrastructureFailure;
             }
 
-            if (container is not null)
+            if (container is not null && evidence.CaptureTransportCompleted != false)
             {
                 WslFixtureRunner.CaptureCleanupError(evidence.CleanupErrors, "container", () => StopAndDeleteContainer(container));
                 WslFixtureRunner.CaptureCleanupError(evidence.CleanupErrors, "container handle", container.Dispose);
@@ -655,6 +642,10 @@ public sealed class WslProtectedEvaluationRunner
                     {
                         evidence.CleanupErrors.Add($"session: {exception.Message}");
                     }
+                }
+                if (container is not null && evidence.CaptureTransportCompleted == false)
+                {
+                    WslFixtureRunner.CaptureCleanupError(evidence.CleanupErrors, "container handle", container.Dispose);
                 }
                 WslFixtureRunner.CaptureCleanupError(evidence.CleanupErrors, "session handle", session.Dispose);
             }
@@ -835,54 +826,6 @@ public sealed class WslProtectedEvaluationRunner
         };
     }
 
-    private static async Task<string> CaptureProjectAsync(
-        string sessionName, string containerId, string artifactDirectory, bool missingProject)
-    {
-        var copy = await RunDaemonCommandAsync(
-            sessionName,
-            [
-                "sh", "-c",
-                "set -o pipefail; docker cp \"$1:$2\" - | base64 -w0",
-                "copy-project", containerId, missingProject ? "/missing-workspace" : "/workspace"
-            ],
-            TimeSpan.FromSeconds(20));
-        if (copy.ExitCode != 0)
-        {
-            throw new IOException($"Could not capture the stopped evaluator project: {copy.StandardError}");
-        }
-
-        byte[] archive;
-        try
-        {
-            archive = Convert.FromBase64String(copy.StandardOutput);
-        }
-        catch (FormatException exception)
-        {
-            throw new IOException("The stopped evaluator project was not a valid encoded archive.", exception);
-        }
-        if (archive.Length == 0)
-        {
-            throw new IOException("The stopped evaluator project archive was empty.");
-        }
-        using (var stream = new MemoryStream(archive))
-        using (var reader = new TarReader(stream))
-        {
-            bool workspaceFound = false;
-            TarEntry? entry;
-            while ((entry = reader.GetNextEntry()) is not null)
-            {
-                workspaceFound |= entry.Name == "workspace/" && entry.EntryType == TarEntryType.Directory;
-            }
-            if (!workspaceFound)
-            {
-                throw new IOException("The stopped evaluator archive did not contain the project directory.");
-            }
-        }
-        string path = Path.Combine(artifactDirectory, "workspace.tar");
-        await File.WriteAllBytesAsync(path, archive);
-        return path;
-    }
-
     private static async Task<EvaluationExecution> ExecuteAsync(
         Container container, string[] command, TimeSpan limit, CancellationToken cancellationToken,
         BoundedOutput output, BoundedOutput error,
@@ -1024,8 +967,8 @@ internal sealed class ProtectedEvaluationEvidence
     public string? ContainerId { get; set; }
     public string? ContainerName { get; set; }
     public JsonElement? ContainerInspect { get; set; }
-    public string? DaemonInspection { get; set; }
-    public string? EffectivePrivileged { get; set; }
+    public string? WslContainerCliVersion { get; set; }
+    public string? PrivilegeVerification { get; set; }
     public int? PrivilegeNegativeControlExitCode { get; set; }
     public string? PrivilegeNegativeControlOutput { get; set; }
     public int? PrivilegeProbeExitCode { get; set; }
@@ -1051,6 +994,7 @@ internal sealed class ProtectedEvaluationEvidence
     public EvaluationOutcome Outcome { get; set; } = EvaluationOutcome.Blocked;
     public string? Error { get; set; }
     public string? CaptureError { get; set; }
+    public bool? CaptureTransportCompleted { get; set; }
     public string? ProjectArchivePath { get; set; }
     public string CleanupState { get; set; } = "Pending";
     public List<string> CleanupErrors { get; set; } = [];

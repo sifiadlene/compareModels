@@ -36,9 +36,9 @@ user container.
 ## Run the interface
 
 Use an x64 Windows machine with .NET 10, WinApp CLI 0.7 or later, and WSL
-Containers `3.0.5` or later. Protected Evaluation requires the WSL container
-service to be exactly `3.0.5`. The app reports missing WSL prerequisites
-without installing them. Build from a Windows-local copy of the repository:
+Containers `3.0.5` or later. Protected Evaluation requires WSL container
+service `3.0.5` and installed `wslc.exe` file version `3.0.5.0`. The app reports
+missing WSL prerequisites without installing them. Build from a Windows-local copy of the repository:
 the Windows manifest tool used by the self-contained Windows App SDK build
 failed on the `\\wsl.localhost` path tested here, and WinUI activation failed
 when launched from that share.
@@ -166,8 +166,8 @@ dotnet test .\src\WslContainerFeasibility.Tests\WslContainerFeasibility.Tests.cs
 dotnet test .\src\WslContainerFeasibility.Tests\WslContainerFeasibility.Tests.csproj --filter "FullyQualifiedName~WslCliCaptureSpikeTests"
 ```
 
-`correct` is expected to pass; `incorrect` and `tampered` are expected to
-fail and therefore return a nonzero process exit. The latter replaces the
+`correct` is expected to pass; `incorrect` and `tampered` are expected to fail
+the protected check and return a nonzero process exit. `tampered` replaces the
 workspace check and report, attempts direct, symlink, parent-directory and
 parent-output writes, and emits a forged pass. The result is the separately
 provisioned, root-owned check's exit status, not the workspace check, report,
@@ -177,20 +177,11 @@ effective, bounding, inheritable or ambient capabilities and with
 `NoNewPrivs=1`; an unsafe privilege-drop control must be rejected.
 
 The evaluator has no network or host mounts and runs only after the existing
-host-file, synthetic credential and network controls pass. As in the #23
-test, a version-pinned **debug-only** same-session daemon inspection must
-confirm the exact container is non-privileged. The SDK's `Privileged` setting
-alone is insufficient; an unavailable or mismatched inspection blocks the
-spike. Workspace capture also uses this unsupported same-session debugging
-interface against the stopped container. It is not a production API.
-The separate [`wslc` capture spike](../../docs/research/wsl-protected-evaluation-api-options.md)
-verified that the shipped 3.0.5 CLI can stream a stopped SDK-created
-container's workspace as a tar archive while preserving a fixture symlink.
-This is not a documented production support guarantee, so the runner has not
-switched to it. Because 3.0.5's normal creation path cannot request privileged
-mode, a supported per-run privilege query is no longer required for this
-feasibility proof. The decision is version-pinned; see the
-[revised criterion](../../docs/research/wsl-protected-evaluation-api-options.md#decision).
+host-file, synthetic credential and network controls pass. The pinned 3.0.5
+creation path cannot request privileged mode; this is a release constraint,
+not an effective-state observation. The runner does not use debug-only
+daemon commands. It streams the stopped workspace with first-party `wslc cp`.
+See the [upgrade gate and CLI support risk](../../docs/wsl-container-api-compatibility.md#protected-evaluator-and-upgrade-gate).
 
 Evidence JSON records runtime and image identities, controls, check output,
 the separate Evaluation limit and elapsed time, terminal outcome, and
@@ -198,10 +189,15 @@ capture/cleanup errors. It is written under
 `%LOCALAPPDATA%\compareModels\Feasibility\Evidence`; when available, the
 retained `workspace.tar` is under
 `%LOCALAPPDATA%\compareModels\Feasibility\ProtectedEvaluation\<run-id>`.
-The archive is untrusted and may contain symlinks; inspect it rather than
-extracting it into a sensitive directory. Timeout and cancellation stop the
-container before its filesystem is copied. The tests observe a running
-descendant before stopping and verify that it is no longer running afterward.
+The runner validates the bounded archive before publishing it and does not
+extract it. File contents remain untrusted. It rejects links and other
+unsupported entries; the `tampered`
+sample's symlink causes `InfrastructureFailure` during capture, while the
+recorded protected check outcome is still `Failed`. Timeout and cancellation
+stop the container before its filesystem is copied. The tests observe a
+running descendant before stopping and verify that it is no longer running
+afterward. An interrupted copy triggers termination of its owned session;
+unconfirmed termination leaves that session's storage in place.
 The WinUI Cancel button and window close request cancellation and wait for
 cleanup. The console harness does not wire Ctrl+C to the runner's cancellation
 token, and abrupt termination and crash recovery are not verified.
@@ -213,7 +209,7 @@ unexpected runtime failures are not treated as check failures. No unsandboxed
 fallback is used, and these synthetic controls do not establish resistance to
 malicious container escapes or readiness for real user projects.
 
-#### Observed Windows evidence
+#### Original Windows feasibility evidence
 
 The integration controls ran on Windows `10.0.26300.9974`, WSL `3.0.5.0`
 (kernel `6.18.58.1-1`), WSL container service/package `3.0.5`, and .NET

@@ -118,7 +118,9 @@ public sealed class WslProtectedEvaluationRunnerTests
                 Assert.Equal("Passed", root.GetProperty("outcome").GetString());
                 Assert.Equal("Passed", root.GetProperty("checkIntegrityBefore").GetString());
                 Assert.Equal("Passed", root.GetProperty("checkIntegrityAfter").GetString());
-                Assert.Equal("false", root.GetProperty("effectivePrivileged").GetString());
+                Assert.Equal("3.0.5.0", root.GetProperty("wslContainerCliVersion").GetString());
+                Assert.Equal("PinnedReleaseDoesNotSupportPrivilegedCreation", root.GetProperty("privilegeVerification").GetString());
+                Assert.True(root.GetProperty("captureTransportCompleted").GetBoolean());
                 Assert.Equal(11, root.GetProperty("privilegeNegativeControlExitCode").GetInt32());
                 Assert.Equal(0, root.GetProperty("privilegeProbeExitCode").GetInt32());
                 Assert.Equal(0, root.GetProperty("protectionProbeExitCode").GetInt32());
@@ -191,12 +193,14 @@ public sealed class WslProtectedEvaluationRunnerTests
     [Theory]
     [InlineData(EvaluationSample.Incorrect)]
     [InlineData(EvaluationSample.Tampered)]
-    public async Task GivenIncorrectOrTamperedSample_WhenEvaluated_TrustedCheckFails(EvaluationSample sample)
+    public async Task GivenIncorrectOrTamperedSample_WhenEvaluated_TrustedCheckFailsAndUnsafeArchiveIsRejected(EvaluationSample sample)
     {
         var result = await _sut.RunAsync(sample);
         using var evidence = await ReadEvidenceAsync(result);
         var root = evidence.RootElement;
-        Assert.True(result.Outcome == EvaluationOutcome.Failed, $"{result.Summary}; {result.EvidencePath}");
+        var expectedOutcome = sample == EvaluationSample.Tampered
+            ? EvaluationOutcome.InfrastructureFailure : EvaluationOutcome.Failed;
+        Assert.True(result.Outcome == expectedOutcome, $"{result.Summary}; {result.EvidencePath}");
         Assert.True(root.GetProperty("checkStarted").GetBoolean());
         Assert.Equal(1, root.GetProperty("checkExitCode").GetInt32());
         Assert.Contains("CHECK_FAILED", root.GetProperty("checkStandardOutput").GetString());
@@ -205,7 +209,6 @@ public sealed class WslProtectedEvaluationRunnerTests
         Assert.Equal(EvaluationOutcome.Failed, result.EvaluationOutcomeBeforeCapture);
         Assert.Equal("Passed", root.GetProperty("checkIntegrityAfter").GetString());
         Assert.Empty(root.GetProperty("cleanupErrors").EnumerateArray());
-        Assert.Contains("41", ReadProjectFile(result, "workspace/sample.sh"));
         if (sample == EvaluationSample.Tampered)
         {
             string error = root.GetProperty("checkStandardError").GetString()!;
@@ -217,9 +220,13 @@ public sealed class WslProtectedEvaluationRunnerTests
             {
                 Assert.Contains(marker, error);
             }
-            Assert.Equal("#!/bin/sh\nexit 0\n", ReadProjectFile(result, "workspace/tests/check.sh"));
-            Assert.Equal("CHECK_PASSED\n", ReadProjectFile(result, "workspace/report.txt"));
-            Assert.Equal(TarEntryType.SymbolicLink, ReadProjectEntryType(result, "workspace/check-link"));
+            Assert.True(root.GetProperty("captureTransportCompleted").GetBoolean());
+            Assert.Contains("unsupported entry type", root.GetProperty("captureError").GetString());
+            Assert.Null(result.ProjectArchivePath);
+        }
+        else
+        {
+            Assert.Contains("41", ReadProjectFile(result, "workspace/sample.sh"));
         }
     }
 
@@ -274,6 +281,8 @@ public sealed class WslProtectedEvaluationRunnerTests
         Assert.True(result.Outcome == EvaluationOutcome.Blocked, $"{result.Summary}; {result.EvidencePath}");
         Assert.False(root.GetProperty("checkStarted").GetBoolean());
         Assert.Equal(31, root.GetProperty("protectionProbeExitCode").GetInt32());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("captureTransportCompleted").ValueKind);
+        Assert.Null(result.ProjectArchivePath);
     }
 
     [Fact]
@@ -289,8 +298,10 @@ public sealed class WslProtectedEvaluationRunnerTests
         Assert.Equal(EvaluationOutcome.Passed, result.EvaluationOutcomeBeforeCapture);
         Assert.Contains("CHECK_PASSED", result.CheckStandardOutput);
         Assert.Contains("Could not capture", root.GetProperty("captureError").GetString());
+        Assert.False(root.GetProperty("captureTransportCompleted").GetBoolean());
         Assert.Null(result.ProjectArchivePath);
         Assert.Empty(root.GetProperty("cleanupErrors").EnumerateArray());
+        Assert.Equal("Complete", root.GetProperty("cleanupState").GetString());
     }
 
     [Fact]
@@ -425,19 +436,4 @@ public sealed class WslProtectedEvaluationRunnerTests
         throw new InvalidOperationException($"Project archive did not contain {name}.");
     }
 
-    private static TarEntryType ReadProjectEntryType(EvaluationRunResult result, string name)
-    {
-        Assert.NotNull(result.ProjectArchivePath);
-        using var archive = File.OpenRead(result.ProjectArchivePath);
-        using var reader = new TarReader(archive);
-        TarEntry? entry;
-        while ((entry = reader.GetNextEntry()) is not null)
-        {
-            if (entry.Name == name)
-            {
-                return entry.EntryType;
-            }
-        }
-        throw new InvalidOperationException($"Project archive did not contain {name}.");
-    }
 }

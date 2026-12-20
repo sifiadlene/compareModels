@@ -109,10 +109,36 @@ the local `wslc exec` process is killed on timeout/cancellation before
 container teardown. It did not verify cancellation of an exec request already
 accepted by the WSL service.
 
-The production Evaluation runner has not been changed: both effective
-privilege inspection and workspace capture still use the version-pinned
-debug-only session command. The CLI spike addresses capture feasibility only.
-For the feasibility milestone, the per-run supported privilege query is no
-longer mandatory: the 3.0.5 normal creation path cannot request privileged
-mode (see the [revised criterion](research/wsl-protected-evaluation-api-options.md#decision)).
-That decision is version-pinned and must be re-checked on each WSL upgrade.
+## Protected evaluator and upgrade gate
+
+The protected evaluator now requires container service `3.0.5` and the installed
+`wslc.exe` file version `3.0.5.0`. It does not use debug commands. It records the
+pinned release's lack of privileged creation, not a daemon-observed `false`.
+The workload and isolation checks still run independently.
+
+The evaluator uses `wslc --session <name> cp --quiet <id>:/workspace -` against
+the exact stopped container without following links. It limits binary stdout
+to 16 MiB, stderr to 64 KiB, and transport to 20 seconds plus up to five seconds
+for local process termination. It retains only complete USTAR archives with
+ordinary files and directories under `workspace`, unique portable paths, at
+most 4,096 entries, and at most 8 MiB per file. It publishes by rename after
+validation and never extracts the archive. An unsafe boundary that blocks the
+check from starting also prevents workspace copy. A capture error does not
+erase a recorded check result.
+
+An abnormal copy goes straight to termination of its dedicated WSL session
+instead of requesting container deletion first. The released
+[`WSLCSession::Terminate`](https://github.com/microsoft/WSL/blob/3.0.5/src/windows/wslcsession/WSLCSession.cpp#L3709-L3787)
+signals the session, cancels I/O, and shuts down its runtime. Timing in the
+integration control is not a general service deadline. On unconfirmed
+termination the runner records the cleanup error and preserves session storage.
+
+Before raising the pin, inspect the candidate release's `ConvertFlags` in
+`wslcsdk.cpp`, Docker `HostConfig` in `docker_schema.h`, and `InspectHostConfig`
+in `wslc_schema.h`. If privileged creation is available, require a supported
+effective-state query that confirms it is off; missing evidence still blocks
+execution. Repeat the live stopped `cp`/`export`, copy interruption,
+descendant-stop, unrelated-session, and protected-check controls on the
+candidate release. Microsoft's [public WSL container overview](https://learn.microsoft.com/en-us/windows/wsl/wsl-container)
+does not specify the stopped `cp`/`export` contract. The pin and integration
+controls mitigate, but do not remove, that compatibility risk.

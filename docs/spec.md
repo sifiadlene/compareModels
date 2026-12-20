@@ -668,22 +668,17 @@ closing during an active Evaluation saved a cancelled outcome after cleanup;
 the original fixture and an unrelated test control container remained usable.
 
 This is a fixed synthetic proof, not an arbitrary-project or live-agent
-evaluator. Effective non-privileged inspection and stopped-container archive
-capture still rely on an unsupported, version-pinned WSL debug interface; a
-failed or unverifiable boundary blocks execution without an unsandboxed
-fallback. The separate Isolated Copilot Run evaluator copies checks into its
-writable workspace and does not inherit this protected-check proof. These
-results do not prove resistance to deliberate container escapes or establish
-production readiness.
+evaluator. The protected runner now requires WSL container service `3.0.5`
+and CLI `3.0.5.0`, whose normal creation path cannot request privileged mode.
+It uses first-party stopped-workspace `wslc cp` instead of debug commands and
+retains only bounded, validated archives without extracting them. A failed or
+unverifiable boundary blocks execution without an unsandboxed fallback. See the
+[upgrade gate and CLI support risk](wsl-container-api-compatibility.md#protected-evaluator-and-upgrade-gate).
 
-A separate [WSL CLI capture spike](research/wsl-protected-evaluation-api-options.md)
-verified `wslc cp` against a stopped, SDK-created synthetic container, but this
-undocumented CLI behavior has not replaced the debug-only production capture.
-Because WSL 3.0.5's normal creation path cannot request privileged mode, the
-feasibility milestone no longer requires a per-run supported privilege query.
-This version-pinned decision is recorded in the
-[research note](research/wsl-protected-evaluation-api-options.md#decision);
-production hardening remains follow-up work.
+The separate Isolated Copilot Run evaluator copies checks into its writable
+workspace and does not inherit this protected-check proof. These results do
+not prove resistance to deliberate container escapes or establish readiness
+for arbitrary user projects.
 
 ### Isolated Copilot Run proof
 
