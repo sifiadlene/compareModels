@@ -3,6 +3,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using GitHub.Copilot;
 using IsolatedCopilotRun;
+using Sdk2Model = Microsoft.Copilot.Rpc.Model;
+using Sdk2ModelPolicy = Microsoft.Copilot.Rpc.ModelPolicy;
+using Sdk2ModelPolicyState = Microsoft.Copilot.Rpc.ModelPolicyState;
 using Sdk2PermissionInvocation = Microsoft.Copilot.PermissionInvocation;
 using Sdk2PermissionRequest = Microsoft.Copilot.PermissionRequest;
 using Sdk2PermissionRequestCustomTool = Microsoft.Copilot.PermissionRequestCustomTool;
@@ -75,6 +78,24 @@ public sealed class HostControlsTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyTools([.. tools, ("bash", true)]));
         Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyTools([.. tools, ("web_fetch", true)]));
         Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyTools([("view", false), .. tools[1..]]));
+    }
+
+    [Fact]
+    public void SdkPreflight_SelectsOnlyTheExactEligibleCatalogEntry()
+    {
+        var eligible = new Sdk2Model { Id = "eligible", Name = "Eligible" };
+        var denied = new Sdk2Model
+        {
+            Id = "denied",
+            Name = "Denied",
+            Policy = new Sdk2ModelPolicy { State = Sdk2ModelPolicyState.Disabled }
+        };
+        Sdk2Model[] catalog = [eligible, denied];
+
+        Assert.Same(eligible, SdkRuntimeGate.SelectModel(catalog, "eligible"));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.SelectModel(catalog, "ELIGIBLE"));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.SelectModel(catalog, "denied"));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.SelectModel([eligible, eligible], "eligible"));
     }
 
 #pragma warning disable MCPSDK001 // These direct tests exercise the pinned SDK 2 evaluation-only permission contract.

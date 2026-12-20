@@ -96,6 +96,18 @@ checks privileges, mounts, process visibility, the loopback connection token,
 both executor network modes, and workload and container cleanup. The live Run
 still uses the older CLI and mailbox path.
 
+Build the Release project before configuring credentials. With the same
+process-local `COPILOT_GITHUB_TOKEN` setup described below, check an exact
+non-Auto model on the isolated SDK 2 runtime without sending a prompt:
+
+```powershell
+& .\src\IsolatedCopilotRun\bin\Release\net10.0-windows10.0.26100.0\IsolatedCopilotRun.exe sdk-preflight --model $modelId
+```
+
+The preflight checks the credential source, catalog, selected session model,
+tool metadata, and cleanup. Its `sdk-preflight.json` report does not establish
+inference, runtime-originated tool dispatch, or Evaluation.
+
 The opt-in protected `slugify` Evaluation test scores known correct and
 incorrect candidates and the task's starting file. It uses a read-only
 candidate copy in a fresh network-less WSL container and compares outputs on

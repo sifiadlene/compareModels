@@ -22,19 +22,47 @@ internal static class SdkRuntimeGate
     private const string ArchiveName = $"github-copilot-{RuntimeVersion}-linux-x64.tgz";
     private const string ArchiveSha256 = "1024a7b2e52576173bb07773a19078d38500110f46d72ec6b167de18020f9e03";
     private const string RuntimeExecutable = "/opt/copilot/copilot-runtime";
+    private const string GitHubTokenVariable = "COPILOT_GITHUB_TOKEN";
+    private const int InvalidConnectionToken = -32002;
     private static readonly string[] ToolNames = ["bash", "create", "edit", "glob", "grep", "view"];
 
-    public static async Task<int> RunAsync(CancellationToken cancellationToken)
+    public static async Task<int> RunAsync(CancellationToken cancellationToken, string? model = null)
     {
-        var paths = new RunPaths(Path.Combine(IsolatedRun.RunsRoot, $"sdk-gate-{Guid.NewGuid():N}"));
+        string? githubToken = model is null ? null : Environment.GetEnvironmentVariable(GitHubTokenVariable);
+        // WSL build and inspection subprocesses must not inherit the Run credential.
+        Environment.SetEnvironmentVariable(GitHubTokenVariable, null);
+        if (model is not null)
+        {
+            if (string.IsNullOrWhiteSpace(model) || model.Equals("auto", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.Error.WriteLine("Blocked: preflight requires an exact non-Auto model ID.");
+                return 2;
+            }
+
+            if (string.IsNullOrWhiteSpace(githubToken) || githubToken.Length < 8 || githubToken.Any(char.IsWhiteSpace))
+            {
+                Console.Error.WriteLine($"Blocked: configure a valid {GitHubTokenVariable} for this process.");
+                return 2;
+            }
+        }
+
+        string command = model is null ? "sdk-gate" : "sdk-preflight";
+        string label = model is null ? "SDK gate" : "SDK preflight";
+        var paths = new RunPaths(Path.Combine(IsolatedRun.RunsRoot, $"{command}-{Guid.NewGuid():N}"));
         var evidence = new EvidenceStore(paths.Evidence);
-        Console.WriteLine($"SDK gate evidence: {paths.Evidence}");
+        Console.WriteLine($"{label} evidence: {paths.Evidence}");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromMinutes(8));
         var token = deadline.Token;
         string connectionToken = GateRunner.NewSecret("conn");
         evidence.AddSecret(connectionToken);
         var report = new JsonObject { ["outcome"] = "Blocked", ["windows"] = Environment.OSVersion.Version.ToString() };
+        if (githubToken is not null)
+        {
+            evidence.AddSecret(githubToken);
+            report["inference"] = "NotSent";
+            report["stage"] = "Isolation";
+        }
         try
         {
             report["wsl"] = await WslFixtureRunner.ReadWslVersionAsync(token);
@@ -47,23 +75,29 @@ internal static class SdkRuntimeGate
             report["agentImageTarSha256"] = image.TarSha256;
             var executor = await RunImages.PrepareTaskImageAsync("", "comparemodels-sdk-gate-executor", Console.WriteLine,
                 token, paths.Work);
-            await VerifyInContainersAsync(paths, image, executor, sdk, connectionToken, evidence, report, token);
+            await VerifyInContainersAsync(paths, image, executor, sdk, connectionToken, evidence, report, token,
+                model, githubToken);
             Directory.Delete(paths.Work, recursive: true);
             report["cleanup"] = "Complete";
             token.ThrowIfCancellationRequested();
+            if (model is not null)
+            {
+                report["stage"] = "Complete";
+            }
             report["outcome"] = "Passed";
         }
         catch (Exception exception)
         {
-            report["reason"] = evidence.ContainsSecret(exception.Message) ? $"{exception.GetType().Name}: secret redacted" : exception.Message;
+            report["reason"] = githubToken is not null ? $"{report["stage"]}: {exception.GetType().Name}."
+                : evidence.ContainsSecret(exception.Message) ? $"{exception.GetType().Name}: secret redacted" : exception.Message;
             if (Directory.Exists(paths.Work))
             {
                 report["workRetained"] = paths.Work;
             }
         }
 
-        evidence.WriteJson("sdk-gate.json", report);
-        Console.WriteLine($"SDK gate: {report["outcome"]} {report["reason"]}".TrimEnd());
+        evidence.WriteJson($"{command}.json", report);
+        Console.WriteLine($"{label}: {report["outcome"]} {report["reason"]}".TrimEnd());
         return report["outcome"]!.GetValue<string>() == "Passed" ? 0 : 1;
     }
 
@@ -119,7 +153,7 @@ internal static class SdkRuntimeGate
 
     private static async Task VerifyInContainersAsync(
         RunPaths paths, PreparedImage agentImage, PreparedImage executorImage, string? sdk, string connectionToken,
-        EvidenceStore evidence, JsonObject report, CancellationToken cancellationToken)
+        EvidenceStore evidence, JsonObject report, CancellationToken cancellationToken, string? model, string? githubToken)
     {
         string name = $"cmsdk-exec-{Guid.NewGuid():N}"[..21];
         Directory.CreateDirectory(paths.Workspace);
@@ -138,7 +172,14 @@ internal static class SdkRuntimeGate
                 report["executorMounts"] = new JsonArray(PermissionPolicy.Workspace);
                 var handlers = HostToolHandlers.ForExecutor(executor, evidence);
                 var definitions = CreateToolDefinitions(handlers);
-                await VerifyInAgentAsync(paths, agentImage, executor, sdk, connectionToken, evidence, report, definitions, cancellationToken);
+                await VerifyInAgentAsync(paths, agentImage, executor, sdk, connectionToken, evidence, report, definitions,
+                    cancellationToken, model, githubToken);
+                if (model is not null)
+                {
+                    report["stage"] = "ExecutorCleanup";
+                    return;
+                }
+
                 await VerifyLocalDispatchAsync(definitions, paths.Workspace, cancellationToken);
                 report["executorLocalDispatch"] = "Passed";
 
@@ -172,14 +213,16 @@ internal static class SdkRuntimeGate
             finally
             {
                 DeleteContainer(executor);
+                report["executorContainerDeleted"] = true;
             }
         }
         finally
         {
             wsl.Terminate();
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            await Wsl.VerifySessionTerminatedAsync(name, cleanup.Token);
+            report["executorSessionReleased"] = true;
         }
-
-        await Wsl.VerifySessionTerminatedAsync(name, cancellationToken);
     }
 
     private static async Task<string> VerifyContainerAsync(
@@ -218,11 +261,11 @@ internal static class SdkRuntimeGate
 
     private static async Task VerifyInAgentAsync(
         RunPaths paths, PreparedImage image, Container executor, string? sdk, string connectionToken, EvidenceStore evidence,
-        JsonObject report, AIFunction[] definitions, CancellationToken cancellationToken)
+        JsonObject report, AIFunction[] definitions, CancellationToken cancellationToken, string? model, string? githubToken)
     {
         string name = $"cmsdk-{Guid.NewGuid():N}"[..18];
         using var wsl = Wsl.StartSession(name, paths.SessionStorage("agent"));
-        int port;
+        int port = 0;
         try
         {
             await Wsl.LoadImageAsync(wsl, image, cancellationToken);
@@ -245,30 +288,40 @@ internal static class SdkRuntimeGate
                 using var relay = (await Wsl.StartWorkloadAsync(container,
                     ["/usr/bin/socat", $"TCP-LISTEN:{AgentRuntime.ContainerPort},fork,reuseaddr", $"TCP:127.0.0.1:{AgentRuntime.CliPort}"],
                     null, null, cancellationToken)).Process;
-                using var runtime = (await Wsl.StartWorkloadAsync(container, ["/opt/copilot/start-runtime"],
-                    $"listening on port {AgentRuntime.CliPort}", [connectionToken], cancellationToken)).Process;
+                using var runtime = (await Wsl.StartWorkloadAsync(container,
+                    githubToken is null ? ["/opt/copilot/start-runtime"] : ["/opt/copilot/start-runtime", "--authenticate"],
+                    $"listening on port {AgentRuntime.CliPort}",
+                    githubToken is null ? [connectionToken] : [connectionToken, githubToken], cancellationToken)).Process;
                 report["runtimeProcessPrivilege"] = await IsolationGate.VerifyRuntimePrivilegeAsync(container, RuntimeExecutable,
                     cancellationToken);
                 report["runtimeProcessVisibility"] = await IsolationGate.VerifyProcessVisibilityAsync(container, executor,
                     RuntimeExecutable, cancellationToken);
-                await VerifySessionAsync(port, sdk, connectionToken, evidence, report, definitions, cancellationToken);
+                await VerifySessionAsync(port, sdk, connectionToken, evidence, report, definitions, cancellationToken, model);
+                if (model is not null)
+                {
+                    report["stage"] = "AgentCleanup";
+                }
             }
             finally
             {
                 DeleteContainer(container);
+                report["agentContainerDeleted"] = true;
             }
         }
         finally
         {
             wsl.Terminate();
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            await Wsl.VerifySessionTerminatedAsync(name, cleanup.Token);
+            if (port != 0 && IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(endpoint => endpoint.Port == port))
+            {
+                throw new InvalidOperationException("The SDK runtime port is still listening after cleanup.");
+            }
+            if (report["agentContainerDeleted"]?.GetValue<bool>() == true)
+            {
+                report["agentCleanup"] = "Container deleted; session and port no longer active";
+            }
         }
-
-        await Wsl.VerifySessionTerminatedAsync(name, cancellationToken);
-        if (IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(endpoint => endpoint.Port == port))
-        {
-            throw new InvalidOperationException("The SDK gate port is still listening after cleanup.");
-        }
-        report["agentCleanup"] = "Container deleted; session and port no longer active";
     }
 
     private static void DeleteContainer(Container container)
@@ -283,7 +336,7 @@ internal static class SdkRuntimeGate
 #pragma warning disable MCPSDK001 // The pinned SDK's actual initialized tool metadata is evaluation-only.
     private static async Task VerifySessionAsync(
         int port, string? sdk, string connectionToken, EvidenceStore evidence, JsonObject report,
-        AIFunction[] definitions, CancellationToken cancellationToken)
+        AIFunction[] definitions, CancellationToken cancellationToken, string? model)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
@@ -300,32 +353,36 @@ internal static class SdkRuntimeGate
         report["protocol"] = status.ProtocolVersion;
         VerifyVersion(sdk, status.Version, status.ProtocolVersion);
 
-        string wrongToken = GateRunner.NewSecret("wrong");
-        evidence.AddSecret(wrongToken);
-        await using (var wrong = Connect(wrongToken))
+        if (model is not null)
         {
-            try
-            {
-                await wrong.StartAsync(token);
-                await wrong.GetStatusAsync(token);
-                throw new InvalidOperationException("The runtime accepted the wrong connection token.");
-            }
-            catch (RemoteRpcException exception)
-            {
-                report["connectionTokenRejection"] = exception.ErrorCode;
-            }
+            await VerifyCatalogAsync(client, model, report, token);
         }
-        await using (var reconnect = Connect(connectionToken))
+        else
         {
-            await reconnect.StartAsync(token);
-            var confirmed = await reconnect.GetStatusAsync(token);
-            VerifyVersion(sdk, confirmed.Version, confirmed.ProtocolVersion);
+            if ((await client.GetAuthStatusAsync(token)).IsAuthenticated)
+            {
+                throw new InvalidOperationException("The synthetic runtime unexpectedly reports authentication.");
+            }
+            report["authentication"] = "Absent";
+            await VerifyConnectionTokenAsync(Connect, connectionToken, sdk, evidence, report, token);
         }
 
         var usage = new SdkUsageEvidence(evidence);
         var descriptions = definitions.ToDictionary(tool => tool.Name, tool => tool.Description, StringComparer.Ordinal);
-        await using (var session = await client.CreateSessionAsync(CreateSessionOptions(evidence, usage, definitions), token))
+        await using (var session = await client.CreateSessionAsync(CreateSessionOptions(evidence, usage, definitions, model), token))
         {
+            if (model is not null)
+            {
+                report["stage"] = "SessionModel";
+                var current = await session.Rpc.Model.GetCurrentAsync(token);
+                if (current.ModelId != model)
+                {
+                    throw new InvalidOperationException("The session did not select the requested model.");
+                }
+                report["model"] = model;
+                report["stage"] = "ToolMetadata";
+            }
+
             await session.Rpc.Tools.InitializeAndValidateAsync(token);
             var metadata = await session.Rpc.Tools.GetCurrentMetadataAsync(token);
             var tools = metadata?.Tools?.Select(tool =>
@@ -337,7 +394,59 @@ internal static class SdkRuntimeGate
 
         usage.ThrowIfFailed();
     }
+
+    private static async Task VerifyCatalogAsync(CopilotClient client, string model, JsonObject report, CancellationToken token)
+    {
+        report["stage"] = "Authentication";
+        var status = await client.GetAuthStatusAsync(token);
+        var identity = await client.Rpc.Account.GetCurrentAuthAsync(token);
+        if (!status.IsAuthenticated || identity.AuthInfo?.EnvVar != GitHubTokenVariable)
+        {
+            throw new InvalidOperationException("The runtime did not verify the configured credential source.");
+        }
+        report["authentication"] = GitHubTokenVariable;
+        report["stage"] = "ModelCatalog";
+        var selected = SelectModel(await client.ListModelsAsync(token), model);
+        report["modelMultiplier"] = selected.Billing?.Multiplier;
+        report["stage"] = "SessionCreation";
+    }
 #pragma warning restore MCPSDK001
+
+    internal static Model SelectModel(IEnumerable<Model> catalog, string id)
+    {
+        var model = catalog.SingleOrDefault(entry => entry.Id == id);
+        if (model is null || (model.Policy is { } policy && policy.State != ModelPolicyState.Enabled))
+        {
+            throw new InvalidOperationException("The requested model is not available under the account policy.");
+        }
+
+        return model;
+    }
+
+    private static async Task VerifyConnectionTokenAsync(
+        Func<string, CopilotClient> connect, string connectionToken, string? sdk, EvidenceStore evidence,
+        JsonObject report, CancellationToken token)
+    {
+        string wrongToken = GateRunner.NewSecret("wrong");
+        evidence.AddSecret(wrongToken);
+        await using (var wrong = connect(wrongToken))
+        {
+            try
+            {
+                await wrong.StartAsync(token);
+                await wrong.GetStatusAsync(token);
+                throw new InvalidOperationException("The runtime accepted the wrong connection token.");
+            }
+            catch (RemoteRpcException exception) when (exception.ErrorCode == InvalidConnectionToken)
+            {
+                report["connectionTokenRejection"] = exception.ErrorCode;
+            }
+        }
+        await using var reconnect = connect(connectionToken);
+        await reconnect.StartAsync(token);
+        var confirmed = await reconnect.GetStatusAsync(token);
+        VerifyVersion(sdk, confirmed.Version, confirmed.ProtocolVersion);
+    }
 
     internal static AIFunction[] CreateToolDefinitions(HostToolHandlers handlers)
     {
@@ -360,7 +469,7 @@ internal static class SdkRuntimeGate
     }
 
     internal static CreateSessionOptions CreateSessionOptions(
-        EvidenceStore evidence, SdkUsageEvidence usage, AIFunction[] definitions)
+        EvidenceStore evidence, SdkUsageEvidence usage, AIFunction[] definitions, string? model = null)
     {
         var available = new ToolSet();
         foreach (string name in ToolNames)
@@ -370,6 +479,7 @@ internal static class SdkRuntimeGate
 
         return new CreateSessionOptions
         {
+            Model = model,
             Tools = new SessionToolOptions
             {
                 AvailableTools = available,
