@@ -183,6 +183,31 @@ public sealed class ComparisonWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task JUnitSuiteFailureWithoutFailedCasesCannotReportPassingCorrectness()
+    {
+        using var workflow = new ComparisonWorkflow(_history, Returns(new(RunOutcome.Finished, Artifacts: new(""))),
+            Evaluate(request => [new("tests", 0, request.Task.Id == "suite-error"
+                ? """<testsuite tests="1" errors="1"><testcase name="example"/></testsuite>"""
+                : """<testsuites failures="1"><testsuite tests="1"><testcase name="example"/></testsuite></testsuites>""")]));
+        var check = new AcceptanceCheck("tests", "test");
+        var comparison = workflow.CreateComparison([NewTask("suite-error", check), NewTask("aggregate-failure", check)],
+            [Config("a")], repetitions: 1);
+
+        await workflow.ExecuteAsync(comparison.Id);
+
+        Assert.All(workflow.GetRuns(comparison.Id), run =>
+        {
+            Assert.Equal(RunOutcome.Finished, run.Outcome);
+            var evaluation = Assert.IsType<EvaluationResult>(run.Evaluation);
+            Assert.Equal(EvaluationStatus.InfrastructureFailure, evaluation.Status);
+            Assert.Equal(Correctness.Unavailable, evaluation.Correctness);
+            var command = Assert.Single(evaluation.Commands);
+            Assert.Equal(CommandOutcome.InvalidReport, command.Outcome);
+            Assert.Equal(TestOutcome.Passed, Assert.Single(command.Tests).Outcome);
+        });
+    }
+
+    [Fact]
     public async Task CancellationRetainsPartialEvidenceAndStopsFurtherDispatch()
     {
         using var cancellation = new CancellationTokenSource();

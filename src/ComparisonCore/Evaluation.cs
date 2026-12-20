@@ -84,10 +84,14 @@ public sealed record EvaluationResult(ImmutableArray<CommandResult> Commands, st
             {
                 throw new InvalidDataException("The JUnit report has no test cases.");
             }
-            if (outcome == CommandOutcome.Failed && !tests.Any(test => test.Outcome == TestOutcome.Failed))
+            if (!tests.Any(test => test.Outcome == TestOutcome.Failed)
+                && (outcome == CommandOutcome.Failed || root!.DescendantsAndSelf().Any(suite =>
+                    (suite.Name == "testsuite" || suite.Name == "testsuites")
+                    && ((long.TryParse((string?)suite.Attribute("failures"), out long failures) && failures > 0)
+                        || (long.TryParse((string?)suite.Attribute("errors"), out long errors) && errors > 0)))))
             {
                 return new(check.Id, check.Withheld, exitCode, CommandOutcome.InvalidReport, tests,
-                    "The command failed without a corresponding failed JUnit case.");
+                    "The command or JUnit summary reported failure without a corresponding failed JUnit case.");
             }
             return new(check.Id, check.Withheld, exitCode, outcome, tests, report.Diagnostic);
         }
