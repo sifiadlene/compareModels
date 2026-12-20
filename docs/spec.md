@@ -502,7 +502,7 @@ the WSL agent container with `RuntimeConnection.ForTcp(host, port)`.
 | Need | SDK 2.x mechanism | Status |
 | --- | --- | --- |
 | No ambient host capabilities | `CopilotClientMode.Empty` with explicit `Tools.AvailableTools` | Documented; mode alone is not proof that web, MCP, or sub-agent tools are absent |
-| Commands and files in the executor | Host-owned tools via `CopilotTool.DefineTool` with `OverridesBuiltInTool` / `OnlyOverridesBuiltInTool` | Documented pattern; no container sample; replaces the mailbox MCP relay |
+| Commands and files in the executor | Host-owned tools via `CopilotTool.DefineTool` with `OverridesBuiltInTool` | Registered and locally exercised by `sdk-gate`; live Run still uses the mailbox MCP relay |
 | Fixed permissions | `Permissions.OnRequest`; kinds include shell, read, write, URL, MCP, custom tool, memory | Documented |
 | MCP | `Mcp.Servers` (`McpStdioServerConfig`, `McpHttpServerConfig`), per-server `Tools`, `Mcp.DisabledServers` | Documented; no custom MCP launcher |
 | Network | Experimental `Network` proxy callbacks; `allowedUrls` and `sandbox` settings; `Permissions.Sandbox` for MCP | Not an egress firewall; coverage of web tools, remote MCP, and provider-hosted search is unverified |
