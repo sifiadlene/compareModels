@@ -203,8 +203,14 @@ public sealed class WslCliCaptureSpikeTests(ITestOutputHelper output)
         }
         finally
         {
-            if (otherNeedsTermination) other.Terminate();
-            if (ownedNeedsTermination) owned.Terminate();
+            try
+            {
+                if (ownedNeedsTermination) owned.Terminate();
+            }
+            finally
+            {
+                if (otherNeedsTermination) other.Terminate();
+            }
             Directory.Delete(storageRoot, recursive: true);
         }
 
