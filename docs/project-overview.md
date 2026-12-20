@@ -7,12 +7,12 @@ coding-agent configurations on reproducible repository-editing tasks. The
 approved version-one product scope is described in
 [requirements.md](requirements.md).
 
-**The current repository is a feasibility project, not that finished
-application.** It contains controlled experiments for Windows/WSL container
-behavior, Copilot SDK connectivity, Linux workload privilege dropping, and a
-bounded isolated Copilot coding Run with protected Evaluation. It does not
-compare repeated Runs or persist comparison results in a database. The
-controlled proofs are not evidence that arbitrary untrusted coding work is
+**The repository is not the finished application.** It contains a fake-driven
+Comparison core and controlled experiments for Windows/WSL container behavior,
+Copilot SDK connectivity, Linux workload privilege dropping, and a bounded
+isolated Copilot coding Run with protected Evaluation. The core schedules and
+persists repeated Runs but is not connected to a production runtime. The
+controlled proofs do not establish that arbitrary untrusted coding work is
 safely isolated.
 
 Canonical product vocabulary is in the root [glossary](../GLOSSARY.md).
@@ -21,6 +21,8 @@ Canonical product vocabulary is in the root [glossary](../GLOSSARY.md).
 
 | Component | Purpose and current behavior |
 | --- | --- |
+| `src/ComparisonCore` | Platform-neutral public workflow for declaring a Comparison, scheduling Runs through injected adapters, and inspecting retained outcomes and artifacts. SQLite stores snapshots and results; reopening the history marks unfinished Runs interrupted without retrying them. |
+| `src/ComparisonCore.Tests` | Tests the public workflow with controlled adapters and temporary SQLite and artifact storage. No live SDK, WSL, or WinUI dependency. |
 | `src/WslContainerFeasibility.WinUI` | WinUI 3 desktop interface for checking WSL container prerequisites, running the controlled fixture, viewing progress and JSON evidence location, cancelling, and waiting for cleanup when closing. |
 | `src/WslContainerFeasibility.Core` | Shared Windows-targeted implementation. `WslFixtureRunner` checks the container setup and synthetic boundaries; `WslPortForwardingRunner` probes Windows forwarding. `WslProtectedEvaluationRunner` separately evaluates fixed synthetic changes with a protected check and retains local evidence. |
 | `src/WslContainerFeasibility` | Console feasibility harness. The default path runs additional boundary and cleanup checks. `--fixture` runs the UI fixture, `--port-forwarding` runs the forwarding probe, and `--protected-evaluation` runs one fixed Evaluation sample. |

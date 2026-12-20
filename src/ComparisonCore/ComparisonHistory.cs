@@ -1,0 +1,157 @@
+using System.Collections.Immutable;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+
+namespace ComparisonCore;
+
+internal sealed class ComparisonHistory : IDisposable
+{
+    private readonly string _connectionString;
+    private readonly string _artifacts;
+    private readonly FileStream _owner;
+
+    public ComparisonHistory(string directory)
+    {
+        directory = Path.GetFullPath(directory);
+        Directory.CreateDirectory(directory);
+        _artifacts = Path.Combine(directory, "artifacts");
+        _connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(directory, "history.sqlite"),
+            ForeignKeys = true,
+            Pooling = false
+        }.ToString();
+
+        _owner = new FileStream(Path.Combine(directory, "history.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        try
+        {
+            Write("""
+                CREATE TABLE IF NOT EXISTS comparisons (
+                    id TEXT PRIMARY KEY, started INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS runs (
+                    id TEXT PRIMARY KEY, comparison TEXT NOT NULL REFERENCES comparisons(id),
+                    sequence INTEGER NOT NULL, payload TEXT NOT NULL, UNIQUE(comparison, sequence)
+                );
+                UPDATE runs SET payload = json_set(payload, '$.Outcome', $interrupted)
+                WHERE json_extract(payload, '$.Outcome') = $inProgress;
+                """, ("$interrupted", (int)RunOutcome.Interrupted), ("$inProgress", (int)RunOutcome.InProgress));
+        }
+        catch
+        {
+            _owner.Dispose();
+            throw;
+        }
+    }
+
+    public void Add(Comparison comparison) =>
+        Write("INSERT INTO comparisons(id, payload) VALUES($id, $payload)",
+            ("$id", Key(comparison.Id)), ("$payload", JsonSerializer.Serialize(comparison)));
+
+    public Comparison ReadComparison(Guid id) =>
+        Read<Comparison>("SELECT payload FROM comparisons WHERE id = $id", ("$id", Key(id))).SingleOrDefault()
+            ?? throw new KeyNotFoundException($"No Comparison with ID {id}.");
+
+    public void StartComparison(Guid id)
+    {
+        if (Write("UPDATE comparisons SET started = 1 WHERE id = $id AND started = 0", ("$id", Key(id))) != 1)
+        {
+            throw new InvalidOperationException("This Comparison has already started. Create a fresh Comparison to run again.");
+        }
+    }
+
+    public void Add(Run run) =>
+        Write("INSERT INTO runs(id, comparison, sequence, payload) VALUES($id, $comparison, $sequence, $payload)",
+            ("$id", Key(run.Id)), ("$comparison", Key(run.ComparisonId)), ("$sequence", run.Sequence),
+            ("$payload", JsonSerializer.Serialize(run)));
+
+    public void Save(Run run) =>
+        Write("UPDATE runs SET payload = $payload WHERE id = $id",
+            ("$id", Key(run.Id)), ("$payload", JsonSerializer.Serialize(run)));
+
+    public ImmutableArray<Run> ReadRuns(Guid comparisonId) =>
+        Read<Run>("SELECT payload FROM runs WHERE comparison = $id ORDER BY sequence", ("$id", Key(comparisonId)));
+
+    public void SaveArtifacts(Guid runId, RunArtifacts artifacts)
+    {
+        string directory = Path.Combine(_artifacts, Key(runId));
+        Directory.CreateDirectory(directory);
+        WriteArtifact(directory, "change.patch", artifacts.CodePatch);
+        WriteArtifact(directory, "transcript.txt", artifacts.Transcript);
+    }
+
+    public RunArtifacts ReadArtifacts(Guid runId)
+    {
+        if (Read<Run>("SELECT payload FROM runs WHERE id = $id", ("$id", Key(runId))).IsEmpty)
+        {
+            throw new KeyNotFoundException($"No Run with ID {runId}.");
+        }
+        string directory = Path.Combine(_artifacts, Key(runId));
+        return new(ReadArtifact(Path.Combine(directory, "change.patch")), ReadArtifact(Path.Combine(directory, "transcript.txt")));
+    }
+
+    public void Dispose() => _owner.Dispose();
+
+    private int Write(string sql, params (string Name, object Value)[] parameters)
+    {
+        using var connection = new SqliteConnection(_connectionString);
+        using var command = Command(connection, sql, parameters);
+        connection.Open();
+        return command.ExecuteNonQuery();
+    }
+
+    private ImmutableArray<T> Read<T>(string sql, params (string Name, object Value)[] parameters)
+    {
+        using var connection = new SqliteConnection(_connectionString);
+        using var command = Command(connection, sql, parameters);
+        connection.Open();
+        using var reader = command.ExecuteReader();
+        var rows = ImmutableArray.CreateBuilder<T>();
+        while (reader.Read())
+        {
+            rows.Add(JsonSerializer.Deserialize<T>(reader.GetString(0)) ?? throw new InvalidDataException("Missing history payload."));
+        }
+        return rows.ToImmutable();
+    }
+
+    private static SqliteCommand Command(SqliteConnection connection, string sql, (string Name, object Value)[] parameters)
+    {
+        var command = connection.CreateCommand();
+        command.CommandText = sql;
+        foreach (var (name, value) in parameters)
+        {
+            command.Parameters.AddWithValue(name, value);
+        }
+        return command;
+    }
+
+    private static string Key(Guid id) => id.ToString("N");
+
+    private static string? ReadArtifact(string path)
+    {
+        try
+        {
+            return File.ReadAllText(path);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    private static void WriteArtifact(string directory, string name, string? content)
+    {
+        if (content is null)
+        {
+            return;
+        }
+        string path = Path.Combine(directory, name);
+        string temporary = path + ".tmp";
+        File.WriteAllText(temporary, content);
+        File.Move(temporary, path);
+    }
+}

@@ -1,0 +1,254 @@
+using Xunit;
+
+namespace ComparisonCore.Tests;
+
+public sealed class ComparisonWorkflowTests : IDisposable
+{
+    private readonly string _history = Directory.CreateTempSubdirectory("comparison-core-").FullName;
+
+    [Fact]
+    public async Task DefaultRepetitionsRotateEachTaskWithoutOverlapOrRetry()
+    {
+        var requests = new List<ExecutionRequest>();
+        int active = 0;
+        var executor = new Executor(async (request, _) =>
+        {
+            Assert.Equal(1, Interlocked.Increment(ref active));
+            await Task.Yield();
+            requests.Add(request);
+            Interlocked.Decrement(ref active);
+            return new(requests.Count == 1 ? RunOutcome.Error : RunOutcome.Finished);
+        });
+        using var workflow = new ComparisonWorkflow(_history, executor, NoEvaluation);
+        var comparison = workflow.CreateComparison([NewTask("one"), NewTask("two")], [Config("a"), Config("b"), Config("c")]);
+        Assert.Equal(18, comparison.PlannedRunCount);
+
+        await workflow.ExecuteAsync(comparison.Id);
+
+        string[] rotated = ["a", "b", "c", "b", "c", "a", "c", "a", "b"];
+        Assert.Equal(rotated.Concat(rotated), requests.Select(request => request.Configuration.Id));
+        Assert.Equal(Enumerable.Repeat("commit-one", 9).Concat(Enumerable.Repeat("commit-two", 9)),
+            requests.Select(request => request.StartingCommit));
+        Assert.Equal(18, requests.Select(request => request.RunId).Distinct().Count());
+        var runs = workflow.GetRuns(comparison.Id);
+        Assert.Equal(requests.Select(request => request.RunId), runs.Select(run => run.Id));
+        Assert.Equal(RunOutcome.Error, runs[0].Outcome);
+        Assert.All(runs[1..], run => Assert.Equal(RunOutcome.Finished, run.Outcome));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => workflow.ExecuteAsync(comparison.Id));
+        Assert.Equal(18, requests.Count);
+    }
+
+    [Fact]
+    public async Task PersistsDeclaredInputsAndEvaluationApartFromAgentOutcome()
+    {
+        Guid id;
+        RunArtifacts evidence = new("fake patch", "retained transcript");
+        using (var workflow = new ComparisonWorkflow(_history, Returns(new(RunOutcome.Finished, Artifacts: evidence)),
+            Evaluate(request =>
+            {
+                Assert.Equal("fake patch", request.CodePatch);
+                Assert.True(request.Task.Checks[1].Withheld);
+                return [new("build", 0), new("tests", 1,
+                    """<testsuites><testsuite><testcase name="works"/><testcase name="fails"><failure/></testcase><testcase name="skipped"><skipped/></testcase></testsuite></testsuites>""")];
+            })))
+        {
+            var comparison = workflow.CreateComparison(
+                [NewTask("t", new("build", "build"), new("tests", "test", Withheld: true))],
+                [Config("fixed")], repetitions: 1);
+            id = comparison.Id;
+            await workflow.ExecuteAsync(id);
+        }
+
+        using var reopened = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
+        var saved = reopened.GetComparison(id);
+        Assert.Equal(1, saved.PlannedRunCount);
+        Assert.Equal("commit-t", Assert.Single(saved.Tasks).StartingCommit);
+        Assert.Equal("edit", Assert.Single(Assert.Single(saved.Configurations).Tools));
+        var run = Assert.Single(reopened.GetRuns(id));
+        Assert.Equal(RunOutcome.Finished, run.Outcome);
+        var result = Assert.IsType<EvaluationResult>(run.Evaluation);
+        Assert.Equal(EvaluationStatus.Completed, result.Status);
+        Assert.Equal(Correctness.Failed, result.Correctness);
+        Assert.Equal(CommandOutcome.Passed, result.Commands[0].Outcome);
+        Assert.Empty(result.Commands[0].Tests);
+        Assert.True(result.Commands[1].Withheld);
+        Assert.Equal(1, result.Commands[1].ExitCode);
+        Assert.Equal([TestOutcome.Passed, TestOutcome.Failed, TestOutcome.Skipped], result.Commands[1].Tests.Select(test => test.Outcome));
+        Assert.Equal(evidence, reopened.GetArtifacts(run.Id));
+    }
+
+    [Fact]
+    public async Task RecoveryPreservesEvidenceAndNeverDispatchesInterruptedComparisonAgain()
+    {
+        Guid id;
+        Guid runId = Guid.Empty;
+        using (var workflow = new ComparisonWorkflow(_history,
+            Returns(new(RunOutcome.Finished, new(InputTokens: 12, IsPartial: true), new("", "checkpoint"))),
+            Evaluate(request =>
+            {
+                runId = request.RunId;
+                Assert.Throws<IOException>(() =>
+                {
+                    using var secondOwner = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
+                });
+                throw new IOException("Simulate a host failure before Evaluation completes.");
+            })))
+        {
+            id = workflow.CreateComparison([NewTask("t", new AcceptanceCheck("check", "test"))], [Config("a"), Config("b")]).Id;
+            await Assert.ThrowsAsync<IOException>(() => workflow.ExecuteAsync(id));
+            Assert.Equal(RunOutcome.InProgress, Assert.Single(workflow.GetRuns(id)).Outcome);
+        }
+
+        using var restarted = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
+        var recovered = Assert.Single(restarted.GetRuns(id));
+        Assert.Equal(runId, recovered.Id);
+        Assert.Equal(RunOutcome.Interrupted, recovered.Outcome);
+        Assert.Equal(RunOutcome.Finished, recovered.AgentOutcome);
+        Assert.Equal("checkpoint", restarted.GetArtifacts(recovered.Id).Transcript);
+        Assert.Equal(12, recovered.Usage?.InputTokens);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.ExecuteAsync(id));
+        Assert.Single(restarted.GetRuns(id));
+    }
+
+    [Fact]
+    public async Task MissingInvalidOrSkippedChecksCannotReportPassingCorrectness()
+    {
+        using var workflow = new ComparisonWorkflow(_history, Returns(new(RunOutcome.Finished, Artifacts: new(""))),
+            Evaluate(_ => [new("unrunnable", null, Diagnostic: "runner unavailable"), new("malformed", 0, "<junk"),
+                new("duplicate", 0), new("duplicate", 0), new("skipped", 0,
+                    """<testsuite><testcase name="not run"><skipped/></testcase></testsuite>""")]));
+        var comparison = workflow.CreateComparison(
+            [NewTask("t", new("missing", "test"), new("unrunnable", "test"), new("malformed", "test"), new("duplicate", "test"), new("skipped", "test"))],
+            [Config("a")], repetitions: 1);
+
+        await workflow.ExecuteAsync(comparison.Id);
+
+        var run = Assert.Single(workflow.GetRuns(comparison.Id));
+        Assert.Equal(RunOutcome.Finished, run.Outcome);
+        var evaluation = Assert.IsType<EvaluationResult>(run.Evaluation);
+        Assert.Equal(EvaluationStatus.InfrastructureFailure, evaluation.Status);
+        Assert.Equal(Correctness.Unavailable, evaluation.Correctness);
+        Assert.Equal([CommandOutcome.NotRun, CommandOutcome.NotRun, CommandOutcome.InvalidReport, CommandOutcome.InvalidReport, CommandOutcome.Passed],
+            evaluation.Commands.Select(command => command.Outcome));
+        Assert.Equal("runner unavailable", evaluation.Commands[1].Diagnostic);
+        Assert.Equal(TestOutcome.Skipped, Assert.Single(evaluation.Commands[4].Tests).Outcome);
+    }
+
+    [Fact]
+    public async Task UsageDoesNotCountCacheAndReasoningSubsetsOrReplaceMissingCounts()
+    {
+        var executor = new Executor((request, _) => Task.FromResult(request.Configuration.Id switch
+        {
+            "complete" => new ExecutionResult(RunOutcome.Finished, new(20, 5, 8, 0, 3)),
+            "partial" => new ExecutionResult(RunOutcome.TimedOut, new(InputTokens: 0, IsPartial: true)),
+            _ => new ExecutionResult(RunOutcome.Error)
+        }));
+        using var workflow = new ComparisonWorkflow(_history, executor, NoEvaluation);
+        var comparison = workflow.CreateComparison([NewTask("t")], [Config("complete"), Config("partial"), Config("missing")], repetitions: 1);
+
+        await workflow.ExecuteAsync(comparison.Id);
+
+        var runs = workflow.GetRuns(comparison.Id);
+        var usage = Assert.IsType<ReportedUsage>(runs[0].Usage);
+        Assert.Equal(25, usage.TotalTokens);
+        Assert.Equal(8, usage.CacheReadTokens);
+        Assert.Equal(0, usage.CacheWriteTokens);
+        Assert.Equal(3, usage.ReasoningTokens);
+        Assert.Equal(UsageCompleteness.Complete, usage.Completeness);
+        Assert.Equal(RunOutcome.TimedOut, runs[1].Outcome);
+        var partial = Assert.IsType<ReportedUsage>(runs[1].Usage);
+        Assert.Equal(0, partial.InputTokens);
+        Assert.Null(partial.OutputTokens);
+        Assert.Null(partial.TotalTokens);
+        Assert.Equal(UsageCompleteness.Partial, partial.Completeness);
+        Assert.Null(runs[2].Usage);
+    }
+
+    [Fact]
+    public async Task SkippedJUnitCaseIsNeitherInfrastructureFailureNorPassingCorrectness()
+    {
+        using var workflow = new ComparisonWorkflow(_history, Returns(new(RunOutcome.Finished, Artifacts: new(""))),
+            Evaluate(request => [new("tests", 0, request.Task.Id == "skips"
+                ? """<testsuite><testcase name="example"><skipped/></testcase></testsuite>"""
+                : """<testsuite><testcase name="example"/></testsuite>""")]));
+        var check = new AcceptanceCheck("tests", "test");
+        var comparison = workflow.CreateComparison([NewTask("passes", check), NewTask("skips", check)], [Config("a")], repetitions: 1);
+
+        await workflow.ExecuteAsync(comparison.Id);
+
+        var runs = workflow.GetRuns(comparison.Id);
+        Assert.Equal(Correctness.Passed, runs[0].Evaluation?.Correctness);
+        Assert.Equal(EvaluationStatus.Completed, runs[1].Evaluation?.Status);
+        Assert.Equal(Correctness.Unavailable, runs[1].Evaluation?.Correctness);
+    }
+
+    [Fact]
+    public async Task JUnitSuiteFailureWithoutFailedCasesCannotReportPassingCorrectness()
+    {
+        using var workflow = new ComparisonWorkflow(_history, Returns(new(RunOutcome.Finished, Artifacts: new(""))),
+            Evaluate(request => [new("tests", 0, request.Task.Id == "suite-error"
+                ? """<testsuite tests="1" errors="1"><testcase name="example"/></testsuite>"""
+                : """<testsuites failures="1"><testsuite tests="1"><testcase name="example"/></testsuite></testsuites>""")]));
+        var check = new AcceptanceCheck("tests", "test");
+        var comparison = workflow.CreateComparison([NewTask("suite-error", check), NewTask("aggregate-failure", check)],
+            [Config("a")], repetitions: 1);
+
+        await workflow.ExecuteAsync(comparison.Id);
+
+        Assert.All(workflow.GetRuns(comparison.Id), run =>
+        {
+            Assert.Equal(RunOutcome.Finished, run.Outcome);
+            var evaluation = Assert.IsType<EvaluationResult>(run.Evaluation);
+            Assert.Equal(EvaluationStatus.InfrastructureFailure, evaluation.Status);
+            Assert.Equal(Correctness.Unavailable, evaluation.Correctness);
+            var command = Assert.Single(evaluation.Commands);
+            Assert.Equal(CommandOutcome.InvalidReport, command.Outcome);
+            Assert.Equal(TestOutcome.Passed, Assert.Single(command.Tests).Outcome);
+        });
+    }
+
+    [Fact]
+    public async Task CancellationRetainsPartialEvidenceAndStopsFurtherDispatch()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var executor = new Executor((_, _) =>
+        {
+            cancellation.Cancel();
+            return Task.FromResult(new ExecutionResult(RunOutcome.Cancelled,
+                new(OutputTokens: 3, IsPartial: true), new(Transcript: "partial response")));
+        });
+        using var workflow = new ComparisonWorkflow(_history, executor, NoEvaluation);
+        var comparison = workflow.CreateComparison([NewTask("t")], [Config("a"), Config("b")]);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => workflow.ExecuteAsync(comparison.Id, cancellation.Token));
+
+        var run = Assert.Single(workflow.GetRuns(comparison.Id));
+        Assert.Equal(RunOutcome.Cancelled, run.Outcome);
+        Assert.Equal(UsageCompleteness.Partial, run.Usage?.Completeness);
+        Assert.Equal("partial response", workflow.GetArtifacts(run.Id).Transcript);
+    }
+
+    private static Configuration Config(string id) => new(id, new(ModelStrategyKind.Fixed, "fake-model"), ["edit"], [], []);
+
+    private static TaskDefinition NewTask(string id, params AcceptanceCheck[] checks) =>
+        new(id, $"commit-{id}", "Controlled prompt", "fixture", TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(1), [.. checks]);
+
+    private static Executor Returns(ExecutionResult result) => new((_, _) => Task.FromResult(result));
+    private static Evaluator Evaluate(Func<EvaluationRequest, IReadOnlyList<CommandReport>> run) => new(run);
+    private static Executor NoExecution => new((_, _) => throw new InvalidOperationException("Unexpected fake execution."));
+    private static Evaluator NoEvaluation => Evaluate(_ => throw new InvalidOperationException("Unexpected fake Evaluation."));
+
+    public void Dispose() => Directory.Delete(_history, recursive: true);
+
+    private sealed record Executor(Func<ExecutionRequest, CancellationToken, Task<ExecutionResult>> Run) : IRunExecutor
+    {
+        public Task<ExecutionResult> ExecuteAsync(ExecutionRequest request, CancellationToken cancellationToken) =>
+            Run(request, cancellationToken);
+    }
+
+    private sealed record Evaluator(Func<EvaluationRequest, IReadOnlyList<CommandReport>> Run) : IRunEvaluator
+    {
+        public Task<IReadOnlyList<CommandReport>> EvaluateAsync(EvaluationRequest request, CancellationToken cancellationToken) =>
+            Task.FromResult(Run(request));
+    }
+}

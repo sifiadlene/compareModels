@@ -1,10 +1,10 @@
 # compareModels
 
 `compareModels` is an early-stage Windows project for comparing coding-agent
-configurations. The repository currently contains feasibility experiments, not
-the full comparison application. A bounded isolated Copilot Run and protected
-Evaluation spike are implemented, but there is no Task/Run comparison workflow,
-model configuration UI, production evaluator, or results database.
+configurations. The repository has a fake-driven Comparison core alongside
+feasibility experiments for a bounded isolated Copilot Run and protected
+Evaluation. It does not yet have a production Comparison runtime, model
+configuration UI, or production evaluator.
 
 Start with the [project overview](docs/project-overview.md) for the implemented
 components, architecture, technology stack, and verification boundaries. The
@@ -15,6 +15,14 @@ The Windows desktop feasibility interface and its run instructions are
 documented in [`src/WslContainerFeasibility/README.md`](src/WslContainerFeasibility/README.md).
 That guide also describes the [isolated Copilot Run](src/WslContainerFeasibility/README.md#isolated-copilot-run)
 console harness, private token entry, and billable-work confirmation.
+
+The public `ComparisonWorkflow` in [`src/ComparisonCore`](src/ComparisonCore/)
+keeps history in a local SQLite database and Run artifacts in a sibling folder.
+The core's tests use controlled adapters only (no SDK, WSL, or billing):
+
+```powershell
+dotnet test .\src\ComparisonCore.Tests\ComparisonCore.Tests.csproj -c Release
+```
 
 Microsoft MXC is not used ([ADR 0002](docs/adr/0002-wsl-containers-and-copilot-sdk-only.md)).
 Earlier MXC spike results remain in [`docs/research`](docs/research/).
