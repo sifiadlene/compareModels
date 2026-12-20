@@ -24,11 +24,13 @@ containers.
 The installed first-party `wslc` CLI provides a promising stopped-container
 capture route. A focused Windows integration test verified `wslc cp` and
 `wslc export` against an SDK-created synthetic container. This is a feasibility
-observation, not a documented production contract. The production runner
-remains unchanged and continues to use its existing debug-only operations.
+observation, not a documented production contract. At the time of the spike,
+the runner still used its debug-only operations. See the
+[current evaluator and upgrade gate](../wsl-container-api-compatibility.md#protected-evaluator-and-upgrade-gate)
+for the implementation that followed.
 
-**Recommendation:** treat the WSL boundary as established for the fixed-sample
-feasibility proof. Production hardening is follow-up work: replace the
+**Recommendation from the spike:** treat the WSL boundary as established for the
+fixed-sample feasibility proof. The recommended follow-up was to replace the
 debug-only capture and inspection, validate archives, check service-side
 cancellation, and re-check the version pin.
 

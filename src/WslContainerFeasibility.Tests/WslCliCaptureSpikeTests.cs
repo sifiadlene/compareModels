@@ -4,11 +4,12 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.WSL.Containers;
 using Xunit;
+using Xunit.Abstractions;
 using static WslContainerFeasibility.ContainerOperations;
 
 namespace WslContainerFeasibility.Tests;
 
-public sealed class WslCliCaptureSpikeTests
+public sealed class WslCliCaptureSpikeTests(ITestOutputHelper output)
 {
     [Fact]
     public async Task GivenSdkCreatedContainer_WhenCapturedWithWslc_StoppedArchivePreservesProjectSymlink()
@@ -118,6 +119,99 @@ public sealed class WslCliCaptureSpikeTests
             }
             Directory.Delete(storagePath, recursive: true);
             Directory.Delete(artifactsPath, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task GivenAdmittedStoppedWorkspaceCopy_WhenItsSessionTerminates_OnlyThatCopyEnds()
+    {
+        string storageRoot = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "compareModels", "Feasibility", "test-controls", Guid.NewGuid().ToString("N"));
+        string sessionName = $"CompareModels-CopyStop-{Guid.NewGuid():N}";
+        using var owned = CreateSession(sessionName, Path.Combine(storageRoot, "copy"));
+        using var other = CreateSession($"CompareModels-CopyControl-{Guid.NewGuid():N}", Path.Combine(storageRoot, "control"));
+        bool ownedNeedsTermination = true;
+        bool otherNeedsTermination = false;
+        try
+        {
+            owned.Start();
+            otherNeedsTermination = true;
+            other.Start();
+            await WslFixtureRunner.PullImageAsync(owned, CancellationToken.None);
+            await WslFixtureRunner.PullImageAsync(other, CancellationToken.None);
+            using var source = CreateContainer(owned, ContainerNetworkingMode.None, ["/bin/sleep", "600"]);
+            using var control = CreateContainer(other, ContainerNetworkingMode.None, ["/bin/sleep", "600"]);
+            source.Start();
+            control.Start();
+            var setup = await WslFixtureRunner.RunProcessAsync(source, ["/bin/sh", "-ec",
+                "mkdir /workspace; dd if=/dev/zero of=/workspace/copy-test.bin bs=1M count=24"],
+                TimeSpan.FromSeconds(15), CancellationToken.None);
+            Assert.Equal(0, setup.ExitCode);
+            source.Stop(Signal.SIGKILL, TimeSpan.FromSeconds(5));
+            Assert.Equal(ContainerState.Exited, source.State);
+
+            using var inspection = JsonDocument.Parse(source.Inspect());
+            string containerId = inspection.RootElement.GetProperty("Id").GetString()!;
+            using var copy = System.Diagnostics.Process.Start(
+                WslWorkspaceCapture.CreateCopyStartInfo(sessionName, containerId, "/workspace"))
+                ?? throw new InvalidOperationException("The WSL workspace copy did not start.");
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+            Stream stream = copy.StandardOutput.BaseStream;
+            var header = new byte[512];
+            try
+            {
+                await stream.ReadExactlyAsync(header, deadline.Token).AsTask().WaitAsync(deadline.Token);
+                Assert.StartsWith("workspace/", Encoding.ASCII.GetString(header, 0, 100));
+                Assert.False(copy.WaitForExit(250), "Copy exited before the service was asked to terminate it.");
+
+                var shutdown = Stopwatch.StartNew();
+                owned.Terminate();
+                ownedNeedsTermination = false;
+                shutdown.Stop();
+                Assert.True(shutdown.Elapsed < TimeSpan.FromSeconds(20), $"Session termination took {shutdown.Elapsed}.");
+
+                const int fileSize = 24 * 1024 * 1024;
+                int received = header.Length;
+                var buffer = new byte[64 * 1024];
+                int count;
+                while ((count = await stream.ReadAsync(buffer, deadline.Token).AsTask().WaitAsync(deadline.Token)) != 0)
+                {
+                    received += count;
+                    Assert.True(received < fileSize, "The copy transferred the full payload despite session termination.");
+                }
+                await copy.WaitForExitAsync(deadline.Token);
+                var service = WslcService.GetVersion();
+                string? cliVersion = FileVersionInfo.GetVersionInfo(WslWorkspaceCapture.CliPath).FileVersion;
+                output.WriteLine($"WSL service {service.Major}.{service.Minor}.{service.Revision}, wslc {cliVersion}. "
+                    + $"Accepted 512 bytes before termination; service returned after {shutdown.ElapsedMilliseconds} ms; "
+                    + $"copy ended after {received} of at least {fileSize} bytes (exit {copy.ExitCode}).");
+
+                Assert.Equal(ContainerState.Running, control.State);
+                var probe = await WslFixtureRunner.RunProcessAsync(control, ["/bin/true"],
+                    TimeSpan.FromSeconds(10), CancellationToken.None);
+                Assert.Equal(0, probe.ExitCode);
+            }
+            finally
+            {
+                if (!copy.HasExited)
+                {
+                    copy.Kill(entireProcessTree: true);
+                    await copy.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                }
+            }
+        }
+        finally
+        {
+            if (otherNeedsTermination) other.Terminate();
+            if (ownedNeedsTermination) owned.Terminate();
+            Directory.Delete(storageRoot, recursive: true);
+        }
+
+        static Session CreateSession(string name, string storage)
+        {
+            Directory.CreateDirectory(storage);
+            return new Session(new SessionSettings(name, storage) { CpuCount = 1, MemorySizeInMB = 512 });
         }
     }
 
