@@ -93,8 +93,8 @@ the six host-owned tool definitions are allowed in the Empty-mode session.
 The gate calls the definitions locally to check dispatch to the executor; it
 does not send a model request or observe runtime-originated tool calls. It also
 checks privileges, mounts, process visibility, the loopback connection token,
-both executor network modes, and workload and container cleanup. The live Run
-still uses the older CLI and mailbox path.
+both executor network modes, and workload and container cleanup. The legacy
+`run` command continues to use the older CLI and mailbox path.
 
 Build the Release project before configuring credentials. With the same
 process-local `COPILOT_GITHUB_TOKEN` setup described below, check an exact
