@@ -55,10 +55,26 @@ public sealed record ReportedUsage(
 public sealed record RunTiming(
     TimeSpan? AgentElapsed = null, TimeSpan? ApiDuration = null, TimeSpan? FirstTokenLatency = null);
 
+/// <summary>An attributable runtime usage quantity, not a monetary estimate.</summary>
+public sealed record ReportedRuntimeUsage
+{
+    public ReportedRuntimeUsage(decimal quantity, string unit, bool? isPartial = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(unit);
+        Quantity = quantity;
+        Unit = unit;
+        IsPartial = isPartial;
+    }
+
+    public decimal Quantity { get; }
+    public string Unit { get; }
+    public bool? IsPartial { get; }
+}
+
 public sealed record Run(
     Guid Id, Guid ComparisonId, int Sequence, int Repetition, string TaskId, string ConfigurationId,
     RunOutcome Outcome, RunOutcome? AgentOutcome = null, ReportedUsage? Usage = null, EvaluationResult? Evaluation = null,
-    RunTiming? Timing = null, string? HumanReview = null);
+    RunTiming? Timing = null, string? HumanReview = null, ReportedRuntimeUsage? RuntimeUsage = null);
 
 public sealed record ExecutionRequest(
     Guid RunId, string StartingCommit, string Prompt, string PreparedEnvironment, TimeSpan Timeout,
@@ -66,7 +82,8 @@ public sealed record ExecutionRequest(
 
 public sealed record RunArtifacts(string? CodePatch = null, string? Transcript = null);
 public sealed record ExecutionResult(
-    RunOutcome Outcome, ReportedUsage? Usage = null, RunArtifacts? Artifacts = null, RunTiming? Timing = null);
+    RunOutcome Outcome, ReportedUsage? Usage = null, RunArtifacts? Artifacts = null, RunTiming? Timing = null,
+    ReportedRuntimeUsage? RuntimeUsage = null);
 
 public interface IRunExecutor
 {

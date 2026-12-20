@@ -252,10 +252,11 @@ public sealed class ComparisonWorkflowTests : IDisposable
     }
 
     [Fact]
-    public async Task CancelledRunKeepsAttributedUsageAndIndependentTimingsAfterRestart()
+    public async Task CancelledRunKeepsUsageMeasurementsAndIndependentTimingsAfterRestart()
     {
         using var cancellation = new CancellationTokenSource();
         var timing = new RunTiming(TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(9));
+        var runtimeUsage = new ReportedRuntimeUsage(1.25m, "fake runtime units", isPartial: true);
         UsageAttribution[] attributed =
         [
             new(ModelId: "observed", InputTokens: 10, OutputTokens: 2, CacheReadTokens: 4, ReasoningTokens: 1),
@@ -265,7 +266,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         {
             cancellation.Cancel();
             return Task.FromResult(new ExecutionResult(RunOutcome.Cancelled,
-                new(Attribution: [.. attributed]), Timing: timing));
+                new(Attribution: [.. attributed]), Timing: timing, RuntimeUsage: runtimeUsage));
         });
         Guid id;
         using (var workflow = new ComparisonWorkflow(_history, executor, NoEvaluation))
@@ -281,6 +282,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         var run = Assert.Single(restarted.GetRuns(id));
         Assert.Equal(RunOutcome.Cancelled, run.Outcome);
         Assert.Equal(timing, run.Timing);
+        Assert.Equal(runtimeUsage, run.RuntimeUsage);
         var usage = Assert.IsType<ReportedUsage>(run.Usage);
         Assert.Equal(UsageCompleteness.Partial, usage.Completeness);
         Assert.Null(usage.TotalTokens);
@@ -295,11 +297,18 @@ public sealed class ComparisonWorkflowTests : IDisposable
             {"TaskId":"t","ConfigurationId":"c","Outcome":1,"Usage":{"InputTokens":20,"OutputTokens":5}}
             """));
         Assert.Null(old.Timing);
+        Assert.Null(old.RuntimeUsage);
         Assert.Null(old.Usage!.Attribution);
         Assert.Equal(25, old.Usage.TotalTokens);
         var attribution = new ReportedUsage(Attribution: [new(ModelId: "observed")]);
         Assert.Equal(UsageCompleteness.Unavailable, attribution.Completeness);
         Assert.Null(attribution.TotalTokens);
+    }
+
+    [Fact]
+    public void RuntimeUsageRequiresANamedUnit()
+    {
+        Assert.Throws<ArgumentException>("unit", () => new ReportedRuntimeUsage(1m, " "));
     }
 
     [Fact]

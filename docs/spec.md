@@ -337,7 +337,9 @@ unsandboxed fallback.
   and its reported fields rather than the original wire payload.
 * Interpret cost-shaped runtime fields using their documented units. Show
   monetary estimates only when a documented conversion is available, with
-  pricing source, timestamp, and completeness.
+  pricing source, timestamp, and completeness. Comparison Core retains a
+  runtime quantity only with its supplied unit name, independently of token
+  counts and without converting it to currency.
 * Do not infer precise per-Run spend from account-wide quota changes or promise
   actual invoiced amounts and hard dollar caps.
 * Show individual Runs and summaries, stating denominators and included
