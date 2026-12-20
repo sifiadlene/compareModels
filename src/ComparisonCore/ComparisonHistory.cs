@@ -72,6 +72,17 @@ internal sealed class ComparisonHistory : IDisposable
     public ImmutableArray<Run> ReadRuns(Guid comparisonId) =>
         Read<Run>("SELECT payload FROM runs WHERE comparison = $id ORDER BY sequence", ("$id", Key(comparisonId)));
 
+    public void SetHumanReview(Guid runId, string? note)
+    {
+        if (Write("""
+            UPDATE runs SET payload = json_set(payload, '$.HumanReview', $note)
+            WHERE id = $id AND json_extract(payload, '$.Outcome') <> $inProgress
+            """, ("$id", Key(runId)), ("$note", (object?)note ?? DBNull.Value), ("$inProgress", (int)RunOutcome.InProgress)) != 1)
+        {
+            throw new InvalidOperationException("Only a known terminal Run can be reviewed.");
+        }
+    }
+
     public void SaveArtifacts(Guid runId, RunArtifacts artifacts)
     {
         string directory = Path.Combine(_artifacts, Key(runId));

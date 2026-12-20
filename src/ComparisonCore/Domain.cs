@@ -58,7 +58,7 @@ public sealed record RunTiming(
 public sealed record Run(
     Guid Id, Guid ComparisonId, int Sequence, int Repetition, string TaskId, string ConfigurationId,
     RunOutcome Outcome, RunOutcome? AgentOutcome = null, ReportedUsage? Usage = null, EvaluationResult? Evaluation = null,
-    RunTiming? Timing = null);
+    RunTiming? Timing = null, string? HumanReview = null);
 
 public sealed record ExecutionRequest(
     Guid RunId, string StartingCommit, string Prompt, string PreparedEnvironment, TimeSpan Timeout,
