@@ -62,14 +62,15 @@ public sealed class HostToolHandlersTests : IDisposable
         await tools.GlobAsync("**/*.py");
 
         Assert.Equal(6, _calls.Count);
-        Assert.Equal(["/bin/bash", "-c", "ls"], _calls[0].CommandLine);
+        Assert.Equal([HostToolHandlers.ConfineWorkspace, "bash", "/bin/bash", "-c", "ls"], _calls[0].CommandLine);
+        Assert.All(_calls.Skip(1), call => Assert.Equal([HostToolHandlers.ConfineWorkspace, "files"], call.CommandLine.Take(2)));
         Assert.Equal(TimeSpan.FromSeconds(5), _calls[0].Timeout);
         Assert.Equal("/workspace/slugify.py", _calls[1].CommandLine[^1]);
         Assert.Equal("/workspace/new.txt", _calls[2].CommandLine[^1]);
         Assert.Equal("text", _calls[2].StandardInput);
-        Assert.Equal(["/workspace/slugify.py", "old", "new"], _calls[3].CommandLine.Skip(4).Take(3));
-        Assert.Equal(["def ", "/workspace"], _calls[4].CommandLine.Skip(4));
-        Assert.Equal(["**/*.py", "/workspace"], _calls[5].CommandLine.Skip(4));
+        Assert.Equal(["/workspace/slugify.py", "old", "new"], _calls[3].CommandLine.Skip(6).Take(3));
+        Assert.Equal(["def ", "/workspace"], _calls[4].CommandLine.Skip(6));
+        Assert.Equal(["**/*.py", "/workspace"], _calls[5].CommandLine.Skip(6));
         Assert.All(_calls.Skip(1), call => Assert.Equal(HostToolHandlers.FileToolTimeout, call.Timeout));
         Assert.Equal(1, _kills);
         Assert.All(Records(), record => Assert.Equal("completed", record.GetProperty("status").GetString()));
@@ -166,6 +167,17 @@ public sealed class HostToolHandlersTests : IDisposable
         Assert.Equal(
             ["argsSha256", "durationMs", "exitCode", "outputBytes", "reason", "status", "time", "tool"],
             Records()[0].EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task UnavailableConfinement_IsRejectedAndRecorded()
+    {
+        _next = () => new("completed", 91, "confine-workspace: unavailable\n");
+
+        var result = await Handlers().BashAsync("touch /tmp/x");
+
+        Assert.Equal(new HostToolResult("rejected", "", null, "workspace confinement unavailable"), result);
+        Assert.Equal("workspace confinement unavailable", Assert.Single(Records()).GetProperty("reason").GetString());
     }
 
     [Fact]

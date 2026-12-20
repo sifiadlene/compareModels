@@ -22,6 +22,10 @@
 
 * `src/IsolatedCopilotRun.Tests/HostToolsExecutorTests.cs` (new, opt-in with `COMPAREMODELS_WSL_TESTS=1`): real network-less executor; proves UID/GID 1000, all capability sets zero, `NoNewPrivs: 1`, working directory `/workspace`, no token-like environment, `/workspace` as the only host mount, write outside `/workspace` fails, all six tools work, symlink and `..` escapes rejected, oversize and timeout rejected, no surviving workload after a backgrounded command, a canary argument never dispatched, and 22 matching `tools.jsonl` records.
 
+### RF-001 Kernel-enforced workspace confinement (follow-up PR)
+
+* `src/IsolatedCopilotRun/images/confine-workspace` (new) is added to the executor image (`executor.Dockerfile`, `RunImages.cs`). Every handler argv is prefixed with `confine-workspace bash|files`; a Landlock ruleset permits writes only beneath `/workspace`, and in `files` mode reads only from `/usr` and `/workspace`. If Landlock is unavailable the wrapper fails closed and the handler records `workspace confinement unavailable`.
+
 ## Implementation-Time Plan Updates
 
 * The workspace secret scan was dropped from the live test: `EvidenceStore.ScanTree` cannot open WSL-created symlink reparse points on Windows (pre-existing behaviour, unrelated to this issue; the gate scans the workspace before the agent runs).
@@ -32,3 +36,4 @@
 |---|---|---|---|
 | Release build | `IsolatedCopilotRun.csproj` | Passed | 0 warnings, 0 errors |
 | Unit + live tests | `IsolatedCopilotRun.Tests` with `COMPAREMODELS_WSL_TESTS=1` | Passed | 68 passed, 0 failed, 0 skipped |
+| Unit + live tests after RF-001 | `IsolatedCopilotRun.Tests` with `COMPAREMODELS_WSL_TESTS=1` | Passed | 69 passed, 0 failed, 0 skipped |
