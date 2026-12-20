@@ -128,7 +128,11 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             {
                 throw new InvalidDataException("The executor returned no terminal Run outcome.");
             }
-            run = run with { AgentOutcome = execution.Outcome, Usage = execution.Usage, Timing = execution.Timing };
+            run = run with
+            {
+                AgentOutcome = execution.Outcome, Usage = execution.Usage, Timing = execution.Timing,
+                RuntimeUsage = execution.RuntimeUsage
+            };
             if (execution.Artifacts is { } artifacts)
             {
                 _history.SaveArtifacts(run.Id, artifacts);
