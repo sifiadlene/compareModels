@@ -24,6 +24,15 @@ public sealed class HostControlsTests : IDisposable
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
     [Fact]
+    public void TaskLoad_RejectsAllowlistedNetworkAsUnsupported()
+    {
+        File.WriteAllText(Path.Combine(_root, "task.json"), """{"network":"allowlisted"}""");
+
+        var error = Assert.Throws<InvalidDataException>(() => TaskDefinition.Load(_root));
+        Assert.Equal("Unsupported Task network policy 'allowlisted'.", error.Message);
+    }
+
+    [Fact]
     public void ToolSurface_AllowsModelSpecificWorkspaceToolsButRejectsUnsafeOrNonEditingSurfaces()
     {
         string[] terraTools = ["apply_patch", "glob", "rg", "sandbox-run_command", "view"];

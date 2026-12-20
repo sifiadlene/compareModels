@@ -20,6 +20,11 @@ public sealed record TaskDefinition(
         using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "task.json")));
         var root = document.RootElement;
         string network = root.GetProperty("network").GetString()!;
+        if (network == "allowlisted")
+        {
+            throw new InvalidDataException("Unsupported Task network policy 'allowlisted'.");
+        }
+
         if (network is not ("blocked" or "unrestricted"))
         {
             throw new InvalidDataException("Task network must be 'blocked' or 'unrestricted'.");
