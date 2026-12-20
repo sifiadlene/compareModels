@@ -11,8 +11,10 @@ internal static class ProtectedSlugifyEvaluation
     private const int CandidateSizeLimit = 64 * 1024;
     private const string CandidateFile = "slugify.py";
     private const string Adapter = """
-        import json, runpy, sys
-        value = runpy.run_path("/workspace/slugify.py")["slugify"](sys.argv[1])
+        import contextlib, json, os, runpy, sys
+        with open(os.devnull, "w") as diagnostics:
+            with contextlib.redirect_stdout(diagnostics), contextlib.redirect_stderr(diagnostics):
+                value = runpy.run_path("/workspace/slugify.py")["slugify"](sys.argv[1])
         print(json.dumps(value))
         """;
 

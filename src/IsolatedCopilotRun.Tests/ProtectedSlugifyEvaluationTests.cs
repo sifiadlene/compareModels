@@ -17,8 +17,10 @@ public sealed class ProtectedSlugifyEvaluationTests(ITestOutputHelper output)
             var image = await RunImages.PrepareTaskImageAsync("python3", "comparemodels-slugify-evaluation",
                 output.WriteLine, token, root);
             var correct = await EvaluateAsync("correct", """
-                import re, unicodedata
+                import re, sys, unicodedata
+                print("loading slugify")
                 def slugify(text):
+                    print("normalizing input", file=sys.stderr)
                     folded = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
                     return re.sub(r"[^a-z0-9]+", "-", folded.lower()).strip("-")
                 """);
