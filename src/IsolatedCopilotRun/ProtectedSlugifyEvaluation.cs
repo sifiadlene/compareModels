@@ -61,8 +61,8 @@ internal static class ProtectedSlugifyEvaluation
             try
             {
                 var inspection = Wsl.Inspect(evaluator);
-                await IsolationGate.VerifyRolePrivilegeAsync(evaluator, inspection, name, image,
-                    ContainerNetworkingMode.None, IsolationGate.ExecutorDrop, token);
+                await IsolationChecks.VerifyRolePrivilegeAsync(evaluator, inspection, name, image,
+                    ContainerNetworkingMode.None, IsolationChecks.ExecutorDrop, token);
                 await Wsl.VerifyHostMountsAsync(evaluator, inspection, [$"{PermissionPolicy.Workspace} ro"], token);
 
                 var ready = await RunPythonAsync(evaluator, "print('ready')", [], token);

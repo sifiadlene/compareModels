@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Copilot;
@@ -19,6 +20,8 @@ internal static class SdkRuntimeGate
     private const string SdkVersion = "2.0.16";
     private const string RuntimeVersion = "1.0.129";
     private const int Protocol = 4;
+    private const int RuntimePort = 3000;
+    private const ushort AgentPort = 8080;
     private const string ArchiveName = $"github-copilot-{RuntimeVersion}-linux-x64.tgz";
     private const string ArchiveSha256 = "1024a7b2e52576173bb07773a19078d38500110f46d72ec6b167de18020f9e03";
     private const string RuntimeExecutable = "/opt/copilot/copilot-runtime";
@@ -31,6 +34,9 @@ internal static class SdkRuntimeGate
 
     public static Task<int> RunSlugifyAsync(string model, CancellationToken cancellationToken) =>
         RunCoreAsync(cancellationToken, model, live: true);
+
+    private static string NewSecret(string prefix) =>
+        prefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(24));
 
     private static async Task<int> RunCoreAsync(CancellationToken cancellationToken, string? model, bool live)
     {
@@ -60,13 +66,13 @@ internal static class SdkRuntimeGate
 
         string command = live ? "sdk-run" : model is null ? "sdk-gate" : "sdk-preflight";
         string label = live ? "SDK Run" : model is null ? "SDK gate" : "SDK preflight";
-        var paths = new RunPaths(Path.Combine(IsolatedRun.RunsRoot, $"{command}-{Guid.NewGuid():N}"));
+        var paths = new RunPaths(Path.Combine(RunPaths.RunsRoot, $"{command}-{Guid.NewGuid():N}"));
         var evidence = new EvidenceStore(paths.Evidence);
         Console.WriteLine($"{label} evidence: {paths.Evidence}");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromMinutes(8));
         var token = deadline.Token;
-        string connectionToken = GateRunner.NewSecret("conn");
+        string connectionToken = NewSecret("conn");
         evidence.AddSecret(connectionToken);
         var report = new JsonObject { ["outcome"] = "Blocked", ["windows"] = Environment.OSVersion.Version.ToString() };
         SdkSlugifyRun? run = null;
@@ -210,7 +216,7 @@ internal static class SdkRuntimeGate
             try
             {
                 report["executorPrivilege"] = await VerifyContainerAsync(executor, name, executorImage, ContainerNetworkingMode.None,
-                    IsolationGate.ExecutorDrop, hasWorkspace: true, cancellationToken);
+                    IsolationChecks.ExecutorDrop, hasWorkspace: true, cancellationToken);
                 report["executorImage"] = executorImage.ImageId;
                 report["executorNetwork"] = "none";
                 report["executorMounts"] = new JsonArray(PermissionPolicy.Workspace);
@@ -232,8 +238,8 @@ internal static class SdkRuntimeGate
                 try
                 {
                     report["bridgedExecutorPrivilege"] = await VerifyContainerAsync(control, name, executorImage,
-                        ContainerNetworkingMode.Bridged, IsolationGate.ExecutorDrop, hasWorkspace: true, cancellationToken);
-                    report["executorNetworking"] = await IsolationGate.VerifyExecutorNetworkingAsync(executor, control, cancellationToken);
+                        ContainerNetworkingMode.Bridged, IsolationChecks.ExecutorDrop, hasWorkspace: true, cancellationToken);
+                    report["executorNetworking"] = await IsolationChecks.VerifyExecutorNetworkingAsync(executor, control, cancellationToken);
                 }
                 finally
                 {
@@ -274,7 +280,7 @@ internal static class SdkRuntimeGate
         CancellationToken cancellationToken)
     {
         var inspection = Wsl.Inspect(container);
-        string privilege = await IsolationGate.VerifyRolePrivilegeAsync(
+        string privilege = await IsolationChecks.VerifyRolePrivilegeAsync(
             container, inspection, sessionName, image, network, dropWorkload, cancellationToken);
         await Wsl.VerifyHostMountsAsync(container, inspection, hasWorkspace ? [$"{PermissionPolicy.Workspace} rw"] : [],
             cancellationToken);
@@ -320,7 +326,7 @@ internal static class SdkRuntimeGate
             listener.Stop();
             using var container = Wsl.CreateRoleContainer(wsl, image, name, ContainerNetworkingMode.Bridged, [],
             [
-                new ContainerPortMapping((ushort)port, AgentRuntime.ContainerPort, PortProtocol.TCP)
+                new ContainerPortMapping((ushort)port, AgentPort, PortProtocol.TCP)
                 {
                     WindowsAddress = new Windows.Networking.HostName("127.0.0.1")
                 }
@@ -328,18 +334,18 @@ internal static class SdkRuntimeGate
             try
             {
                 report["agentPrivilege"] = await VerifyContainerAsync(container, name, image, ContainerNetworkingMode.Bridged,
-                    IsolationGate.AgentDrop, hasWorkspace: false, cancellationToken);
+                    IsolationChecks.AgentDrop, hasWorkspace: false, cancellationToken);
                 report["agentMounts"] = new JsonArray();
                 using var relay = (await Wsl.StartWorkloadAsync(container,
-                    ["/usr/bin/socat", $"TCP-LISTEN:{AgentRuntime.ContainerPort},fork,reuseaddr", $"TCP:127.0.0.1:{AgentRuntime.CliPort}"],
+                    ["/usr/bin/socat", $"TCP-LISTEN:{AgentPort},fork,reuseaddr", $"TCP:127.0.0.1:{RuntimePort}"],
                     null, null, cancellationToken)).Process;
                 using var runtime = (await Wsl.StartWorkloadAsync(container,
                     githubToken is null ? ["/opt/copilot/start-runtime"] : ["/opt/copilot/start-runtime", "--authenticate"],
-                    $"listening on port {AgentRuntime.CliPort}",
+                    $"listening on port {RuntimePort}",
                     githubToken is null ? [connectionToken] : [connectionToken, githubToken], cancellationToken)).Process;
-                report["runtimeProcessPrivilege"] = await IsolationGate.VerifyRuntimePrivilegeAsync(container, RuntimeExecutable,
+                report["runtimeProcessPrivilege"] = await IsolationChecks.VerifyRuntimePrivilegeAsync(container, RuntimeExecutable,
                     cancellationToken);
-                report["runtimeProcessVisibility"] = await IsolationGate.VerifyProcessVisibilityAsync(container, executor,
+                report["runtimeProcessVisibility"] = await IsolationChecks.VerifyProcessVisibilityAsync(container, executor,
                     RuntimeExecutable, cancellationToken);
                 await VerifySessionAsync(port, sdk, connectionToken, evidence, report, definitions, cancellationToken, model, run);
                 if (model is not null)
@@ -498,7 +504,7 @@ internal static class SdkRuntimeGate
         Func<string, CopilotClient> connect, string connectionToken, string? sdk, EvidenceStore evidence,
         JsonObject report, CancellationToken token)
     {
-        string wrongToken = GateRunner.NewSecret("wrong");
+        string wrongToken = NewSecret("wrong");
         evidence.AddSecret(wrongToken);
         await using (var wrong = connect(wrongToken))
         {

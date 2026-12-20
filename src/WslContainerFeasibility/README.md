@@ -60,29 +60,22 @@ sample text and is not itself the authoritative result.
 
 `src/IsolatedCopilotRun` implements the bounded `slugify` Task separately from
 the WinUI fixture. Use x64 Windows, .NET 10, Git, and WSL Containers 3.0.5 with
-`wslc` installed under `%ProgramFiles%\WSL`. Image preparation downloads the
-SHA-256-verified Copilot CLI 1.0.112 and builds digest-pinned Debian images
-with `wslc build`; Docker Desktop is not required.
+`wslc` installed under `%ProgramFiles%\WSL`. Image preparation uses the pinned
+Microsoft Copilot SDK 2.0.16 runtime 1.0.129 and builds digest-pinned Debian
+images with `wslc build`; Docker Desktop is not required.
 
 The agent and executor use separate WSL sessions. The agent holds the Copilot
-token and has bridged inference networking. The executor receives no token,
-CLI, or mailbox mount; it shares only `/workspace` with the agent. A trusted
-mailbox MCP server sends commands to a host relay, which starts them in the
-executor as UID/GID 1000 with no workload capabilities and `no_new_privs`.
-Evaluation restores trusted checks in a fresh, token-free container with no
-network, after stopping the agent and executor.
+token and has bridged inference networking. The executor receives no token or
+agent runtime and shares only `/workspace`. SDK 2 host-owned tools dispatch
+commands and file operations to the executor as UID/GID 1000 with no workload
+capabilities and `no_new_privs`. Protected Evaluation runs in a fresh,
+token-free container with no network after Run roles have been released.
 
-Run the synthetic-token isolation gate without authentication or inference:
-
-```powershell
-dotnet run --project .\src\IsolatedCopilotRun\IsolatedCopilotRun.csproj -- gate
-dotnet test .\src\IsolatedCopilotRun.Tests\IsolatedCopilotRun.Tests.csproj
-```
-
-Run the separate SDK 2 compatibility gate without a Copilot token or inference:
+Run the SDK 2 isolation gate without credentials or inference:
 
 ```powershell
 dotnet run --project .\src\IsolatedCopilotRun\IsolatedCopilotRun.csproj -- sdk-gate
+dotnet test .\src\IsolatedCopilotRun.Tests\IsolatedCopilotRun.Tests.csproj
 ```
 
 It verifies the `Microsoft.Copilot.SDK` 2.0.16 / standalone runtime 1.0.129
@@ -91,10 +84,10 @@ against its pinned SHA-256, and records the Windows and WSL versions and actual
 initialized tool names in `sdk-gate.json` at the printed evidence path. Only
 the six host-owned tool definitions are allowed in the Empty-mode session.
 The gate calls the definitions locally to check dispatch to the executor; it
-does not send a model request or observe runtime-originated tool calls. It also
-checks privileges, mounts, process visibility, the loopback connection token,
-both executor network modes, and workload and container cleanup. The legacy
-`run` command continues to use the older CLI and mailbox path.
+does not send a model request. It also checks privileges, mounts, process
+visibility, the loopback connection token, both executor network modes, and
+workload and container cleanup. A separately approved SDK 2 `slugify` Run
+observed runtime-originated executor dispatch and passed protected Evaluation.
 
 Build the Release project before configuring credentials. With the same
 process-local `COPILOT_GITHUB_TOKEN` setup described below, check an exact
@@ -123,7 +116,7 @@ One Run may make several model calls; the timeout is not a spending cap.
 There is no automatic retry or legacy fallback. The command reports agent
 completion, runtime tool dispatch, protected Evaluation, and cleanup
 separately in `sdk-run.json`. It retains observed typed usage without
-claiming complete totals. An authenticated Run remains to be verified.
+claiming complete totals.
 
 The protected Evaluation copies only `slugify.py` into a fresh network-less
 WSL container after Run roles have been released. It mounts that copy read-only
@@ -135,26 +128,24 @@ $env:COMPAREMODELS_WSL_TESTS = '1'
 dotnet test .\src\IsolatedCopilotRun.Tests\IsolatedCopilotRun.Tests.csproj -c Release --filter FullyQualifiedName~ProtectedSlugifyEvaluationTests
 ```
 
-For either live route, create a fine-grained token with only **Copilot Requests**
+For an SDK 2 live Run, create a fine-grained token with only **Copilot Requests**
 permission. Do not paste it into chat, source files, command history, or a
 cloud Copilot environment. Run this from the repository root in an interactive
 PowerShell terminal; the hidden prompt reads it into process-local memory.
-The following example invokes the unchanged legacy `run` command:
 
 ```powershell
 $secret = Read-Host 'Copilot token (input hidden)' -AsSecureString
 try {
     $env:COPILOT_GITHUB_TOKEN = [System.Net.NetworkCredential]::new('', $secret).Password
-    $env:COMPAREMODELS_LIVE_RUN = '1'
-    dotnet run --project .\src\IsolatedCopilotRun\IsolatedCopilotRun.csproj -- run --model gpt-6.1-terra
+    dotnet run --project .\src\IsolatedCopilotRun\IsolatedCopilotRun.csproj -- sdk-run --model gpt-6.1-terra
 }
 finally {
-    Remove-Item Env:\COPILOT_GITHUB_TOKEN, Env:\COMPAREMODELS_LIVE_RUN -ErrorAction SilentlyContinue
+    Remove-Item Env:\COPILOT_GITHUB_TOKEN -ErrorAction SilentlyContinue
     $secret.Dispose()
 }
 ```
 
-The harness discovers available Model strategies without substitution and
+The harness discovers available model strategies without substitution and
 requires both the synthetic gate and live preflight to pass. Type `RUN` only
 at the subsequent billable-work confirmation. One Run can make multiple
 model calls; its timeout is not a monetary cap. Use Ctrl+C to cancel. No Run
@@ -162,19 +153,20 @@ is retried automatically and no changes are published.
 
 Task definitions under `src/IsolatedCopilotRun/tasks` contain the prompt,
 starting workspace, trusted checks, package list, network policy (`blocked`
-or explicitly `unrestricted`), and timeout. Pass `--task <directory>` to
-choose another trusted local definition. Linux tools are installed at image
-build time through the Task's package list, never on Run startup. Package
-repositories can change, so the manifest records built image IDs and tar
-hashes as well as pinned CLI/SDK/WSL versions.
+or explicitly `unrestricted`), and timeout for the fixed bundled `slugify`
+Task. No custom task path is accepted by the live command. Linux tools are
+installed at image build time through the Task's package list, never on Run
+startup. Package repositories can change, so the manifest records built image
+IDs and tar hashes as well as pinned SDK/runtime/WSL versions.
 
 Evidence remains under `%LOCALAPPDATA%\compareModels\IsolatedRuns\<run-id>\evidence`:
-the model catalog, gate/preflight reports, events, permission decisions, relay
-log, patch, separate Evaluation result, usage, terminal outcome, and cleanup.
+the model catalog, gate/preflight and Run reports, host-tool and permission
+records, patch, separate Evaluation result, usage, terminal outcome, and cleanup.
 Missing telemetry remains unknown; reported multiplier cost is not currency.
-The token is supplied to the CLI through stdin and removed from MCP child
-environments. Evidence writes reject registered token values, but logs and
-patches can still contain sensitive Task content; do not upload them blindly.
+The token is supplied to the SDK runtime through stdin and removed from the
+process-local environment after the command exits. Evidence writes reject
+registered token values, but logs and patches can still contain sensitive Task
+content; do not upload them blindly.
 These controlled proofs do not establish resistance to deliberate container
 escapes or the safety of arbitrary untrusted Tasks.
 

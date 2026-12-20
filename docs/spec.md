@@ -499,8 +499,11 @@ and cleanup of timed-out workloads and owned containers.
 The separate `sdk-run --model <id>` route requires one interactive approval
 for the bundled `slugify` Task. It runs protected Evaluation only after the
 Run containers have been released. Live evidence is still required.
-The legacy `run` command and mailbox remain unchanged. Migration and proof
-are tracked in
+The superseded SDK 1 `run` command and mailbox were removed after the
+explicitly approved SDK 2 `slugify` Run passed protected Evaluation.
+Issue [#47](https://github.com/sifiadlene/compareModels/issues/47) tracks
+that proof and retirement; broader integration and MCP/network enforcement
+remain tracked in
 [#40](https://github.com/sifiadlene/compareModels/issues/40) and
 [#5](https://github.com/sifiadlene/compareModels/issues/5).
 
@@ -515,7 +518,7 @@ the WSL agent container with `RuntimeConnection.ForTcp(host, port)`.
 | Need | SDK 2.x mechanism | Status |
 | --- | --- | --- |
 | No ambient host capabilities | `CopilotClientMode.Empty` with explicit `Tools.AvailableTools` | Documented; mode alone is not proof that web, MCP, or sub-agent tools are absent |
-| Commands and files in the executor | Host-owned tools via `CopilotTool.DefineTool` with `OverridesBuiltInTool` | Registered and locally exercised by `sdk-gate`; live Run still uses the mailbox MCP relay |
+| Commands and files in the executor | Host-owned tools via `CopilotTool.DefineTool` with `OverridesBuiltInTool` | Registered and locally exercised by `sdk-gate`; runtime-originated executor dispatch observed in the approved `slugify` Run |
 | Fixed permissions | `Permissions.OnRequest`; kinds include shell, read, write, URL, MCP, custom tool, memory | Documented |
 | MCP | `Mcp.Servers` (`McpStdioServerConfig`, `McpHttpServerConfig`), per-server `Tools`, `Mcp.DisabledServers` | Documented; no custom MCP launcher |
 | Network | Experimental `Network` proxy callbacks; `allowedUrls` and `sandbox` settings; `Permissions.Sandbox` for MCP | Not an egress firewall; coverage of web tools, remote MCP, and provider-hosted search is unverified |
@@ -700,23 +703,17 @@ for arbitrary user projects.
 
 ### Isolated Copilot Run proof
 
-Status on 2026-11-17: `src/IsolatedCopilotRun` implements and completed one
-explicitly confirmed `slugify` Task using separate WSL agent and executor
-sessions, a host-relayed mailbox, and protected Evaluation. The synthetic
-isolation gate and live preflight each passed 16/16 controls on the local
-Windows/WSL environment. The focused suite passed 26/26 tests.
+Status on 2026-12-20: `src/IsolatedCopilotRun` uses Microsoft Copilot SDK
+2.0.16 with runtime 1.0.129 and protocol 4. One explicitly approved
+`slugify` Run with `gpt-6.1-terra` completed with observed runtime-originated
+executor dispatch. All five protected checks passed in a fresh network-less
+Evaluation container after the Run roles were released. Cleanup completed;
+the executor had no network or token and shared only `/workspace`. The SDK 1
+mailbox project and relay were retired after this proof. The local report is
+retained under `%LOCALAPPDATA%\compareModels\IsolatedRuns` and is not
+committed; reported usage totals remain unknown.
 
-The approved Run used GPT-6.1 Terra, completed in 55 seconds with six model
-calls, and produced an 845-byte patch. All five protected acceptance tests
-passed in a fresh network-isolated Evaluation container. The final evidence
-records token-free executor isolation, available usage events, model identity,
-image and runtime identity, and successful cleanup; the evidence secret scan
-was clean. It is retained locally under
-`%LOCALAPPDATA%\compareModels\IsolatedRuns\20261117-205144-run-5b691095\evidence`
-and is not committed because it contains task and session details.
-
-The CLI exposes different safe file-tool names for different model strategies.
-The host allowlists the union of supported workspace tools, while the gate
-requires the selected model's exact initialized tool set and rejects shell,
-web, and sub-agent tools. Do not treat this bounded proof as evidence of
-resistance to deliberate container escapes or the safety of arbitrary Tasks.
+The host registers only the six SDK 2 host-owned tools and verifies the
+selected model's initialized tool set. Do not treat this bounded proof as
+evidence of resistance to deliberate container escapes or the safety of
+arbitrary Tasks.

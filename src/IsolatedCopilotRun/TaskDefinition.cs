@@ -66,27 +66,16 @@ public sealed record TaskDefinition(
 
 public sealed record RunPaths(string Root)
 {
+    public static string RunsRoot { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "compareModels", "IsolatedRuns");
+
     public string Work => Path.Combine(Root, "work");
 
     public string Evidence => Path.Combine(Root, "evidence");
 
     public string Workspace => Path.Combine(Work, "workspace");
 
-    public string Pristine => Path.Combine(Work, "pristine");
-
-    public string Requests => Path.Combine(Work, "mailbox", "requests");
-
-    public string Responses => Path.Combine(Work, "mailbox", "responses");
-
     public string Evaluation => Path.Combine(Work, "evaluation");
 
     public string SessionStorage(string role) => Path.Combine(Work, "sessions", role);
-
-    public RunPaths Child(string name) => new(Path.Combine(Work, name));
-
-    public void CreateMailbox()
-    {
-        Directory.CreateDirectory(Requests);
-        Directory.CreateDirectory(Responses);
-    }
 }
