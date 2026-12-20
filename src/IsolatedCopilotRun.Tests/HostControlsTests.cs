@@ -1,7 +1,17 @@
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using GitHub.Copilot;
 using IsolatedCopilotRun;
+using Sdk2PermissionInvocation = Microsoft.Copilot.PermissionInvocation;
+using Sdk2PermissionRequest = Microsoft.Copilot.PermissionRequest;
+using Sdk2PermissionRequestCustomTool = Microsoft.Copilot.PermissionRequestCustomTool;
+using Sdk2PermissionRequestMemory = Microsoft.Copilot.PermissionRequestMemory;
+using Sdk2PermissionRequestMcp = Microsoft.Copilot.PermissionRequestMcp;
+using Sdk2PermissionRequestRead = Microsoft.Copilot.PermissionRequestRead;
+using Sdk2PermissionRequestShell = Microsoft.Copilot.PermissionRequestShell;
+using Sdk2PermissionRequestUrl = Microsoft.Copilot.PermissionRequestUrl;
+using Sdk2PermissionRequestWrite = Microsoft.Copilot.PermissionRequestWrite;
 using Xunit;
 
 namespace IsolatedCopilotRun.Tests;
@@ -57,6 +67,171 @@ public sealed class HostControlsTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyTools([.. tools, ("web_fetch", true)]));
         Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyTools([("view", false), .. tools[1..]]));
     }
+
+#pragma warning disable MCPSDK001 // These direct tests exercise the pinned SDK 2 evaluation-only permission contract.
+    [Theory]
+    [InlineData("bash")]
+    [InlineData("create")]
+    [InlineData("edit")]
+    [InlineData("glob")]
+    [InlineData("grep")]
+    [InlineData("view")]
+    public void Sdk2Permissions_AllowOnlyExactHostOwnedCustomTools(string toolName)
+    {
+        var decision = SdkPermissionPolicy.Decide(
+            CustomTool(toolName), requiresHumanApproval: false);
+
+        Assert.True(decision.Approved);
+        Assert.Equal("custom-tool", decision.Kind);
+    }
+
+    [Fact]
+    public void Sdk2Permissions_RejectProhibitedAndUnknownRequestKinds()
+    {
+        Sdk2PermissionRequest[] requests =
+        [
+            CustomTool("unknown"),
+            CustomTool("bash", skipPermission: true),
+            new Sdk2PermissionRequestShell
+            {
+                CanOfferSessionApproval = false,
+                Commands = [],
+                FullCommandText = "bash",
+                HasWriteFileRedirection = false,
+                Intention = "ignored",
+                PossiblePaths = [],
+                PossibleUrls = []
+            },
+            new Sdk2PermissionRequestUrl { Intention = "ignored", Url = "https://example.test" },
+            new Sdk2PermissionRequestMcp
+            {
+                ReadOnly = false,
+                ServerName = "ignored",
+                ToolName = "ignored",
+                ToolTitle = "ignored"
+            },
+            new Sdk2PermissionRequestMemory { Fact = "ignored" },
+            new Sdk2PermissionRequest { Kind = "future-kind" }
+        ];
+
+        foreach (var request in requests)
+        {
+            Assert.False(SdkPermissionPolicy.Decide(request, requiresHumanApproval: false).Approved);
+        }
+    }
+
+    [Theory]
+    [InlineData("read", "/workspace/file.txt", "/workspace/file.txt", true)]
+    [InlineData("write", "/workspace/file.txt", "/workspace/file.txt", true)]
+    [InlineData("read", "/workspace/../etc/passwd", "/workspace/etc/passwd", false)]
+    [InlineData("read", "/workspace/file.txt", "/etc/passwd", false)]
+    [InlineData("write", "/etc/passwd", "/workspace/passwd", false)]
+    [InlineData("read", null, "/workspace/file.txt", false)]
+    [InlineData("write", "/workspace/file.txt", null, false)]
+    public void Sdk2Permissions_RequireRequestedAndCanonicalWorkspacePaths(
+        string kind, string? path, string? resolvedPath, bool expected)
+    {
+        Sdk2PermissionRequest request = kind switch
+        {
+            "read" => ReadRequest(path, resolvedPath),
+            "write" => WriteRequest(path, resolvedPath),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+
+        Assert.Equal(expected, SdkPermissionPolicy.Decide(request, requiresHumanApproval: false).Approved);
+    }
+
+    [Theory]
+    [InlineData("read")]
+    [InlineData("write")]
+    public void Sdk2Permissions_RejectSandboxBypassAndHumanRequiredRequests(string kind)
+    {
+        Sdk2PermissionRequest request = kind switch
+        {
+            "read" => new Sdk2PermissionRequestRead
+            {
+                Intention = "ignored",
+                Path = "/workspace/file.txt",
+                ResolvedPath = "/workspace/file.txt",
+                RequestSandboxBypass = true
+            },
+            "write" => WriteRequest("/workspace/file.txt", "/workspace/file.txt", sandboxBypass: true),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+
+        Assert.False(SdkPermissionPolicy.Decide(request, requiresHumanApproval: false).Approved);
+        Assert.False(SdkPermissionPolicy.Decide(request, requiresHumanApproval: true).Approved);
+        Assert.False(SdkPermissionPolicy.Decide(CustomTool("bash"), requiresHumanApproval: true).Approved);
+    }
+
+    [Fact]
+    public async Task Sdk2PermissionHandler_RejectsAndRecordsOnlyBoundedEvidence()
+    {
+        var evidence = new EvidenceStore(Path.Combine(_root, "sdk2-evidence"));
+        var options = SdkRuntimeGate.CreateSessionOptions(evidence);
+        var handler = Assert.IsType<Func<Sdk2PermissionRequest, Sdk2PermissionInvocation, Task<Microsoft.Copilot.Rpc.PermissionDecision>>>(
+            options.Permissions?.OnRequest);
+        using var args = JsonDocument.Parse("{\"payload\":\"raw-tool-argument\"}");
+        var invocation = new Sdk2PermissionInvocation { RequestId = "opaque-request-id" };
+        Assert.True(invocation.RequiresHumanApproval);
+
+        var rejected = await handler(
+            CustomTool("not-allowlisted", args.RootElement), invocation);
+        var noId = new Sdk2PermissionInvocation();
+        var rejectedWithoutId = await handler(
+            CustomTool("not-allowlisted"),
+            noId);
+        await handler(
+            ReadRequest("/outside/raw-path", "/outside/raw-path"),
+            new Sdk2PermissionInvocation { RequestId = "read-request-id", CommandSummary = "raw-prompt-context" });
+        var write = WriteRequest("/outside/raw-path", "/outside/raw-path");
+        write.Diff = "raw-diff";
+        write.NewFileContents = "raw-file-content";
+        await handler(write, new Sdk2PermissionInvocation { RequestId = "write-request-id" });
+        await handler(
+            new Sdk2PermissionRequestShell
+            {
+                CanOfferSessionApproval = false,
+                Commands = [],
+                FullCommandText = "raw-shell-command",
+                HasWriteFileRedirection = false,
+                Intention = "ignored",
+                PossiblePaths = [],
+                PossibleUrls = []
+            },
+            new Sdk2PermissionInvocation { RequestId = "shell-request-id" });
+
+        string[] lines = File.ReadAllLines(Path.Combine(evidence.Directory, "permissions.jsonl"));
+        Assert.Equal(5, lines.Length);
+        Assert.Equal("reject", rejected.Kind);
+        Assert.Equal("reject", rejectedWithoutId.Kind);
+        string[] expectedFields = ["approved", "kind", "reason", "requestId", "requiresHumanApproval", "time"];
+        foreach (string line in lines)
+        {
+            using var rejectedRecord = JsonDocument.Parse(line);
+            Assert.False(rejectedRecord.RootElement.GetProperty("approved").GetBoolean());
+            Assert.Equal(
+                expectedFields,
+                rejectedRecord.RootElement.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+        }
+
+        using var first = JsonDocument.Parse(lines[0]);
+        var record = first.RootElement;
+        Assert.Equal("custom-tool", record.GetProperty("kind").GetString());
+        Assert.False(record.GetProperty("approved").GetBoolean());
+        Assert.Equal("human approval required", record.GetProperty("reason").GetString());
+        Assert.True(record.GetProperty("requiresHumanApproval").GetBoolean());
+        Assert.Equal("opaque-request-id", record.GetProperty("requestId").GetString());
+        Assert.True(DateTimeOffset.TryParse(record.GetProperty("time").GetString(), out var timestamp));
+        Assert.Equal(TimeSpan.Zero, timestamp.Offset);
+        Assert.All(
+            ["raw-tool-argument", "not-allowlisted", "/outside/raw-path", "raw-shell-command", "raw-diff",
+                "raw-file-content", "raw-prompt-context"],
+            rawValue => Assert.DoesNotContain(rawValue, string.Join('\n', lines)));
+        using var missingId = JsonDocument.Parse(lines[1]);
+        Assert.Equal(JsonValueKind.Null, missingId.RootElement.GetProperty("requestId").ValueKind);
+    }
+#pragma warning restore MCPSDK001
 
     [Theory]
     [InlineData("sandbox", "run_command", true)]
@@ -145,6 +320,35 @@ public sealed class HostControlsTests : IDisposable
         File.WriteAllText(Path.Combine(tree, "leak.txt"), "x ghu_secretvalue123 y");
         Assert.Equal(["leak.txt"], evidence.ScanTree(tree));
     }
+
+    private static Sdk2PermissionRequestCustomTool CustomTool(
+        string toolName, JsonElement? args = null, bool skipPermission = false) => new()
+    {
+        ToolName = toolName,
+        ToolDescription = "ignored",
+        Args = args,
+        SkipPermission = skipPermission
+    };
+
+#pragma warning disable MCPSDK001 // The pinned SDK's canonical paths are required to test fail-closed authorization.
+    private static Sdk2PermissionRequestRead ReadRequest(string? path, string? resolvedPath) => new()
+    {
+        Intention = "ignored",
+        Path = path!,
+        ResolvedPath = resolvedPath!
+    };
+
+    private static Sdk2PermissionRequestWrite WriteRequest(
+        string? path, string? resolvedPath, bool sandboxBypass = false) => new()
+    {
+        CanOfferSessionApproval = false,
+        Diff = "ignored",
+        Intention = "ignored",
+        FileName = path!,
+        ResolvedPath = resolvedPath!,
+        RequestSandboxBypass = sandboxBypass
+    };
+#pragma warning restore MCPSDK001
 
     [Fact]
     public void UsageSummary_LeavesUnreportedUsageUnknown()
