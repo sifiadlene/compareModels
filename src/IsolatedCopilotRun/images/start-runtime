@@ -2,5 +2,10 @@
 set -eu
 IFS= read -r COPILOT_CONNECTION_TOKEN
 export COPILOT_CONNECTION_TOKEN COPILOT_TELEMETRY_DISABLED=true
+if [ "${1:-}" = "--authenticate" ]; then
+    IFS= read -r COPILOT_GITHUB_TOKEN
+    test -n "$COPILOT_GITHUB_TOKEN"
+    export COPILOT_GITHUB_TOKEN
+fi
 cd "$HOME"
 exec /opt/copilot/copilot-runtime --server --host 127.0.0.1 --port 3000 </dev/null
