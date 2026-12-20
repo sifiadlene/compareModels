@@ -291,7 +291,8 @@ unsandboxed fallback.
 
 * Default to three fresh sequential repetitions per Task and Configuration.
   Rotate Configuration order across repetitions and allow the repetition
-  count to be set before launch.
+  count to be set before launch. Comparison Core requires the confirmed
+  planned Run count to match the saved Comparison before it starts.
 * Complete dependency setup before timed execution and verify that baseline
   Evaluation can run. Expected failing checks on the starting commit are
   allowed; an unrunnable evaluator is a different outcome.

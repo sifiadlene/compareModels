@@ -63,7 +63,8 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         _history.SetHumanReview(runId, note);
     }
 
-    public async Task ExecuteAsync(Guid comparisonId, CancellationToken cancellationToken = default)
+    /// <summary>Starts the saved Comparison after the caller confirms its planned Run count.</summary>
+    public async Task ExecuteAsync(Guid comparisonId, int confirmedRunCount, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         await _execution.WaitAsync(cancellationToken);
@@ -72,6 +73,10 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             ObjectDisposedException.ThrowIf(_disposed, this);
             var comparison = _history.ReadComparison(comparisonId);
             cancellationToken.ThrowIfCancellationRequested();
+            if (confirmedRunCount != comparison.PlannedRunCount)
+            {
+                throw new ArgumentException("The confirmed Run count must match the saved Comparison plan.", nameof(confirmedRunCount));
+            }
             _history.StartComparison(comparisonId);
 
             int sequence = 0;
