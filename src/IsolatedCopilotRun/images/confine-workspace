@@ -1,0 +1,37 @@
+#!/usr/bin/perl
+# Usage: confine-workspace bash|files COMMAND [ARG...]
+# Applies a kernel-enforced Landlock ruleset, then execs COMMAND. Only /workspace may be
+# modified; /dev/null may be written. "bash" may read and execute the token-free image,
+# "files" may read and execute only /usr (the tools themselves) besides /workspace.
+# Requires no_new_privs (set by drop-workload). Fails closed if Landlock is unavailable.
+use strict;
+use warnings;
+
+sub unavailable { print STDERR "confine-workspace: unavailable\n"; exit 91 }
+
+my $mode = shift @ARGV // '';
+($mode eq 'bash' || $mode eq 'files') && @ARGV or unavailable();
+# Landlock syscall numbers are shared by all architectures.
+my $abi = syscall(444, 0, 0, 1);
+$abi >= 1 or unavailable();
+my $handled = (1 << 13) - 1;
+$handled |= 1 << 13 if $abi >= 2;
+$handled |= 1 << 14 if $abi >= 3;
+my $attr = pack('Q', $handled);
+my $ruleset = syscall(444, $attr, length $attr, 0);
+$ruleset >= 0 or unavailable();
+my $read = (1 << 0) | (1 << 2) | (1 << 3);
+my %rules = (
+    '/workspace' => $handled,
+    ($mode eq 'bash' ? '/' : '/usr') => $read,
+    '/dev/null' => (1 << 1) | (1 << 2) | ($abi >= 3 ? 1 << 14 : 0),
+);
+for my $path (sort keys %rules) {
+    # O_PATH | O_CLOEXEC
+    sysopen(my $handle, $path, 0x200000 | 0x80000) or unavailable();
+    my $rule = pack('Ql', $rules{$path}, fileno $handle);
+    syscall(445, $ruleset, 1, $rule, 0) == 0 or unavailable();
+}
+syscall(446, $ruleset, 0) == 0 or unavailable();
+exec { $ARGV[0] } @ARGV;
+exit 127;

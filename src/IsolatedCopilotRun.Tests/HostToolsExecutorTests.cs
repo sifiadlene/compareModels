@@ -34,7 +34,7 @@ public sealed class HostToolsExecutorTests(ITestOutputHelper output)
         evidence.AddSecret(Canary);
         string images = Path.Combine(AppContext.BaseDirectory, "images");
         var image = await RunImages.PrepareAsync("executor.Dockerfile",
-            [Path.Combine(images, "drop-workload"), Path.Combine(images, "check-state")],
+            [.. new[] { "drop-workload", "check-state", "confine-workspace" }.Select(file => Path.Combine(images, file))],
             "", "comparemodels-task-hosttools", output.WriteLine, token);
         string name = $"cmt-{Guid.NewGuid():N}"[..16];
         var session = Wsl.StartSession(name, Path.Combine(root, "session"));
@@ -69,6 +69,22 @@ public sealed class HostToolsExecutorTests(ITestOutputHelper output)
 
             var outside = await tools.BashAsync("touch /etc/escape && echo wrote", cancellationToken: token);
             Assert.Equal("failed", outside.Status);
+            var owned = await tools.BashAsync(
+                "find / \\( -path /proc -o -path /sys -o -path /workspace \\) -prune -o \\( -user 1000 -o -group 1000 \\) -print 2>/dev/null; " +
+                "chmod 0700 /home/workload 2>/dev/null && echo CHMOD; touch -c -d 2001-01-01 /home/workload 2>/dev/null && echo TOUCHED; echo checked",
+                cancellationToken: token);
+            Assert.Equal(new HostToolResult("completed", "checked\n", 0, null), owned);
+            var control = await Wsl.ProbeAsync(executor,
+                ["/opt/sandbox/drop-workload", "/bin/sh", "-c", "touch /tmp/control /dev/shm/control && echo CONTROL_OK"], token);
+            Assert.Contains("CONTROL_OK", control.Output);
+            var scratch = await tools.BashAsync(
+                "ln -s /tmp /workspace/tmp-link; for p in /tmp /var/tmp /dev/shm /home/workload /run/lock /workspace/tmp-link; " +
+                "do touch \"$p/escape\" 2>/dev/null && echo \"WROTE $p\"; done; echo checked", cancellationToken: token);
+            Assert.Equal(new HostToolResult("completed", "checked\n", 0, null), scratch);
+            var filesRead = await Wsl.RunExecutorToolAsync(executor,
+                [HostToolHandlers.ConfineWorkspace, "files", "/bin/cat", "/etc/hostname"], null, TimeSpan.FromSeconds(30), token);
+            Assert.NotEqual(0, filesRead.ExitCode);
+            Assert.Contains("Permission denied", filesRead.Output);
             var inside = await tools.BashAsync("touch /workspace/inside && ln -s /etc /workspace/etc-link", cancellationToken: token);
             Assert.Equal("completed", inside.Status);
             Assert.True(File.Exists(Path.Combine(workspace, "inside")));
@@ -104,7 +120,7 @@ public sealed class HostToolsExecutorTests(ITestOutputHelper output)
 
             var records = File.ReadAllLines(Path.Combine(evidence.Directory, "tools.jsonl"))
                 .Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToArray();
-            Assert.Equal(22, records.Length);
+            Assert.Equal(24, records.Length);
             string[] rejections = records.Where(record => record.GetProperty("status").GetString() == "rejected")
                 .Select(record => record.GetProperty("reason").GetString()!).ToArray();
             Assert.Equal(5, rejections.Count(reason => reason == "path outside /workspace"));

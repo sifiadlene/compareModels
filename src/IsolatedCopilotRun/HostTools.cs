@@ -16,8 +16,10 @@ public sealed record HostToolResult(string Status, string Output, int? ExitCode,
 
 /// <summary>
 /// Entry points for the host-owned <c>bash</c>, <c>view</c>, <c>edit</c>, <c>create</c>, <c>grep</c> and
-/// <c>glob</c> tools. Every effect is one argv run by <paramref name="run"/> in the token-free executor;
-/// the host never touches the workspace itself. Calls are serialised, and every call is recorded in
+/// <c>glob</c> tools. Every effect is one argv run by <paramref name="run"/> in the token-free executor
+/// under <c>confine-workspace</c>, a kernel-enforced Landlock ruleset that permits writes only beneath
+/// <c>/workspace</c> (file tools may also read only <c>/workspace</c> and <c>/usr</c>); the host never
+/// touches the workspace itself. Calls are serialised, and every call is recorded in
 /// <c>tools.jsonl</c> without raw arguments or output.
 /// </summary>
 public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWorkload, EvidenceStore evidence)
@@ -27,6 +29,8 @@ public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWork
     public const int DefaultBashTimeoutSeconds = 120;
     public const int MaxBashTimeoutSeconds = 600;
     public static readonly TimeSpan FileToolTimeout = TimeSpan.FromSeconds(30);
+    public const string ConfineWorkspace = "/opt/sandbox/confine-workspace";
+    private const string ConfinementUnavailable = "confine-workspace: unavailable\n";
     private const string PathOutside = "path outside /workspace";
     private const string Confine =
         "confine() { r=$(realpath -m -- \"$1\") || exit 86; " +
@@ -69,7 +73,7 @@ public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWork
             int seconds = timeoutSeconds ?? DefaultBashTimeoutSeconds;
             return !IsArgument(command, allowEmpty: false) ? Deny("invalid command")
                 : seconds is < 1 or > MaxBashTimeoutSeconds ? Deny("invalid timeout")
-                : new Dispatch(["/bin/bash", "-c", command], null, TimeSpan.FromSeconds(seconds), FileTool: false);
+                : new Dispatch([ConfineWorkspace, "bash", "/bin/bash", "-c", command], null, TimeSpan.FromSeconds(seconds), FileTool: false);
         }, cancellationToken);
 
     public Task<HostToolResult> ViewAsync(string path, CancellationToken cancellationToken = default) =>
@@ -100,7 +104,8 @@ public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWork
             !IsArgument(pattern, allowEmpty: false) || pattern.StartsWith('/') || pattern.Split('/').Contains("..")
                 ? Deny(PathOutside)
             : ResolvePath(path ?? PermissionPolicy.Workspace) is not { } resolved ? Deny(PathOutside)
-            : new Dispatch(["/bin/bash", "-c", GlobScript, "bash", pattern, resolved], null, FileToolTimeout, FileTool: true),
+            : new Dispatch([ConfineWorkspace, "files", "/bin/bash", "-c", GlobScript, "bash", pattern, resolved], null,
+                FileToolTimeout, FileTool: true),
             cancellationToken);
 
     private sealed record Dispatch(
@@ -109,7 +114,7 @@ public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWork
     private static Dispatch Deny(string reason) => new([], null, TimeSpan.Zero, FileTool: false, reason);
 
     private static Dispatch FileDispatch(string script, string[] arguments, string? standardInput = null) =>
-        new(["/bin/sh", "-c", script, "sh", .. arguments], standardInput, FileToolTimeout, FileTool: true);
+        new([ConfineWorkspace, "files", "/bin/sh", "-c", script, "sh", .. arguments], standardInput, FileToolTimeout, FileTool: true);
 
     private static HostToolResult Reject(string reason) => new("rejected", "", null, reason);
 
@@ -181,6 +186,7 @@ public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWork
             { Status: "oversize" } => Reject($"output exceeds {Wsl.OutputLimit} bytes"),
             { Status: not "completed" } => Reject("executor failure"),
             _ when evidence.ContainsSecret(outcome.Output) => Reject("output contains a registered secret"),
+            { ExitCode: 91, Output: ConfinementUnavailable } => Reject("workspace confinement unavailable"),
             { ExitCode: 86 } when dispatch.FileTool => Reject(PathOutside),
             { ExitCode: 87 } when dispatch.FileTool => new("failed", "", 87, "path already exists"),
             { ExitCode: 88 } when dispatch.FileTool => new("failed", "", 88, "path not found or wrong type"),

@@ -72,7 +72,7 @@ public static class RunImages
             [cli, .. new[] { "mailbox-mcp", "start-cli", "drop-workload", "check-state" }.Select(file => Path.Combine(images, file))],
             "", "comparemodels-agent", log, cancellationToken);
         var taskImage = await PrepareAsync("executor.Dockerfile",
-            [Path.Combine(images, "drop-workload"), Path.Combine(images, "check-state")],
+            [.. new[] { "drop-workload", "check-state", "confine-workspace" }.Select(file => Path.Combine(images, file))],
             task.Packages, $"comparemodels-task-{task.Id}", log, cancellationToken);
         return (agent, taskImage);
     }
