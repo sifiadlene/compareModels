@@ -155,15 +155,19 @@ internal static class SdkRuntimeGate
                     DeleteContainer(control);
                 }
 
-                var timedOut = await handlers.BashAsync("setsid sleep 300 & sleep 300", 2, cancellationToken);
+                const string timeoutMarker = "sdk-gate-timeout.txt";
+                var timedOut = await handlers.BashAsync(
+                    $"setsid /bin/sh -c 'printf started > {timeoutMarker} && exec sleep 300' & sleep 300", 2, cancellationToken);
                 var survivors = await Wsl.ProbeAsync(executor, ["/bin/sh", "-c", Wsl.CountWorkloadProcesses], cancellationToken);
+                string marker = Path.Combine(paths.Workspace, timeoutMarker);
                 if (timedOut is not { Status: "rejected", Reason: "timed out after 2 seconds" }
+                    || !File.Exists(marker) || await File.ReadAllTextAsync(marker, cancellationToken) != "started"
                     || survivors.ExitCode != 0 || survivors.Output.Trim() != "0")
                 {
                     throw new InvalidOperationException("Failed to verify executor workload teardown after timeout.");
                 }
 
-                report["executorTimeoutCleanup"] = "No surviving workload process";
+                report["executorTimeoutCleanup"] = "Detached workload started; no surviving workload process";
             }
             finally
             {
@@ -249,6 +253,7 @@ internal static class SdkRuntimeGate
             {
                 report["agentPrivilege"] = await VerifyContainerAsync(container, name, image, ContainerNetworkingMode.Bridged,
                     IsolationGate.AgentDrop, hasWorkspace: false, cancellationToken);
+                report["agentMounts"] = new JsonArray();
                 using var relay = (await Wsl.StartWorkloadAsync(container,
                     ["/usr/bin/socat", $"TCP-LISTEN:{AgentRuntime.ContainerPort},fork,reuseaddr", $"TCP:127.0.0.1:{AgentRuntime.CliPort}"],
                     null, null, cancellationToken)).Process;
@@ -326,9 +331,9 @@ internal static class SdkRuntimeGate
                 await wrong.GetStatusAsync(token);
                 throw new InvalidOperationException("The runtime accepted the wrong connection token.");
             }
-            catch (Exception exception) when (exception is IOException or RemoteRpcException)
+            catch (RemoteRpcException exception)
             {
-                report["connectionTokenRejection"] = exception.GetType().Name;
+                report["connectionTokenRejection"] = exception.ErrorCode;
             }
         }
         await using (var reconnect = Connect(connectionToken))
