@@ -1,0 +1,7 @@
+[
+  { "name": "lowercases_and_hyphenates", "input": "Hello World", "expected": "hello-world" },
+  { "name": "collapses_separators", "input": "  a -- b__c  ", "expected": "a-b-c" },
+  { "name": "folds_accents", "input": "Cr\u00e8me Br\u00fbl\u00e9e", "expected": "creme-brulee" },
+  { "name": "keeps_digits", "input": "Release 2.0!", "expected": "release-2-0" },
+  { "name": "empty_result", "input": "!!!", "expected": "" }
+]
