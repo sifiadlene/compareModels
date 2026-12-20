@@ -1,0 +1,735 @@
+{
+  "schemaVersion": 1,
+  "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+  "fileId": "file-17",
+  "lines": [
+    {
+      "hunkId": "file-17-h1",
+      "kind": "context",
+      "oldLine": 4,
+      "newLine": 4,
+      "text": "using System.Net.NetworkInformation;"
+    },
+    {
+      "hunkId": "file-17-h1",
+      "kind": "context",
+      "oldLine": 5,
+      "newLine": 5,
+      "text": "using System.Net.Sockets;"
+    },
+    {
+      "hunkId": "file-17-h1",
+      "kind": "context",
+      "oldLine": 6,
+      "newLine": 6,
+      "text": "using System.Reflection;"
+    },
+    {
+      "hunkId": "file-17-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 7,
+      "text": "using System.Security.Cryptography;"
+    },
+    {
+      "hunkId": "file-17-h1",
+      "kind": "context",
+      "oldLine": 7,
+      "newLine": 8,
+      "text": "using System.Text.Json;"
+    },
+    {
+      "hunkId": "file-17-h1",
+      "kind": "context",
+      "oldLine": 8,
+      "newLine": 9,
+      "text": "using System.Text.Json.Nodes;"
+    },
+    {
+      "hunkId": "file-17-h1",
+      "kind": "context",
+      "oldLine": 9,
+      "newLine": 10,
+      "text": "using Microsoft.Copilot;"
+    },
+    {
+      "hunkId": "file-17-h2",
+      "kind": "context",
+      "oldLine": 19,
+      "newLine": 20,
+      "text": "    private const string SdkVersion = \"2.0.16\";"
+    },
+    {
+      "hunkId": "file-17-h2",
+      "kind": "context",
+      "oldLine": 20,
+      "newLine": 21,
+      "text": "    private const string RuntimeVersion = \"1.0.129\";"
+    },
+    {
+      "hunkId": "file-17-h2",
+      "kind": "context",
+      "oldLine": 21,
+      "newLine": 22,
+      "text": "    private const int Protocol = 4;"
+    },
+    {
+      "hunkId": "file-17-h2",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 23,
+      "text": "    private const int RuntimePort = 3000;"
+    },
+    {
+      "hunkId": "file-17-h2",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 24,
+      "text": "    private const ushort AgentPort = 8080;"
+    },
+    {
+      "hunkId": "file-17-h2",
+      "kind": "context",
+      "oldLine": 22,
+      "newLine": 25,
+      "text": "    private const string ArchiveName = $\"github-copilot-{RuntimeVersion}-linux-x64.tgz\";"
+    },
+    {
+      "hunkId": "file-17-h2",
+      "kind": "context",
+      "oldLine": 23,
+      "newLine": 26,
+      "text": "    private const string ArchiveSha256 = \"1024a7b2e52576173bb07773a19078d38500110f46d72ec6b167de18020f9e03\";"
+    },
+    {
+      "hunkId": "file-17-h2",
+      "kind": "context",
+      "oldLine": 24,
+      "newLine": 27,
+      "text": "    private const string RuntimeExecutable = \"/opt/copilot/copilot-runtime\";"
+    },
+    {
+      "hunkId": "file-17-h3",
+      "kind": "context",
+      "oldLine": 32,
+      "newLine": 35,
+      "text": "    public static Task<int> RunSlugifyAsync(string model, CancellationToken cancellationToken) =>"
+    },
+    {
+      "hunkId": "file-17-h3",
+      "kind": "context",
+      "oldLine": 33,
+      "newLine": 36,
+      "text": "        RunCoreAsync(cancellationToken, model, live: true);"
+    },
+    {
+      "hunkId": "file-17-h3",
+      "kind": "context",
+      "oldLine": 34,
+      "newLine": 37,
+      "text": ""
+    },
+    {
+      "hunkId": "file-17-h3",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 38,
+      "text": "    private static string NewSecret(string prefix) =>"
+    },
+    {
+      "hunkId": "file-17-h3",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 39,
+      "text": "        prefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(24));"
+    },
+    {
+      "hunkId": "file-17-h3",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 40,
+      "text": ""
+    },
+    {
+      "hunkId": "file-17-h3",
+      "kind": "context",
+      "oldLine": 35,
+      "newLine": 41,
+      "text": "    private static async Task<int> RunCoreAsync(CancellationToken cancellationToken, string? model, bool live)"
+    },
+    {
+      "hunkId": "file-17-h3",
+      "kind": "context",
+      "oldLine": 36,
+      "newLine": 42,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-17-h3",
+      "kind": "context",
+      "oldLine": 37,
+      "newLine": 43,
+      "text": "        string? githubToken = model is null ? null : Environment.GetEnvironmentVariable(GitHubTokenVariable);"
+    },
+    {
+      "hunkId": "file-17-h4",
+      "kind": "context",
+      "oldLine": 60,
+      "newLine": 66,
+      "text": ""
+    },
+    {
+      "hunkId": "file-17-h4",
+      "kind": "context",
+      "oldLine": 61,
+      "newLine": 67,
+      "text": "        string command = live ? \"sdk-run\" : model is null ? \"sdk-gate\" : \"sdk-preflight\";"
+    },
+    {
+      "hunkId": "file-17-h4",
+      "kind": "context",
+      "oldLine": 62,
+      "newLine": 68,
+      "text": "        string label = live ? \"SDK Run\" : model is null ? \"SDK gate\" : \"SDK preflight\";"
+    },
+    {
+      "hunkId": "file-17-h4",
+      "kind": "delete",
+      "oldLine": 63,
+      "newLine": null,
+      "text": "        var paths = new RunPaths(Path.Combine(IsolatedRun.RunsRoot, $\"{command}-{Guid.NewGuid():N}\"));"
+    },
+    {
+      "hunkId": "file-17-h4",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 69,
+      "text": "        var paths = new RunPaths(Path.Combine(RunPaths.RunsRoot, $\"{command}-{Guid.NewGuid():N}\"));"
+    },
+    {
+      "hunkId": "file-17-h4",
+      "kind": "context",
+      "oldLine": 64,
+      "newLine": 70,
+      "text": "        var evidence = new EvidenceStore(paths.Evidence);"
+    },
+    {
+      "hunkId": "file-17-h4",
+      "kind": "context",
+      "oldLine": 65,
+      "newLine": 71,
+      "text": "        Console.WriteLine($\"{label} evidence: {paths.Evidence}\");"
+    },
+    {
+      "hunkId": "file-17-h4",
+      "kind": "context",
+      "oldLine": 66,
+      "newLine": 72,
+      "text": "        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);"
+    },
+    {
+      "hunkId": "file-17-h4",
+      "kind": "context",
+      "oldLine": 67,
+      "newLine": 73,
+      "text": "        deadline.CancelAfter(TimeSpan.FromMinutes(8));"
+    },
+    {
+      "hunkId": "file-17-h4",
+      "kind": "context",
+      "oldLine": 68,
+      "newLine": 74,
+      "text": "        var token = deadline.Token;"
+    },
+    {
+      "hunkId": "file-17-h4",
+      "kind": "delete",
+      "oldLine": 69,
+      "newLine": null,
+      "text": "        string connectionToken = GateRunner.NewSecret(\"conn\");"
+    },
+    {
+      "hunkId": "file-17-h4",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 75,
+      "text": "        string connectionToken = NewSecret(\"conn\");"
+    },
+    {
+      "hunkId": "file-17-h4",
+      "kind": "context",
+      "oldLine": 70,
+      "newLine": 76,
+      "text": "        evidence.AddSecret(connectionToken);"
+    },
+    {
+      "hunkId": "file-17-h4",
+      "kind": "context",
+      "oldLine": 71,
+      "newLine": 77,
+      "text": "        var report = new JsonObject { [\"outcome\"] = \"Blocked\", [\"windows\"] = Environment.OSVersion.Version.ToString() };"
+    },
+    {
+      "hunkId": "file-17-h4",
+      "kind": "context",
+      "oldLine": 72,
+      "newLine": 78,
+      "text": "        SdkSlugifyRun? run = null;"
+    },
+    {
+      "hunkId": "file-17-h5",
+      "kind": "context",
+      "oldLine": 210,
+      "newLine": 216,
+      "text": "            try"
+    },
+    {
+      "hunkId": "file-17-h5",
+      "kind": "context",
+      "oldLine": 211,
+      "newLine": 217,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-17-h5",
+      "kind": "context",
+      "oldLine": 212,
+      "newLine": 218,
+      "text": "                report[\"executorPrivilege\"] = await VerifyContainerAsync(executor, name, executorImage, ContainerNetworkingMode.None,"
+    },
+    {
+      "hunkId": "file-17-h5",
+      "kind": "delete",
+      "oldLine": 213,
+      "newLine": null,
+      "text": "                    IsolationGate.ExecutorDrop, hasWorkspace: true, cancellationToken);"
+    },
+    {
+      "hunkId": "file-17-h5",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 219,
+      "text": "                    IsolationChecks.ExecutorDrop, hasWorkspace: true, cancellationToken);"
+    },
+    {
+      "hunkId": "file-17-h5",
+      "kind": "context",
+      "oldLine": 214,
+      "newLine": 220,
+      "text": "                report[\"executorImage\"] = executorImage.ImageId;"
+    },
+    {
+      "hunkId": "file-17-h5",
+      "kind": "context",
+      "oldLine": 215,
+      "newLine": 221,
+      "text": "                report[\"executorNetwork\"] = \"none\";"
+    },
+    {
+      "hunkId": "file-17-h5",
+      "kind": "context",
+      "oldLine": 216,
+      "newLine": 222,
+      "text": "                report[\"executorMounts\"] = new JsonArray(PermissionPolicy.Workspace);"
+    },
+    {
+      "hunkId": "file-17-h6",
+      "kind": "context",
+      "oldLine": 232,
+      "newLine": 238,
+      "text": "                try"
+    },
+    {
+      "hunkId": "file-17-h6",
+      "kind": "context",
+      "oldLine": 233,
+      "newLine": 239,
+      "text": "                {"
+    },
+    {
+      "hunkId": "file-17-h6",
+      "kind": "context",
+      "oldLine": 234,
+      "newLine": 240,
+      "text": "                    report[\"bridgedExecutorPrivilege\"] = await VerifyContainerAsync(control, name, executorImage,"
+    },
+    {
+      "hunkId": "file-17-h6",
+      "kind": "delete",
+      "oldLine": 235,
+      "newLine": null,
+      "text": "                        ContainerNetworkingMode.Bridged, IsolationGate.ExecutorDrop, hasWorkspace: true, cancellationToken);"
+    },
+    {
+      "hunkId": "file-17-h6",
+      "kind": "delete",
+      "oldLine": 236,
+      "newLine": null,
+      "text": "                    report[\"executorNetworking\"] = await IsolationGate.VerifyExecutorNetworkingAsync(executor, control, cancellationToken);"
+    },
+    {
+      "hunkId": "file-17-h6",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 241,
+      "text": "                        ContainerNetworkingMode.Bridged, IsolationChecks.ExecutorDrop, hasWorkspace: true, cancellationToken);"
+    },
+    {
+      "hunkId": "file-17-h6",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 242,
+      "text": "                    report[\"executorNetworking\"] = await IsolationChecks.VerifyExecutorNetworkingAsync(executor, control, cancellationToken);"
+    },
+    {
+      "hunkId": "file-17-h6",
+      "kind": "context",
+      "oldLine": 237,
+      "newLine": 243,
+      "text": "                }"
+    },
+    {
+      "hunkId": "file-17-h6",
+      "kind": "context",
+      "oldLine": 238,
+      "newLine": 244,
+      "text": "                finally"
+    },
+    {
+      "hunkId": "file-17-h6",
+      "kind": "context",
+      "oldLine": 239,
+      "newLine": 245,
+      "text": "                {"
+    },
+    {
+      "hunkId": "file-17-h7",
+      "kind": "context",
+      "oldLine": 274,
+      "newLine": 280,
+      "text": "        CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-17-h7",
+      "kind": "context",
+      "oldLine": 275,
+      "newLine": 281,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-17-h7",
+      "kind": "context",
+      "oldLine": 276,
+      "newLine": 282,
+      "text": "        var inspection = Wsl.Inspect(container);"
+    },
+    {
+      "hunkId": "file-17-h7",
+      "kind": "delete",
+      "oldLine": 277,
+      "newLine": null,
+      "text": "        string privilege = await IsolationGate.VerifyRolePrivilegeAsync("
+    },
+    {
+      "hunkId": "file-17-h7",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 283,
+      "text": "        string privilege = await IsolationChecks.VerifyRolePrivilegeAsync("
+    },
+    {
+      "hunkId": "file-17-h7",
+      "kind": "context",
+      "oldLine": 278,
+      "newLine": 284,
+      "text": "            container, inspection, sessionName, image, network, dropWorkload, cancellationToken);"
+    },
+    {
+      "hunkId": "file-17-h7",
+      "kind": "context",
+      "oldLine": 279,
+      "newLine": 285,
+      "text": "        await Wsl.VerifyHostMountsAsync(container, inspection, hasWorkspace ? [$\"{PermissionPolicy.Workspace} rw\"] : [],"
+    },
+    {
+      "hunkId": "file-17-h7",
+      "kind": "context",
+      "oldLine": 280,
+      "newLine": 286,
+      "text": "            cancellationToken);"
+    },
+    {
+      "hunkId": "file-17-h8",
+      "kind": "context",
+      "oldLine": 320,
+      "newLine": 326,
+      "text": "            listener.Stop();"
+    },
+    {
+      "hunkId": "file-17-h8",
+      "kind": "context",
+      "oldLine": 321,
+      "newLine": 327,
+      "text": "            using var container = Wsl.CreateRoleContainer(wsl, image, name, ContainerNetworkingMode.Bridged, [],"
+    },
+    {
+      "hunkId": "file-17-h8",
+      "kind": "context",
+      "oldLine": 322,
+      "newLine": 328,
+      "text": "            ["
+    },
+    {
+      "hunkId": "file-17-h8",
+      "kind": "delete",
+      "oldLine": 323,
+      "newLine": null,
+      "text": "                new ContainerPortMapping((ushort)port, AgentRuntime.ContainerPort, PortProtocol.TCP)"
+    },
+    {
+      "hunkId": "file-17-h8",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 329,
+      "text": "                new ContainerPortMapping((ushort)port, AgentPort, PortProtocol.TCP)"
+    },
+    {
+      "hunkId": "file-17-h8",
+      "kind": "context",
+      "oldLine": 324,
+      "newLine": 330,
+      "text": "                {"
+    },
+    {
+      "hunkId": "file-17-h8",
+      "kind": "context",
+      "oldLine": 325,
+      "newLine": 331,
+      "text": "                    WindowsAddress = new Windows.Networking.HostName(\"127.0.0.1\")"
+    },
+    {
+      "hunkId": "file-17-h8",
+      "kind": "context",
+      "oldLine": 326,
+      "newLine": 332,
+      "text": "                }"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "context",
+      "oldLine": 328,
+      "newLine": 334,
+      "text": "            try"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "context",
+      "oldLine": 329,
+      "newLine": 335,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "context",
+      "oldLine": 330,
+      "newLine": 336,
+      "text": "                report[\"agentPrivilege\"] = await VerifyContainerAsync(container, name, image, ContainerNetworkingMode.Bridged,"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "delete",
+      "oldLine": 331,
+      "newLine": null,
+      "text": "                    IsolationGate.AgentDrop, hasWorkspace: false, cancellationToken);"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 337,
+      "text": "                    IsolationChecks.AgentDrop, hasWorkspace: false, cancellationToken);"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "context",
+      "oldLine": 332,
+      "newLine": 338,
+      "text": "                report[\"agentMounts\"] = new JsonArray();"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "context",
+      "oldLine": 333,
+      "newLine": 339,
+      "text": "                using var relay = (await Wsl.StartWorkloadAsync(container,"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "delete",
+      "oldLine": 334,
+      "newLine": null,
+      "text": "                    [\"/usr/bin/socat\", $\"TCP-LISTEN:{AgentRuntime.ContainerPort},fork,reuseaddr\", $\"TCP:127.0.0.1:{AgentRuntime.CliPort}\"],"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 340,
+      "text": "                    [\"/usr/bin/socat\", $\"TCP-LISTEN:{AgentPort},fork,reuseaddr\", $\"TCP:127.0.0.1:{RuntimePort}\"],"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "context",
+      "oldLine": 335,
+      "newLine": 341,
+      "text": "                    null, null, cancellationToken)).Process;"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "context",
+      "oldLine": 336,
+      "newLine": 342,
+      "text": "                using var runtime = (await Wsl.StartWorkloadAsync(container,"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "context",
+      "oldLine": 337,
+      "newLine": 343,
+      "text": "                    githubToken is null ? [\"/opt/copilot/start-runtime\"] : [\"/opt/copilot/start-runtime\", \"--authenticate\"],"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "delete",
+      "oldLine": 338,
+      "newLine": null,
+      "text": "                    $\"listening on port {AgentRuntime.CliPort}\","
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 344,
+      "text": "                    $\"listening on port {RuntimePort}\","
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "context",
+      "oldLine": 339,
+      "newLine": 345,
+      "text": "                    githubToken is null ? [connectionToken] : [connectionToken, githubToken], cancellationToken)).Process;"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "delete",
+      "oldLine": 340,
+      "newLine": null,
+      "text": "                report[\"runtimeProcessPrivilege\"] = await IsolationGate.VerifyRuntimePrivilegeAsync(container, RuntimeExecutable,"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 346,
+      "text": "                report[\"runtimeProcessPrivilege\"] = await IsolationChecks.VerifyRuntimePrivilegeAsync(container, RuntimeExecutable,"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "context",
+      "oldLine": 341,
+      "newLine": 347,
+      "text": "                    cancellationToken);"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "delete",
+      "oldLine": 342,
+      "newLine": null,
+      "text": "                report[\"runtimeProcessVisibility\"] = await IsolationGate.VerifyProcessVisibilityAsync(container, executor,"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 348,
+      "text": "                report[\"runtimeProcessVisibility\"] = await IsolationChecks.VerifyProcessVisibilityAsync(container, executor,"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "context",
+      "oldLine": 343,
+      "newLine": 349,
+      "text": "                    RuntimeExecutable, cancellationToken);"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "context",
+      "oldLine": 344,
+      "newLine": 350,
+      "text": "                await VerifySessionAsync(port, sdk, connectionToken, evidence, report, definitions, cancellationToken, model, run);"
+    },
+    {
+      "hunkId": "file-17-h9",
+      "kind": "context",
+      "oldLine": 345,
+      "newLine": 351,
+      "text": "                if (model is not null)"
+    },
+    {
+      "hunkId": "file-17-h10",
+      "kind": "context",
+      "oldLine": 498,
+      "newLine": 504,
+      "text": "        Func<string, CopilotClient> connect, string connectionToken, string? sdk, EvidenceStore evidence,"
+    },
+    {
+      "hunkId": "file-17-h10",
+      "kind": "context",
+      "oldLine": 499,
+      "newLine": 505,
+      "text": "        JsonObject report, CancellationToken token)"
+    },
+    {
+      "hunkId": "file-17-h10",
+      "kind": "context",
+      "oldLine": 500,
+      "newLine": 506,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-17-h10",
+      "kind": "delete",
+      "oldLine": 501,
+      "newLine": null,
+      "text": "        string wrongToken = GateRunner.NewSecret(\"wrong\");"
+    },
+    {
+      "hunkId": "file-17-h10",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 507,
+      "text": "        string wrongToken = NewSecret(\"wrong\");"
+    },
+    {
+      "hunkId": "file-17-h10",
+      "kind": "context",
+      "oldLine": 502,
+      "newLine": 508,
+      "text": "        evidence.AddSecret(wrongToken);"
+    },
+    {
+      "hunkId": "file-17-h10",
+      "kind": "context",
+      "oldLine": 503,
+      "newLine": 509,
+      "text": "        await using (var wrong = connect(wrongToken))"
+    },
+    {
+      "hunkId": "file-17-h10",
+      "kind": "context",
+      "oldLine": 504,
+      "newLine": 510,
+      "text": "        {"
+    }
+  ]
+}

@@ -1,0 +1,3220 @@
+{
+  "schemaVersion": 1,
+  "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+  "fileId": "file-10",
+  "lines": [
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 1,
+      "newLine": null,
+      "text": "using System.Diagnostics;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 2,
+      "newLine": null,
+      "text": "using System.Text;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 3,
+      "newLine": null,
+      "text": "using System.Text.Json.Nodes;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 4,
+      "newLine": null,
+      "text": "using GitHub.Copilot;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 5,
+      "newLine": null,
+      "text": "using Microsoft.WSL.Containers;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 6,
+      "newLine": null,
+      "text": "using WslContainerFeasibility;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 7,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 8,
+      "newLine": null,
+      "text": "namespace IsolatedCopilotRun;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 9,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 10,
+      "newLine": null,
+      "text": "/// <summary>Gate and live Run commands.</summary>"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 11,
+      "newLine": null,
+      "text": "public static class IsolatedRun"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 12,
+      "newLine": null,
+      "text": "{"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 13,
+      "newLine": null,
+      "text": "    public static string RunsRoot { get; } = Path.Combine("
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 14,
+      "newLine": null,
+      "text": "        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), \"compareModels\", \"IsolatedRuns\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 15,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 16,
+      "newLine": null,
+      "text": "    private const string Marker = \"running.marker\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 17,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 18,
+      "newLine": null,
+      "text": "    public static async Task<int> GateAsync(string taskDirectory, CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 19,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 20,
+      "newLine": null,
+      "text": "        RecoverInterruptedRuns();"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 21,
+      "newLine": null,
+      "text": "        var (runId, paths, evidence, log) = Start(\"gate\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 22,
+      "newLine": null,
+      "text": "        try"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 23,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 24,
+      "newLine": null,
+      "text": "            var task = TaskDefinition.Load(taskDirectory);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 25,
+      "newLine": null,
+      "text": "            var (agentImage, taskImage) = await RunImages.PrepareForTaskAsync(task, log, cancellationToken);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 26,
+      "newLine": null,
+      "text": "            await WriteManifestAsync(evidence, task, agentImage, taskImage, null, cancellationToken);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 27,
+      "newLine": null,
+      "text": "            var gate = await GateRunner.RunAsync($\"cmg-{runId[^8..]}\", paths.Child(\"gate\"), agentImage, taskImage, evidence, log,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 28,
+      "newLine": null,
+      "text": "                cancellationToken);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 29,
+      "newLine": null,
+      "text": "            Finish(paths, evidence, log, gate.Passed ? \"GatePassed\" : \"Blocked\", gate.Passed ? null : \"isolation gate failed\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 30,
+      "newLine": null,
+      "text": "            return gate.Passed ? 0 : 1;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 31,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 32,
+      "newLine": null,
+      "text": "        catch (Exception exception)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 33,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 34,
+      "newLine": null,
+      "text": "            Finish(paths, evidence, log, exception is OperationCanceledException ? \"Cancelled\" : \"Blocked\", Describe(exception));"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 35,
+      "newLine": null,
+      "text": "            return 1;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 36,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 37,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 38,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 39,
+      "newLine": null,
+      "text": "    public static async Task<int> RunAsync(string taskDirectory, string model, CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 40,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 41,
+      "newLine": null,
+      "text": "        string? githubToken = Environment.GetEnvironmentVariable(\"COPILOT_GITHUB_TOKEN\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 42,
+      "newLine": null,
+      "text": "        if (string.IsNullOrWhiteSpace(githubToken) || Environment.GetEnvironmentVariable(\"COMPAREMODELS_LIVE_RUN\") != \"1\")"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 43,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 44,
+      "newLine": null,
+      "text": "            Console.Error.WriteLine(\"Blocked: set COPILOT_GITHUB_TOKEN (fine-grained, Copilot Requests only) and COMPAREMODELS_LIVE_RUN=1.\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 45,
+      "newLine": null,
+      "text": "            return 2;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 46,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 47,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 48,
+      "newLine": null,
+      "text": "        RecoverInterruptedRuns();"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 49,
+      "newLine": null,
+      "text": "        var (runId, paths, evidence, log) = Start(\"run\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 50,
+      "newLine": null,
+      "text": "        evidence.AddSecret(githubToken);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 51,
+      "newLine": null,
+      "text": "        string outcome = \"Blocked\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 52,
+      "newLine": null,
+      "text": "        string? reason = null;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 53,
+      "newLine": null,
+      "text": "        IsolatedEnvironment? environment = null;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 54,
+      "newLine": null,
+      "text": "        var result = new JsonObject { [\"model\"] = model };"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 55,
+      "newLine": null,
+      "text": "        try"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 56,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 57,
+      "newLine": null,
+      "text": "            var task = TaskDefinition.Load(taskDirectory);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 58,
+      "newLine": null,
+      "text": "            result[\"task\"] = task.Id;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 59,
+      "newLine": null,
+      "text": "            var (agentImage, taskImage) = await RunImages.PrepareForTaskAsync(task, log, cancellationToken);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 60,
+      "newLine": null,
+      "text": "            await WriteManifestAsync(evidence, task, agentImage, taskImage, model, cancellationToken);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 61,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 62,
+      "newLine": null,
+      "text": "            var gate = await GateRunner.RunAsync($\"cmg-{runId[^8..]}\", paths.Child(\"gate\"), agentImage, taskImage, evidence, log,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 63,
+      "newLine": null,
+      "text": "                cancellationToken);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 64,
+      "newLine": null,
+      "text": "            if (!gate.Passed)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 65,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 66,
+      "newLine": null,
+      "text": "                reason = \"isolation gate failed\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 67,
+      "newLine": null,
+      "text": "                return 1;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 68,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 69,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 70,
+      "newLine": null,
+      "text": "            task.CreateWorkspace(paths.Workspace);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 71,
+      "newLine": null,
+      "text": "            task.CreateWorkspace(paths.Pristine);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 72,
+      "newLine": null,
+      "text": "            string connectionToken = GateRunner.NewSecret(\"conn\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 73,
+      "newLine": null,
+      "text": "            evidence.AddSecret(connectionToken);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 74,
+      "newLine": null,
+      "text": "            bool blocked = task.Network == \"blocked\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 75,
+      "newLine": null,
+      "text": "            log($\"Run: starting fresh agent and executor (executor network {task.Network})...\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 76,
+      "newLine": null,
+      "text": "            environment = await IsolatedEnvironment.StartAsync($\"cmr-{runId[^8..]}\", paths, agentImage, taskImage,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 77,
+      "newLine": null,
+      "text": "                blocked ? ContainerNetworkingMode.None : ContainerNetworkingMode.Bridged, githubToken, connectionToken,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 78,
+      "newLine": null,
+      "text": "                entry => evidence.AppendLine(\"relay.jsonl\", entry.ToJsonString()), cancellationToken);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 79,
+      "newLine": null,
+      "text": "            result[\"environment\"] = environment.IdentityToJson();"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 80,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 81,
+      "newLine": null,
+      "text": "            await using var client = await environment.Agent.ConnectAsync(connectionToken, cancellationToken);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 82,
+      "newLine": null,
+      "text": "            var auth = await client.GetAuthStatusAsync(cancellationToken);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 83,
+      "newLine": null,
+      "text": "            if (!auth.IsAuthenticated)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 84,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 85,
+      "newLine": null,
+      "text": "                reason = $\"CLI is not authenticated ({auth.StatusMessage})\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 86,
+      "newLine": null,
+      "text": "                return 1;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 87,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 88,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 89,
+      "newLine": null,
+      "text": "            var models = await client.ListModelsAsync(cancellationToken);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 90,
+      "newLine": null,
+      "text": "            evidence.WriteJson(\"models.json\", new JsonArray(models.Select(info => (JsonNode)new JsonObject"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 91,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 92,
+      "newLine": null,
+      "text": "                [\"id\"] = info.Id,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 93,
+      "newLine": null,
+      "text": "                [\"name\"] = info.Name,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 94,
+      "newLine": null,
+      "text": "                [\"policy\"] = info.Policy?.State,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 95,
+      "newLine": null,
+      "text": "                [\"modelMultiplier\"] = info.Billing?.Multiplier"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 96,
+      "newLine": null,
+      "text": "            }).ToArray()));"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 97,
+      "newLine": null,
+      "text": "            var selected = models.FirstOrDefault(info => info.Id == model);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 98,
+      "newLine": null,
+      "text": "            string? policy = selected?.Policy?.State;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 99,
+      "newLine": null,
+      "text": "            if (selected is null || (policy is not null && !policy.Equals(\"enabled\", StringComparison.OrdinalIgnoreCase)))"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 100,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 101,
+      "newLine": null,
+      "text": "                reason = selected is null ? $\"model '{model}' is not listed\" : $\"model '{model}' policy is '{policy}'\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 102,
+      "newLine": null,
+      "text": "                evidence.Write(\"models.txt\", string.Join('\\n', models.Select(info => $\"{info.Id}\\t{info.Policy?.State}\")));"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 103,
+      "newLine": null,
+      "text": "                log($\"Available model IDs: {string.Join(\", \", models.Select(info => info.Id))}\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 104,
+      "newLine": null,
+      "text": "                return 1;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 105,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 106,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 107,
+      "newLine": null,
+      "text": "            log(\"Run: preflight checks on the live environment...\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 108,
+      "newLine": null,
+      "text": "            var preflight = new IsolationGate(environment, agentImage, taskImage, evidence, connectionToken, log) { ToolModel = model };"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 109,
+      "newLine": null,
+      "text": "            await preflight.RunPreflightAsync(task.Network, cancellationToken);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 110,
+      "newLine": null,
+      "text": "            evidence.WriteJson(\"preflight.json\", preflight.ToJson());"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 111,
+      "newLine": null,
+      "text": "            if (!preflight.Passed)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 112,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 113,
+      "newLine": null,
+      "text": "                reason = \"live preflight failed\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 114,
+      "newLine": null,
+      "text": "                return 1;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 115,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 116,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 117,
+      "newLine": null,
+      "text": "            double? multiplier = selected.Billing?.Multiplier;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 118,
+      "newLine": null,
+      "text": "            result[\"authType\"] = auth.AuthType;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 119,
+      "newLine": null,
+      "text": "            result[\"modelPolicy\"] = policy;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 120,
+      "newLine": null,
+      "text": "            result[\"modelMultiplier\"] = multiplier;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 121,
+      "newLine": null,
+      "text": "            Console.WriteLine();"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 122,
+      "newLine": null,
+      "text": "            Console.WriteLine($\"Ready: Task '{task.Id}', model '{model}' (multiplier {multiplier?.ToString() ?? \"unknown\"}), \" +"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 123,
+      "newLine": null,
+      "text": "                              $\"timeout {task.RunTimeoutMinutes} min. This sends one billable Run.\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 124,
+      "newLine": null,
+      "text": "            Console.Write(\"Type RUN to start: \");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 125,
+      "newLine": null,
+      "text": "            if ((await Console.In.ReadLineAsync(cancellationToken))?.Trim() != \"RUN\")"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 126,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 127,
+      "newLine": null,
+      "text": "                reason = \"not confirmed\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 128,
+      "newLine": null,
+      "text": "                return 1;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 129,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 130,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 131,
+      "newLine": null,
+      "text": "            outcome = \"Error\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 132,
+      "newLine": null,
+      "text": "            File.WriteAllText(Path.Combine(paths.Evidence, Marker), runId);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 133,
+      "newLine": null,
+      "text": "            (outcome, reason) = await SendAsync(environment, client, task, model, evidence, result, log, cancellationToken);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 134,
+      "newLine": null,
+      "text": "            await CapturePatchAsync(paths, evidence, result, log);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 135,
+      "newLine": null,
+      "text": "            var completedEnvironment = environment;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 136,
+      "newLine": null,
+      "text": "            await completedEnvironment.DisposeAsync();"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 137,
+      "newLine": null,
+      "text": "            result[\"cleanup\"] = new JsonArray(completedEnvironment.CleanupLog.Select(step => (JsonNode)step).ToArray());"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 138,
+      "newLine": null,
+      "text": "            environment = null;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 139,
+      "newLine": null,
+      "text": "            if (completedEnvironment.CleanupLog.Any(step => step.Contains(\"FAILED\", StringComparison.Ordinal)))"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 140,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 141,
+      "newLine": null,
+      "text": "                throw new InvalidOperationException(\"Run environment cleanup failed; refusing to evaluate while it may remain active.\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 142,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 143,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 144,
+      "newLine": null,
+      "text": "            await EvaluateAsync(runId, paths, task, taskImage, evidence, result, log);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 145,
+      "newLine": null,
+      "text": "            return outcome == \"AgentFinished\" ? 0 : 1;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 146,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 147,
+      "newLine": null,
+      "text": "        catch (Exception exception)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 148,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 149,
+      "newLine": null,
+      "text": "            outcome = exception is OperationCanceledException ? \"Cancelled\" : outcome == \"Blocked\" ? \"Blocked\" : \"Error\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 150,
+      "newLine": null,
+      "text": "            reason = Describe(exception);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 151,
+      "newLine": null,
+      "text": "            return 1;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 152,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 153,
+      "newLine": null,
+      "text": "        finally"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 154,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 155,
+      "newLine": null,
+      "text": "            if (environment is not null)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 156,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 157,
+      "newLine": null,
+      "text": "                await environment.DisposeAsync();"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 158,
+      "newLine": null,
+      "text": "                result[\"cleanup\"] = new JsonArray(environment.CleanupLog.Select(step => (JsonNode)step).ToArray());"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 159,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 160,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 161,
+      "newLine": null,
+      "text": "            evidence.WriteJson(\"result.json\", result);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 162,
+      "newLine": null,
+      "text": "            Finish(paths, evidence, log, outcome, reason);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 163,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 164,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 165,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 166,
+      "newLine": null,
+      "text": "    private static async Task<(string Outcome, string? Reason)> SendAsync("
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 167,
+      "newLine": null,
+      "text": "        IsolatedEnvironment environment,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 168,
+      "newLine": null,
+      "text": "        CopilotClient client,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 169,
+      "newLine": null,
+      "text": "        TaskDefinition task,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 170,
+      "newLine": null,
+      "text": "        string model,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 171,
+      "newLine": null,
+      "text": "        EvidenceStore evidence,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 172,
+      "newLine": null,
+      "text": "        JsonObject result,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 173,
+      "newLine": null,
+      "text": "        Action<string> log,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 174,
+      "newLine": null,
+      "text": "        CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 175,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 176,
+      "newLine": null,
+      "text": "        var usage = new UsageSummary();"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 177,
+      "newLine": null,
+      "text": "        int processedBefore = environment.Relay.Processed;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 178,
+      "newLine": null,
+      "text": "        int rejectedBefore = environment.Relay.Rejected;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 179,
+      "newLine": null,
+      "text": "        bool leak = false;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 180,
+      "newLine": null,
+      "text": "        string? sessionError = null;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 181,
+      "newLine": null,
+      "text": "        void OnEvent(SessionEvent sessionEvent)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 182,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 183,
+      "newLine": null,
+      "text": "            try"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 184,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 185,
+      "newLine": null,
+      "text": "                evidence.AppendLine(\"events.jsonl\", sessionEvent.ToJson());"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 186,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 187,
+      "newLine": null,
+      "text": "            catch (SecretLeakException)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 188,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 189,
+      "newLine": null,
+      "text": "                leak = true;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 190,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 191,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 192,
+      "newLine": null,
+      "text": "            switch (sessionEvent)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 193,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 194,
+      "newLine": null,
+      "text": "                case AssistantUsageEvent usageEvent:"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 195,
+      "newLine": null,
+      "text": "                    usage.Add(usageEvent.Data);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 196,
+      "newLine": null,
+      "text": "                    break;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 197,
+      "newLine": null,
+      "text": "                case SessionErrorEvent error:"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 198,
+      "newLine": null,
+      "text": "                    sessionError = error.Data.Message;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 199,
+      "newLine": null,
+      "text": "                    break;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 200,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 201,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 202,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 203,
+      "newLine": null,
+      "text": "        Task<GitHub.Copilot.Rpc.PermissionDecision> OnPermission(PermissionRequest request, PermissionInvocation _)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 204,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 205,
+      "newLine": null,
+      "text": "            var decision = PermissionPolicy.Decide(request);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 206,
+      "newLine": null,
+      "text": "            try"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 207,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 208,
+      "newLine": null,
+      "text": "                evidence.AppendLine(\"permissions.jsonl\", new JsonObject"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 209,
+      "newLine": null,
+      "text": "                {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 210,
+      "newLine": null,
+      "text": "                    [\"time\"] = DateTimeOffset.UtcNow,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 211,
+      "newLine": null,
+      "text": "                    [\"kind\"] = request.GetType().Name,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 212,
+      "newLine": null,
+      "text": "                    [\"approved\"] = decision.Approved,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 213,
+      "newLine": null,
+      "text": "                    [\"reason\"] = decision.Reason"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 214,
+      "newLine": null,
+      "text": "                }.ToJsonString());"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 215,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 216,
+      "newLine": null,
+      "text": "            catch (SecretLeakException)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 217,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 218,
+      "newLine": null,
+      "text": "                leak = true;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 219,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 220,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 221,
+      "newLine": null,
+      "text": "            return Task.FromResult(PermissionPolicy.ToDecision(decision));"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 222,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 223,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 224,
+      "newLine": null,
+      "text": "        await using var session = await client.CreateSessionAsync("
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 225,
+      "newLine": null,
+      "text": "            AgentRuntime.CreateSessionConfig(model, OnPermission, OnEvent), cancellationToken);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 226,
+      "newLine": null,
+      "text": "        var started = Stopwatch.StartNew();"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 227,
+      "newLine": null,
+      "text": "        string outcome;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 228,
+      "newLine": null,
+      "text": "        string? reason = null;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 229,
+      "newLine": null,
+      "text": "        log($\"Run: prompt sent to {model}; waiting up to {task.RunTimeoutMinutes} min...\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 230,
+      "newLine": null,
+      "text": "        try"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 231,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 232,
+      "newLine": null,
+      "text": "            var reply = await session.SendAndWaitAsync(task.Prompt, TimeSpan.FromMinutes(task.RunTimeoutMinutes), cancellationToken);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 233,
+      "newLine": null,
+      "text": "            outcome = sessionError is null ? \"AgentFinished\" : \"Error\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 234,
+      "newLine": null,
+      "text": "            reason = sessionError;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 235,
+      "newLine": null,
+      "text": "            if (reply is not null)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 236,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 237,
+      "newLine": null,
+      "text": "                evidence.Write(\"final-message.md\", reply.Data.Content ?? \"\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 238,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 239,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 240,
+      "newLine": null,
+      "text": "        catch (TimeoutException)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 241,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 242,
+      "newLine": null,
+      "text": "            outcome = \"Timeout\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 243,
+      "newLine": null,
+      "text": "            reason = $\"no completion within {task.RunTimeoutMinutes} minutes\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 244,
+      "newLine": null,
+      "text": "            await StopAsync(session, environment, log);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 245,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 246,
+      "newLine": null,
+      "text": "        catch (OperationCanceledException)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 247,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 248,
+      "newLine": null,
+      "text": "            outcome = \"Cancelled\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 249,
+      "newLine": null,
+      "text": "            reason = \"cancelled by the user\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 250,
+      "newLine": null,
+      "text": "            await StopAsync(session, environment, log);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 251,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 252,
+      "newLine": null,
+      "text": "        catch (Exception exception)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 253,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 254,
+      "newLine": null,
+      "text": "            outcome = \"Error\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 255,
+      "newLine": null,
+      "text": "            reason = Describe(exception);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 256,
+      "newLine": null,
+      "text": "            await StopAsync(session, environment, log);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 257,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 258,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 259,
+      "newLine": null,
+      "text": "        if (leak)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 260,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 261,
+      "newLine": null,
+      "text": "            outcome = \"Error\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 262,
+      "newLine": null,
+      "text": "            reason = \"a registered secret appeared in session events or permissions; affected entries were not written\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 263,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 264,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 265,
+      "newLine": null,
+      "text": "        result[\"durationSeconds\"] = Math.Round(started.Elapsed.TotalSeconds, 1);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 266,
+      "newLine": null,
+      "text": "        result[\"usage\"] = usage.ToJson();"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 267,
+      "newLine": null,
+      "text": "        int processed = environment.Relay.Processed - processedBefore;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 268,
+      "newLine": null,
+      "text": "        result[\"relay\"] = new JsonObject { [\"processed\"] = processed, [\"rejected\"] = environment.Relay.Rejected - rejectedBefore };"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 269,
+      "newLine": null,
+      "text": "        log($\"Run: {outcome} after {started.Elapsed.TotalSeconds:0}s; {usage.Calls} model call(s); relay processed {processed} command(s).\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 270,
+      "newLine": null,
+      "text": "        return (outcome, reason);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 271,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 272,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 273,
+      "newLine": null,
+      "text": "    private static async Task StopAsync(CopilotSession session, IsolatedEnvironment environment, Action<string> log)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 274,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 275,
+      "newLine": null,
+      "text": "        try"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 276,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 277,
+      "newLine": null,
+      "text": "            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 278,
+      "newLine": null,
+      "text": "            await session.AbortAsync(timeout.Token);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 279,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 280,
+      "newLine": null,
+      "text": "        catch (Exception exception)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 281,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 282,
+      "newLine": null,
+      "text": "            log($\"Abort failed: {Describe(exception)}\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 283,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 284,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 285,
+      "newLine": null,
+      "text": "        await Wsl.KillWorkloadAsync(environment.Executor);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 286,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 287,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 288,
+      "newLine": null,
+      "text": "    private static async Task CapturePatchAsync(RunPaths paths, EvidenceStore evidence, JsonObject result, Action<string> log)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 289,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 290,
+      "newLine": null,
+      "text": "        var startInfo = new ProcessStartInfo(\"git\")"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 291,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 292,
+      "newLine": null,
+      "text": "            UseShellExecute = false,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 293,
+      "newLine": null,
+      "text": "            RedirectStandardOutput = true,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 294,
+      "newLine": null,
+      "text": "            RedirectStandardError = true,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 295,
+      "newLine": null,
+      "text": "            StandardOutputEncoding = Encoding.UTF8,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 296,
+      "newLine": null,
+      "text": "            WorkingDirectory = paths.Work"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 297,
+      "newLine": null,
+      "text": "        };"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 298,
+      "newLine": null,
+      "text": "        foreach (string argument in new[] { \"-c\", \"core.autocrlf=false\", \"diff\", \"--no-index\", \"--binary\", \"pristine\", \"workspace\" })"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 299,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 300,
+      "newLine": null,
+      "text": "            startInfo.ArgumentList.Add(argument);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 301,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 302,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 303,
+      "newLine": null,
+      "text": "        using var git = System.Diagnostics.Process.Start(startInfo)!;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 304,
+      "newLine": null,
+      "text": "        string patch = await git.StandardOutput.ReadToEndAsync();"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 305,
+      "newLine": null,
+      "text": "        string error = await git.StandardError.ReadToEndAsync();"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 306,
+      "newLine": null,
+      "text": "        await git.WaitForExitAsync();"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 307,
+      "newLine": null,
+      "text": "        if (git.ExitCode > 1)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 308,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 309,
+      "newLine": null,
+      "text": "            throw new InvalidOperationException($\"git diff failed: {error}\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 310,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 311,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 312,
+      "newLine": null,
+      "text": "        evidence.Write(\"changes.patch\", patch);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 313,
+      "newLine": null,
+      "text": "        result[\"patchBytes\"] = Encoding.UTF8.GetByteCount(patch);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 314,
+      "newLine": null,
+      "text": "        result[\"changedFiles\"] = new JsonArray(patch.Split('\\n')"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 315,
+      "newLine": null,
+      "text": "            .Where(line => line.StartsWith(\"diff --git \", StringComparison.Ordinal))"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 316,
+      "newLine": null,
+      "text": "            .Select(line => (JsonNode)line[\"diff --git \".Length..]).ToArray());"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 317,
+      "newLine": null,
+      "text": "        log($\"Run: captured patch ({patch.Length} characters).\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 318,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 319,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 320,
+      "newLine": null,
+      "text": "    /// <summary>Runs the trusted checks against a copy of the result in a fresh, network-less container.</summary>"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 321,
+      "newLine": null,
+      "text": "    private static async Task EvaluateAsync("
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 322,
+      "newLine": null,
+      "text": "        string runId, RunPaths paths, TaskDefinition task, PreparedImage taskImage, EvidenceStore evidence, JsonObject result, Action<string> log)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 323,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 324,
+      "newLine": null,
+      "text": "        TaskDefinition.CopyDirectory(paths.Workspace, paths.Evaluation);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 325,
+      "newLine": null,
+      "text": "        string checks = Path.Combine(paths.Evaluation, \"checks\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 326,
+      "newLine": null,
+      "text": "        if (Directory.Exists(checks))"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 327,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 328,
+      "newLine": null,
+      "text": "            Directory.Delete(checks, recursive: true);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 329,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 330,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 331,
+      "newLine": null,
+      "text": "        TaskDefinition.CopyDirectory(task.ChecksSource, checks);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 332,
+      "newLine": null,
+      "text": "        log(\"Evaluation: running trusted checks in a fresh container (network none)...\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 333,
+      "newLine": null,
+      "text": "        string sessionName = $\"cme-{runId[^8..]}\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 334,
+      "newLine": null,
+      "text": "        string containerName = $\"{sessionName}-eval\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 335,
+      "newLine": null,
+      "text": "        var evaluation = new JsonObject"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 336,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 337,
+      "newLine": null,
+      "text": "            [\"status\"] = \"not-run\","
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 338,
+      "newLine": null,
+      "text": "            [\"sessionName\"] = sessionName,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 339,
+      "newLine": null,
+      "text": "            [\"containerName\"] = containerName,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 340,
+      "newLine": null,
+      "text": "            [\"imageId\"] = taskImage.ImageId"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 341,
+      "newLine": null,
+      "text": "        };"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 342,
+      "newLine": null,
+      "text": "        result[\"evaluation\"] = evaluation;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 343,
+      "newLine": null,
+      "text": "        var session = Wsl.StartSession(sessionName, paths.SessionStorage(\"eval\"));"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 344,
+      "newLine": null,
+      "text": "        try"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 345,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 346,
+      "newLine": null,
+      "text": "            await Wsl.LoadImageAsync(session, taskImage, CancellationToken.None);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 347,
+      "newLine": null,
+      "text": "            var container = Wsl.CreateRoleContainer(session, taskImage, containerName, ContainerNetworkingMode.None,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 348,
+      "newLine": null,
+      "text": "                [new ContainerVolume(paths.Evaluation, PermissionPolicy.Workspace, false)]);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 349,
+      "newLine": null,
+      "text": "            try"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 350,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 351,
+      "newLine": null,
+      "text": "                var inspection = Wsl.Inspect(container);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 352,
+      "newLine": null,
+      "text": "                string networkMode = inspection.GetProperty(\"HostConfig\").GetProperty(\"NetworkMode\").GetString() ?? \"\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 353,
+      "newLine": null,
+      "text": "                if (networkMode != \"none\" || inspection.GetProperty(\"Image\").GetString() != taskImage.ImageId)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 354,
+      "newLine": null,
+      "text": "                {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 355,
+      "newLine": null,
+      "text": "                    throw new InvalidOperationException(\"Evaluation container image or network policy did not match the protected configuration.\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 356,
+      "newLine": null,
+      "text": "                }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 357,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 358,
+      "newLine": null,
+      "text": "                evaluation[\"containerId\"] = inspection.GetProperty(\"Id\").GetString();"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 359,
+      "newLine": null,
+      "text": "                evaluation[\"networkMode\"] = networkMode;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 360,
+      "newLine": null,
+      "text": "                var check = await Wsl.RunWorkloadCommandAsync(container, task.CheckCommand, TimeSpan.FromMinutes(10), CancellationToken.None);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 361,
+      "newLine": null,
+      "text": "                evidence.Write(\"evaluation.txt\", check.Output);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 362,
+      "newLine": null,
+      "text": "                evaluation[\"status\"] = check.Status;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 363,
+      "newLine": null,
+      "text": "                evaluation[\"exitCode\"] = check.ExitCode;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 364,
+      "newLine": null,
+      "text": "                evaluation[\"passed\"] = check.Status == \"completed\" && check.ExitCode == 0;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 365,
+      "newLine": null,
+      "text": "                log($\"Evaluation: {(check.ExitCode == 0 ? \"checks passed\" : $\"checks failed ({check.Status}, exit {check.ExitCode})\")}.\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 366,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 367,
+      "newLine": null,
+      "text": "            finally"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 368,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 369,
+      "newLine": null,
+      "text": "                ContainerOperations.StopAndDeleteContainer(container);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 370,
+      "newLine": null,
+      "text": "                container.Dispose();"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 371,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 372,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 373,
+      "newLine": null,
+      "text": "        finally"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 374,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 375,
+      "newLine": null,
+      "text": "            session.Terminate();"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 376,
+      "newLine": null,
+      "text": "            session.Dispose();"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 377,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 378,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 379,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 380,
+      "newLine": null,
+      "text": "    private static (string RunId, RunPaths Paths, EvidenceStore Evidence, Action<string> Log) Start(string kind)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 381,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 382,
+      "newLine": null,
+      "text": "        string runId = $\"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{kind}-{Guid.NewGuid():N}\"[..^24];"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 383,
+      "newLine": null,
+      "text": "        var paths = new RunPaths(Path.Combine(RunsRoot, runId));"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 384,
+      "newLine": null,
+      "text": "        var evidence = new EvidenceStore(paths.Evidence);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 385,
+      "newLine": null,
+      "text": "        void Log(string line)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 386,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 387,
+      "newLine": null,
+      "text": "            Console.WriteLine(line);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 388,
+      "newLine": null,
+      "text": "            evidence.AppendLine(\"log.txt\", $\"{DateTimeOffset.UtcNow:O} {line}\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 389,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 390,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 391,
+      "newLine": null,
+      "text": "        Log($\"{kind} {runId}: evidence in {paths.Evidence}\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 392,
+      "newLine": null,
+      "text": "        return (runId, paths, evidence, Log);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 393,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 394,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 395,
+      "newLine": null,
+      "text": "    private static async Task WriteManifestAsync("
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 396,
+      "newLine": null,
+      "text": "        EvidenceStore evidence,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 397,
+      "newLine": null,
+      "text": "        TaskDefinition task,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 398,
+      "newLine": null,
+      "text": "        PreparedImage agent,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 399,
+      "newLine": null,
+      "text": "        PreparedImage taskImage,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 400,
+      "newLine": null,
+      "text": "        string? model,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 401,
+      "newLine": null,
+      "text": "        CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 402,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 403,
+      "newLine": null,
+      "text": "        string wslVersion = await WslFixtureRunner.ReadWslVersionAsync(cancellationToken);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 404,
+      "newLine": null,
+      "text": "        var wslcVersion = WslcService.GetVersion();"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 405,
+      "newLine": null,
+      "text": "        evidence.WriteJson(\"manifest.json\", new JsonObject"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 406,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 407,
+      "newLine": null,
+      "text": "            [\"task\"] = task.Id,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 408,
+      "newLine": null,
+      "text": "            [\"taskPackages\"] = task.Packages,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 409,
+      "newLine": null,
+      "text": "            [\"taskNetwork\"] = task.Network,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 410,
+      "newLine": null,
+      "text": "            [\"model\"] = model,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 411,
+      "newLine": null,
+      "text": "            [\"cliVersion\"] = RunImages.CliVersion,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 412,
+      "newLine": null,
+      "text": "            [\"cliTarballSha256\"] = RunImages.CliTarballSha256,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 413,
+      "newLine": null,
+      "text": "            [\"agentImage\"] = new JsonObject { [\"tag\"] = agent.Tag, [\"id\"] = agent.ImageId, [\"tarSha256\"] = agent.TarSha256 },"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 414,
+      "newLine": null,
+      "text": "            [\"taskImage\"] = new JsonObject { [\"tag\"] = taskImage.Tag, [\"id\"] = taskImage.ImageId, [\"tarSha256\"] = taskImage.TarSha256 },"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 415,
+      "newLine": null,
+      "text": "            [\"sdk\"] = typeof(CopilotClient).Assembly.GetName().Version?.ToString(),"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 416,
+      "newLine": null,
+      "text": "            [\"dotnet\"] = Environment.Version.ToString(),"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 417,
+      "newLine": null,
+      "text": "            [\"host\"] = Environment.OSVersion.VersionString,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 418,
+      "newLine": null,
+      "text": "            [\"wsl\"] = wslVersion,"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 419,
+      "newLine": null,
+      "text": "            [\"wslContainerRuntime\"] = $\"{wslcVersion.Major}.{wslcVersion.Minor}.{wslcVersion.Revision}\","
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 420,
+      "newLine": null,
+      "text": "            [\"wslContainerApiPackage\"] = WslFixtureRunner.ApiPackageVersion"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 421,
+      "newLine": null,
+      "text": "        });"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 422,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 423,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 424,
+      "newLine": null,
+      "text": "    private static void Finish(RunPaths paths, EvidenceStore evidence, Action<string> log, string outcome, string? reason)"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 425,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 426,
+      "newLine": null,
+      "text": "        GateRunner.TryDelete(paths.Work, log);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 427,
+      "newLine": null,
+      "text": "        var hits = evidence.ScanTree(paths.Evidence);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 428,
+      "newLine": null,
+      "text": "        evidence.WriteJson(\"outcome.json\", new JsonObject"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 429,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 430,
+      "newLine": null,
+      "text": "            [\"outcome\"] = hits.Count == 0 ? outcome : \"Error\","
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 431,
+      "newLine": null,
+      "text": "            [\"reason\"] = hits.Count == 0 ? reason : \"secret found in evidence files\","
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 432,
+      "newLine": null,
+      "text": "            [\"workDirectoryRemoved\"] = !Directory.Exists(paths.Work),"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 433,
+      "newLine": null,
+      "text": "            [\"evidenceSecretScan\"] = hits.Count == 0 ? \"clean\" : $\"{hits.Count} file(s) contained a secret\""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 434,
+      "newLine": null,
+      "text": "        });"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 435,
+      "newLine": null,
+      "text": "        File.Delete(Path.Combine(paths.Evidence, Marker));"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 436,
+      "newLine": null,
+      "text": "        log($\"Outcome: {outcome}{(reason is null ? \"\" : $\" ({reason})\")}\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 437,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 438,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 439,
+      "newLine": null,
+      "text": "    private static void RecoverInterruptedRuns()"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 440,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 441,
+      "newLine": null,
+      "text": "        if (!Directory.Exists(RunsRoot))"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 442,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 443,
+      "newLine": null,
+      "text": "            return;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 444,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 445,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 446,
+      "newLine": null,
+      "text": "        foreach (string marker in Directory.EnumerateFiles(RunsRoot, Marker, SearchOption.AllDirectories))"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 447,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 448,
+      "newLine": null,
+      "text": "            string evidence = Path.GetDirectoryName(marker)!;"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 449,
+      "newLine": null,
+      "text": "            File.WriteAllText(Path.Combine(evidence, \"outcome.json\"),"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 450,
+      "newLine": null,
+      "text": "                new JsonObject { [\"outcome\"] = \"Interrupted\", [\"reason\"] = \"the host stopped while the Run was active\" }.ToJsonString());"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 451,
+      "newLine": null,
+      "text": "            File.Delete(marker);"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 452,
+      "newLine": null,
+      "text": "            Console.WriteLine($\"Marked interrupted Run: {evidence}\");"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 453,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 454,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 455,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 456,
+      "newLine": null,
+      "text": "    private static string Describe(Exception exception) =>"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 457,
+      "newLine": null,
+      "text": "        exception is SecretLeakException ? exception.Message : $\"{exception.GetType().Name}: {exception.Message}\";"
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 458,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-10-h1",
+      "kind": "delete",
+      "oldLine": 459,
+      "newLine": null,
+      "text": "}"
+    }
+  ]
+}

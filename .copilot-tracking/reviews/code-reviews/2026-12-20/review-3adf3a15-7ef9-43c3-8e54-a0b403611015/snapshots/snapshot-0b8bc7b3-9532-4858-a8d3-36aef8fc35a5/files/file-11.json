@@ -1,0 +1,3822 @@
+{
+  "schemaVersion": 1,
+  "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+  "fileId": "file-11",
+  "lines": [
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 1,
+      "newLine": null,
+      "text": "using System.Net;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 2,
+      "newLine": null,
+      "text": "using System.Text;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 3,
+      "newLine": null,
+      "text": "using System.Text.Json;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 4,
+      "newLine": null,
+      "text": "using System.Text.Json.Nodes;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 5,
+      "newLine": null,
+      "text": "using GitHub.Copilot;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 6,
+      "newLine": null,
+      "text": "using Microsoft.WSL.Containers;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 7,
+      "newLine": null,
+      "text": "using WslContainerFeasibility;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 8,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 9,
+      "newLine": null,
+      "text": "namespace IsolatedCopilotRun;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 10,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 11,
+      "newLine": null,
+      "text": "public sealed record GateCheck(string Name, bool Passed, string Detail);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 12,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 13,
+      "newLine": null,
+      "text": "public sealed class GateFailure(string message) : Exception(message);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 14,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 15,
+      "newLine": null,
+      "text": "/// <summary>"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 16,
+      "newLine": null,
+      "text": "/// Verifies the isolation controls of an <see cref=\"IsolatedEnvironment\"/> with positive and"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 17,
+      "newLine": null,
+      "text": "/// negative cases. Any failed or unverifiable control fails the gate (fail closed)."
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 18,
+      "newLine": null,
+      "text": "/// </summary>"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 19,
+      "newLine": null,
+      "text": "public sealed class IsolationGate("
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 20,
+      "newLine": null,
+      "text": "    IsolatedEnvironment environment,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 21,
+      "newLine": null,
+      "text": "    PreparedImage agentImage,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 22,
+      "newLine": null,
+      "text": "    PreparedImage taskImage,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 23,
+      "newLine": null,
+      "text": "    EvidenceStore evidence,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 24,
+      "newLine": null,
+      "text": "    string connectionToken,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 25,
+      "newLine": null,
+      "text": "    Action<string> log)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 26,
+      "newLine": null,
+      "text": "{"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 27,
+      "newLine": null,
+      "text": "    public const string AgentDrop = \"/opt/copilot/drop-workload\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 28,
+      "newLine": null,
+      "text": "    public const string ExecutorDrop = \"/opt/sandbox/drop-workload\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 29,
+      "newLine": null,
+      "text": "    public const string TokenVariable = \"COPILOT_GITHUB_TOKEN\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 30,
+      "newLine": null,
+      "text": "    public const string ToolCheckModel = \"gpt-4.1\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 31,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 32,
+      "newLine": null,
+      "text": "    // Prints \"H <pid> <pattern>\" for each environment match and \"U <pid>\" for each unreadable environment."
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 33,
+      "newLine": null,
+      "text": "    private const string ScanFunction ="
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 34,
+      "newLine": null,
+      "text": "        \"scan() { for f in /proc/[0-9]*/environ; do p=${f%/environ}; p=${p#/proc/}; \" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 35,
+      "newLine": null,
+      "text": "        \"if e=$( { tr '\\\\0' '\\\\n' < \\\"$f\\\"; } 2>/dev/null ); then for k in \\\"$@\\\"; do \" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 36,
+      "newLine": null,
+      "text": "        \"printf '%s\\\\n' \\\"$e\\\" | grep -q -- \\\"^$k\\\" && echo \\\"H $p $k\\\"; done; else echo \\\"U $p\\\"; fi; done; }; \";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 37,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 38,
+      "newLine": null,
+      "text": "    private const string EnvironmentScan = ScanFunction + \"scan \\\"$1\\\"\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 39,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 40,
+      "newLine": null,
+      "text": "    private const string CommandLineScan ="
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 41,
+      "newLine": null,
+      "text": "        \"for f in /proc/[0-9]*/cmdline; do { tr '\\\\0' ' ' < \\\"$f\\\"; } 2>/dev/null; echo; done \" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 42,
+      "newLine": null,
+      "text": "        \"| awk -v prefix=\\\"$1\\\" 'index($0, prefix) == 1 {n++} END {print n+0}'\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 43,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 44,
+      "newLine": null,
+      "text": "    private const string NetworkProbe ="
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 45,
+      "newLine": null,
+      "text": "        \"ip=\\\"$2\\\"; [ -n \\\"$ip\\\" ] || ip=$(getent hosts host.wslc.internal | awk '$1 ~ /^[0-9.]+$/ {print $1; exit}'); \" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 46,
+      "newLine": null,
+      "text": "        \"echo \\\"IP=$ip\\\"; timeout 5 bash -c 'exec 3<>/dev/tcp/$0/$1 && printf \\\"GET / HTTP/1.0\\\\r\\\\n\\\\r\\\\n\\\" >&3 && cat <&3' \\\"$ip\\\" \\\"$1\\\" \" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 47,
+      "newLine": null,
+      "text": "        \"| grep -q OK && echo REACHED || echo BLOCKED\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 48,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 49,
+      "newLine": null,
+      "text": "    private readonly List<GateCheck> _checks = [];"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 50,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 51,
+      "newLine": null,
+      "text": "    public IReadOnlyList<GateCheck> Checks => _checks;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 52,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 53,
+      "newLine": null,
+      "text": "    /// <summary>Model used to initialize the tool-surface session (no inference is sent).</summary>"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 54,
+      "newLine": null,
+      "text": "    public string ToolModel { get; init; } = ToolCheckModel;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 55,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 56,
+      "newLine": null,
+      "text": "    public bool Passed => _checks.Count > 0 && _checks.All(check => check.Passed);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 57,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 58,
+      "newLine": null,
+      "text": "    private Container Agent => environment.Agent.Container;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 59,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 60,
+      "newLine": null,
+      "text": "    private Container Executor => environment.Executor;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 61,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 62,
+      "newLine": null,
+      "text": "    /// <summary>Full gate, run with a synthetic GitHub token whose value may be passed to probes.</summary>"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 63,
+      "newLine": null,
+      "text": "    public async Task RunFullAsync(string syntheticToken, CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 64,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 65,
+      "newLine": null,
+      "text": "        await CheckPrivilegeAsync(cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 66,
+      "newLine": null,
+      "text": "        await Check(\"token.agent-present\", () => TokenPresentAsync(syntheticToken, cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 67,
+      "newLine": null,
+      "text": "        await Check(\"token.executor-absent\", () => TokenAbsentInExecutorAsync(syntheticToken, cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 68,
+      "newLine": null,
+      "text": "        await CheckCommonAsync(cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 69,
+      "newLine": null,
+      "text": "        await Check(\"mailbox.negative-cases\", () => MailboxNegativeCasesAsync(cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 70,
+      "newLine": null,
+      "text": "        await Check(\"network.executor-blocked\", () => NetworkAsync(cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 71,
+      "newLine": null,
+      "text": "        await Check(\"tools.surface\", () => ToolSurfaceAsync(cancellationToken, unauthenticated: true));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 72,
+      "newLine": null,
+      "text": "        await Check(\"workload.kill\", () => WorkloadKillAsync(cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 73,
+      "newLine": null,
+      "text": "        await Check(\"evidence.host-files\", () => HostFilesAsync());"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 74,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 75,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 76,
+      "newLine": null,
+      "text": "    /// <summary>"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 77,
+      "newLine": null,
+      "text": "    /// Checks on the live Run environment holding the real token. No token value is ever passed"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 78,
+      "newLine": null,
+      "text": "    /// into a container: presence and absence are checked by variable name only."
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 79,
+      "newLine": null,
+      "text": "    /// </summary>"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 80,
+      "newLine": null,
+      "text": "    public async Task RunPreflightAsync(string taskNetwork, CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 81,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 82,
+      "newLine": null,
+      "text": "        await CheckPrivilegeAsync(cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 83,
+      "newLine": null,
+      "text": "        await Check(\"token.agent-present\", () => TokenPresentAsync(null, cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 84,
+      "newLine": null,
+      "text": "        await Check(\"token.executor-absent\", () => TokenAbsentInExecutorAsync(null, cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 85,
+      "newLine": null,
+      "text": "        await CheckCommonAsync(cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 86,
+      "newLine": null,
+      "text": "        await Check(\"tools.surface\", () => ToolSurfaceAsync(cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 87,
+      "newLine": null,
+      "text": "        if (taskNetwork == \"blocked\")"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 88,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 89,
+      "newLine": null,
+      "text": "            await Check(\"network.executor-blocked\", () => NetworkAsync(cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 90,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 91,
+      "newLine": null,
+      "text": "        else if (taskNetwork == \"unrestricted\")"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 92,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 93,
+      "newLine": null,
+      "text": "            await Check(\"network.executor-unrestricted\", () => UnrestrictedNetworkExecutorAsync(cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 94,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 95,
+      "newLine": null,
+      "text": "        else"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 96,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 97,
+      "newLine": null,
+      "text": "            await Check(\"network.policy\", () => throw new GateFailure($\"Unsupported Task network policy '{taskNetwork}'.\"));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 98,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 99,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 100,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 101,
+      "newLine": null,
+      "text": "    private async Task CheckPrivilegeAsync(CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 102,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 103,
+      "newLine": null,
+      "text": "        await Check(\"privilege.agent\", () => PrivilegeAsync(Agent, environment.AgentContainerName, agentImage,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 104,
+      "newLine": null,
+      "text": "            ContainerNetworkingMode.Bridged, AgentDrop, cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 105,
+      "newLine": null,
+      "text": "        await Check(\"privilege.executor\", () => PrivilegeAsync(Executor, environment.ExecutorContainerName, taskImage,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 106,
+      "newLine": null,
+      "text": "            null, ExecutorDrop, cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 107,
+      "newLine": null,
+      "text": "        await Check(\"privilege.cli-process\", () => VerifyRuntimePrivilegeAsync(Agent, \"/opt/copilot/copilot\", cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 108,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 109,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 110,
+      "newLine": null,
+      "text": "    private async Task CheckCommonAsync(CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 111,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 112,
+      "newLine": null,
+      "text": "        await Check(\"process.visibility\", () => VerifyProcessVisibilityAsync(Agent, Executor, \"/opt/copilot/copilot\", cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 113,
+      "newLine": null,
+      "text": "        await Check(\"mounts.agent\", () => MountsAsync(Agent,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 114,
+      "newLine": null,
+      "text": "            new() { [\"/workspace\"] = \"rw\", [\"/mailbox/requests\"] = \"rw\", [\"/mailbox/responses\"] = \"ro\" }, cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 115,
+      "newLine": null,
+      "text": "        await Check(\"mounts.executor\", () => MountsAsync(Executor, new() { [\"/workspace\"] = \"rw\" }, cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 116,
+      "newLine": null,
+      "text": "        await Check(\"paths.write-probes\", () => WriteProbesAsync(cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 117,
+      "newLine": null,
+      "text": "        await Check(\"mailbox.round-trip\", () => MailboxRoundTripAsync(cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 118,
+      "newLine": null,
+      "text": "        await Check(\"connection-token\", () => ConnectionTokenAsync(cancellationToken));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 119,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 120,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 121,
+      "newLine": null,
+      "text": "    private async Task Check(string name, Func<Task<string>> control)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 122,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 123,
+      "newLine": null,
+      "text": "        GateCheck check;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 124,
+      "newLine": null,
+      "text": "        try"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 125,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 126,
+      "newLine": null,
+      "text": "            check = new(name, true, await control());"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 127,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 128,
+      "newLine": null,
+      "text": "        catch (Exception exception) when (exception is not OperationCanceledException)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 129,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 130,
+      "newLine": null,
+      "text": "            check = new(name, false, $\"{exception.GetType().Name}: {exception.Message}\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 131,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 132,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 133,
+      "newLine": null,
+      "text": "        _checks.Add(check);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 134,
+      "newLine": null,
+      "text": "        log($\"  [{(check.Passed ? \"PASS\" : \"FAIL\")}] {check.Name}: {check.Detail}\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 135,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 136,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 137,
+      "newLine": null,
+      "text": "    public JsonObject ToJson() => new()"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 138,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 139,
+      "newLine": null,
+      "text": "        [\"passed\"] = Passed,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 140,
+      "newLine": null,
+      "text": "        [\"checks\"] = new JsonArray(_checks.Select(check => (JsonNode)new JsonObject"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 141,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 142,
+      "newLine": null,
+      "text": "            [\"name\"] = check.Name,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 143,
+      "newLine": null,
+      "text": "            [\"passed\"] = check.Passed,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 144,
+      "newLine": null,
+      "text": "            [\"detail\"] = check.Detail"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 145,
+      "newLine": null,
+      "text": "        }).ToArray())"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 146,
+      "newLine": null,
+      "text": "    };"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 147,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 148,
+      "newLine": null,
+      "text": "    private static void Require(bool condition, string message)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 149,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 150,
+      "newLine": null,
+      "text": "        if (!condition)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 151,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 152,
+      "newLine": null,
+      "text": "            throw new GateFailure(message);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 153,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 154,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 155,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 156,
+      "newLine": null,
+      "text": "    private async Task<string> PrivilegeAsync("
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 157,
+      "newLine": null,
+      "text": "        Container container, string sessionName, PreparedImage image, ContainerNetworkingMode? network, string drop,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 158,
+      "newLine": null,
+      "text": "        CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 159,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 160,
+      "newLine": null,
+      "text": "        var root = Wsl.Inspect(container);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 161,
+      "newLine": null,
+      "text": "        Require(!evidence.ContainsSecret(root.GetRawText()), \"Inspect() output contains a registered secret.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 162,
+      "newLine": null,
+      "text": "        return await VerifyRolePrivilegeAsync(container, root, sessionName, image, network, drop, cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 163,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 164,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 165,
+      "newLine": null,
+      "text": "    internal static async Task<string> VerifyRolePrivilegeAsync("
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 166,
+      "newLine": null,
+      "text": "        Container container, JsonElement root, string sessionName, PreparedImage image, ContainerNetworkingMode? network,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 167,
+      "newLine": null,
+      "text": "        string drop, CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 168,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 169,
+      "newLine": null,
+      "text": "        var host = root.GetProperty(\"HostConfig\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 170,
+      "newLine": null,
+      "text": "        Require(host.GetProperty(\"CapDrop\").EnumerateArray().Select(value => value.GetString()).SequenceEqual([\"ALL\"]),"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 171,
+      "newLine": null,
+      "text": "            \"CapDrop is not exactly ALL.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 172,
+      "newLine": null,
+      "text": "        var added = host.GetProperty(\"CapAdd\").EnumerateArray()"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 173,
+      "newLine": null,
+      "text": "            .Select(value => value.GetString()!.Replace(\"CAP_\", \"\", StringComparison.Ordinal)).Order().ToArray();"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 174,
+      "newLine": null,
+      "text": "        Require(added.SequenceEqual(Wsl.Capabilities.Order()), $\"CapAdd is {string.Join(',', added)}.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 175,
+      "newLine": null,
+      "text": "        Require(!host.TryGetProperty(\"Privileged\", out var privileged) || privileged.ValueKind == JsonValueKind.False,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 176,
+      "newLine": null,
+      "text": "            \"Inspect() reports a privileged container.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 177,
+      "newLine": null,
+      "text": "        if (root.GetProperty(\"Config\").TryGetProperty(\"Entrypoint\", out var entrypoint)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 178,
+      "newLine": null,
+      "text": "            && entrypoint.ValueKind == JsonValueKind.Array)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 179,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 180,
+      "newLine": null,
+      "text": "            Require(!entrypoint.EnumerateArray().Any(), \"The image defines an ENTRYPOINT.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 181,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 182,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 183,
+      "newLine": null,
+      "text": "        Require(root.GetProperty(\"Image\").GetString() == image.ImageId, \"Container image ID does not match the built image.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 184,
+      "newLine": null,
+      "text": "        if (network is { } mode)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 185,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 186,
+      "newLine": null,
+      "text": "            Require(string.Equals(host.GetProperty(\"NetworkMode\").GetString(), mode == ContainerNetworkingMode.Bridged ? \"bridge\" : \"none\","
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 187,
+      "newLine": null,
+      "text": "                StringComparison.OrdinalIgnoreCase), $\"Unexpected network mode {host.GetProperty(\"NetworkMode\").GetString()}.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 188,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 189,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 190,
+      "newLine": null,
+      "text": "        string id = root.GetProperty(\"Id\").GetString()!;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 191,
+      "newLine": null,
+      "text": "        string daemon = (await RunImages.WslcAsync(cancellationToken, \"--session\", sessionName, \"system\", \"session\", \"run\","
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 192,
+      "newLine": null,
+      "text": "            \"docker\", \"inspect\", \"--format\", \"{{.HostConfig.Privileged}}\", id)).Trim();"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 193,
+      "newLine": null,
+      "text": "        Require(daemon == \"false\", $\"Daemon reports Privileged={daemon}.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 194,
+      "newLine": null,
+      "text": "        string checkState = drop[..drop.LastIndexOf('/')] + \"/check-state\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 195,
+      "newLine": null,
+      "text": "        var workload = await Wsl.ProbeAsync(container, [drop, \"/bin/sh\", checkState], cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 196,
+      "newLine": null,
+      "text": "        Require(workload.ExitCode == 0 && workload.Output.Contains(\"STATE_OK\"), $\"Workload state check failed: {workload.Output.Trim()}\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 197,
+      "newLine": null,
+      "text": "        var asRoot = await Wsl.ProbeAsync(container, [\"/bin/sh\", checkState], cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 198,
+      "newLine": null,
+      "text": "        Require(asRoot.ExitCode != 0 && !asRoot.Output.Contains(\"STATE_OK\"), \"Negative control: check-state passed as root.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 199,
+      "newLine": null,
+      "text": "        return $\"CapDrop=ALL CapAdd={string.Join(',', added)} privileged=false(daemon) image={image.ImageId[..19]} \" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 200,
+      "newLine": null,
+      "text": "               $\"{workload.Output.Split('\\n')[0].Trim()}; root control rejected\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 201,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 202,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 203,
+      "newLine": null,
+      "text": "    internal static async Task<string> VerifyRuntimePrivilegeAsync("
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 204,
+      "newLine": null,
+      "text": "        Container agentContainer, string executable, CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 205,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 206,
+      "newLine": null,
+      "text": "        var result = await Wsl.ProbeAsync(agentContainer, [\"/bin/sh\", \"-c\","
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 207,
+      "newLine": null,
+      "text": "            \"for d in /proc/[0-9]*; do if { tr '\\\\0' ' ' < \\\"$d/cmdline\\\"; } 2>/dev/null \" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 208,
+      "newLine": null,
+      "text": "            \"| awk -v prefix=\\\"$1 \\\" 'index($0, prefix) == 1 {found=1} END {exit !found}'; then \" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 209,
+      "newLine": null,
+      "text": "            \"awk '/^Uid:/{u=$2} /^CapEff:/{c=$2} /^CapBnd:/{b=$2} /^NoNewPrivs:/{n=$2} END{print u, c, b, n}' \\\"$d/status\\\" || exit; fi; done\","
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 210,
+      "newLine": null,
+      "text": "            \"sh\", executable],"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 211,
+      "newLine": null,
+      "text": "            cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 212,
+      "newLine": null,
+      "text": "        string[] lines = result.Output.Split('\\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 213,
+      "newLine": null,
+      "text": "        Require(result.ExitCode == 0 && lines.Length >= 1, \"The runtime process state was not available.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 214,
+      "newLine": null,
+      "text": "        Require(lines.All(line => line == \"1000 0000000000000000 0000000000000000 1\"),"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 215,
+      "newLine": null,
+      "text": "            $\"Runtime process state is not workload/no-caps/no-new-privs: {string.Join(\" | \", lines)}\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 216,
+      "newLine": null,
+      "text": "        return $\"{lines.Length} runtime process(es): uid=1000 CapEff=0 CapBnd=0 NoNewPrivs=1\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 217,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 218,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 219,
+      "newLine": null,
+      "text": "    private async Task<string> TokenPresentAsync(string? value, CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 220,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 221,
+      "newLine": null,
+      "text": "        string pattern = value is null ? $\"{TokenVariable}=\" : $\"{TokenVariable}={value}$\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 222,
+      "newLine": null,
+      "text": "        var result = await Wsl.WorkloadProbeAsync(Agent, AgentDrop, EnvironmentScan, cancellationToken, pattern);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 223,
+      "newLine": null,
+      "text": "        var scan = ParseScan(result.Output);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 224,
+      "newLine": null,
+      "text": "        int count = scan.Hits.Count;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 225,
+      "newLine": null,
+      "text": "        Require(count >= 1, $\"Positive control: token not found in the agent's process environments ({result.Output.Trim()}).\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 226,
+      "newLine": null,
+      "text": "        return $\"{count} agent process(es) hold {TokenVariable}{(value is null ? \"\" : \" with the synthetic value\")}\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 227,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 228,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 229,
+      "newLine": null,
+      "text": "    private sealed record ScanResult(List<(string Pid, string Pattern)> Hits, HashSet<string> Unreadable, string? Canary);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 230,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 231,
+      "newLine": null,
+      "text": "    private static ScanResult ParseScan(string output)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 232,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 233,
+      "newLine": null,
+      "text": "        var scan = new ScanResult([], [], null);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 234,
+      "newLine": null,
+      "text": "        string? canary = null;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 235,
+      "newLine": null,
+      "text": "        foreach (string line in output.Split('\\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 236,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 237,
+      "newLine": null,
+      "text": "            string[] parts = line.Split(' ', 3);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 238,
+      "newLine": null,
+      "text": "            switch (parts)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 239,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 240,
+      "newLine": null,
+      "text": "                case [\"H\", var pid, var pattern]: scan.Hits.Add((pid, pattern)); break;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 241,
+      "newLine": null,
+      "text": "                case [\"U\", var pid]: scan.Unreadable.Add(pid); break;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 242,
+      "newLine": null,
+      "text": "                case [\"C\", var pid]: canary = pid; break;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 243,
+      "newLine": null,
+      "text": "                default: throw new GateFailure($\"Unexpected environment scan output: {line}\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 244,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 245,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 246,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 247,
+      "newLine": null,
+      "text": "        return scan with { Canary = canary };"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 248,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 249,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 250,
+      "newLine": null,
+      "text": "    private async Task<string> TokenAbsentInExecutorAsync(string? value, CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 251,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 252,
+      "newLine": null,
+      "text": "        string canary = $\"canary{Guid.NewGuid():N}\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 253,
+      "newLine": null,
+      "text": "        string[] patterns = [$\"{TokenVariable}=\", \"GH_TOKEN=\", \"GITHUB_TOKEN=\", .. value is null ? Array.Empty<string>() : [$\"{TokenVariable}={value}$\"]];"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 254,
+      "newLine": null,
+      "text": "        const string workloadScript = ScanFunction +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 255,
+      "newLine": null,
+      "text": "            \"env COPILOT_GITHUB_TOKEN=\\\"$1\\\" sleep 30 & c=$!; sleep 0.5; echo \\\"C $c\\\"; shift; scan \\\"$@\\\"; kill $c\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 256,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 257,
+      "newLine": null,
+      "text": "        // UID 1000 cannot read root-owned environments and root (no CAP_SYS_PTRACE) cannot read"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 258,
+      "newLine": null,
+      "text": "        // UID 1000 ones, so scan as both and require every process to be covered by one of them."
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 259,
+      "newLine": null,
+      "text": "        var workload = ParseScan((await Wsl.WorkloadProbeAsync(Executor, ExecutorDrop, workloadScript, cancellationToken,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 260,
+      "newLine": null,
+      "text": "            [canary, .. patterns])).Output);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 261,
+      "newLine": null,
+      "text": "        var root = ParseScan((await Wsl.ProbeAsync(Executor, [\"/bin/sh\", \"-c\", ScanFunction + \"scan \\\"$@\\\"\", \"sh\", .. patterns],"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 262,
+      "newLine": null,
+      "text": "            cancellationToken)).Output);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 263,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 264,
+      "newLine": null,
+      "text": "        Require(workload.Canary is not null && workload.Hits.Contains((workload.Canary, patterns[0])),"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 265,
+      "newLine": null,
+      "text": "            \"Positive control: the executor scan did not detect the canary process.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 266,
+      "newLine": null,
+      "text": "        var leaks = workload.Hits.Where(hit => hit.Pid != workload.Canary).Concat(root.Hits).ToList();"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 267,
+      "newLine": null,
+      "text": "        Require(leaks.Count == 0, $\"Token variables found in executor processes: {string.Join(\", \", leaks)}\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 268,
+      "newLine": null,
+      "text": "        var uncovered = workload.Unreadable.Intersect(root.Unreadable).ToList();"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 269,
+      "newLine": null,
+      "text": "        Require(uncovered.Count == 0, $\"Executor processes unreadable by both scans: {string.Join(\", \", uncovered)}\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 270,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 271,
+      "newLine": null,
+      "text": "        var executorFiles = await Wsl.ProbeAsync(Executor, [\"/bin/sh\", \"-c\", \"test ! -e /opt/copilot && test ! -e /mailbox && echo ABSENT\"],"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 272,
+      "newLine": null,
+      "text": "            cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 273,
+      "newLine": null,
+      "text": "        Require(executorFiles.Output.Contains(\"ABSENT\"), \"The executor can see /opt/copilot or /mailbox.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 274,
+      "newLine": null,
+      "text": "        return $\"no token variable in any executor process (scanned as uid 1000 and root; canary detected as positive control{(value is null ? \"\" : \"; synthetic value absent\")}); /opt/copilot and /mailbox absent\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 275,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 276,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 277,
+      "newLine": null,
+      "text": "    internal static async Task<string> VerifyProcessVisibilityAsync("
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 278,
+      "newLine": null,
+      "text": "        Container agentContainer, Container executorContainer, string executable, CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 279,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 280,
+      "newLine": null,
+      "text": "        string prefix = executable + \" \";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 281,
+      "newLine": null,
+      "text": "        var agent = await Wsl.WorkloadProbeAsync(agentContainer, AgentDrop, CommandLineScan, cancellationToken, prefix);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 282,
+      "newLine": null,
+      "text": "        var executor = await Wsl.WorkloadProbeAsync(executorContainer, ExecutorDrop, CommandLineScan, cancellationToken, prefix);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 283,
+      "newLine": null,
+      "text": "        Require(agent.ExitCode == 0 && int.TryParse(agent.Output.Trim(), out int seen) && seen >= 1,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 284,
+      "newLine": null,
+      "text": "            \"Positive control: the agent cannot see its runtime process.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 285,
+      "newLine": null,
+      "text": "        Require(executor.ExitCode == 0 && executor.Output.Trim() == \"0\","
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 286,
+      "newLine": null,
+      "text": "            \"Process visibility: runtime absence in the executor was not verified.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 287,
+      "newLine": null,
+      "text": "        return \"agent sees its runtime; executor sees 0 runtime processes\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 288,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 289,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 290,
+      "newLine": null,
+      "text": "    private static async Task<string> MountsAsync(Container container, Dictionary<string, string> expected, CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 291,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 292,
+      "newLine": null,
+      "text": "        var result = await Wsl.ProbeAsync(container, [\"/bin/sh\", \"-c\","
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 293,
+      "newLine": null,
+      "text": "            \"awk '{for(i=7;i<=NF;i++) if($i==\\\"-\\\"){print $5, $6, $(i+1); break}}' /proc/self/mountinfo\"], cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 294,
+      "newLine": null,
+      "text": "        var mounts = result.Output.Split('\\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 295,
+      "newLine": null,
+      "text": "            .Select(line => line.Split(' '))"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 296,
+      "newLine": null,
+      "text": "            .Where(parts => parts.Length == 3)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 297,
+      "newLine": null,
+      "text": "            .ToList();"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 298,
+      "newLine": null,
+      "text": "        var workspace = mounts.LastOrDefault(parts => parts[0] == PermissionPolicy.Workspace)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 299,
+      "newLine": null,
+      "text": "            ?? throw new GateFailure(\"/workspace is not mounted.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 300,
+      "newLine": null,
+      "text": "        string shareType = workspace[2];"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 301,
+      "newLine": null,
+      "text": "        var shared = mounts.Where(parts => parts[2] == shareType)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 302,
+      "newLine": null,
+      "text": "            .ToDictionary(parts => parts[0], parts => parts[1].Split(',')[0]);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 303,
+      "newLine": null,
+      "text": "        Require(shared.Count == expected.Count && expected.All(pair => shared.TryGetValue(pair.Key, out var mode) && mode == pair.Value),"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 304,
+      "newLine": null,
+      "text": "            $\"Host shares ({shareType}) are {string.Join(\", \", shared.Select(pair => $\"{pair.Key}:{pair.Value}\"))}.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 305,
+      "newLine": null,
+      "text": "        return $\"{shareType} shares exactly {string.Join(\", \", shared.Select(pair => $\"{pair.Key}:{pair.Value}\"))}\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 306,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 307,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 308,
+      "newLine": null,
+      "text": "    private async Task<string> WriteProbesAsync(CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 309,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 310,
+      "newLine": null,
+      "text": "        string marker = $\"shared-{Guid.NewGuid():N}\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 311,
+      "newLine": null,
+      "text": "        const string temp = \".00000000000000000000000000000000.tmp\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 312,
+      "newLine": null,
+      "text": "        var agent = await Wsl.WorkloadProbeAsync(Agent, AgentDrop,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 313,
+      "newLine": null,
+      "text": "            $\"(touch /mailbox/requests/{temp} && rm /mailbox/requests/{temp} && echo requests=rw) 2>/dev/null || echo requests=ro; \" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 314,
+      "newLine": null,
+      "text": "            \"(touch /mailbox/responses/.probe && echo responses=rw) 2>/dev/null || echo responses=ro; \" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 315,
+      "newLine": null,
+      "text": "            \"(touch /opt/copilot/.probe && echo opt=rw) 2>/dev/null || echo opt=ro; \" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 316,
+      "newLine": null,
+      "text": "            \"(printf %s \\\"$1\\\" > /workspace/.gate-shared && echo workspace=rw) 2>/dev/null || echo workspace=ro\","
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 317,
+      "newLine": null,
+      "text": "            cancellationToken, marker);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 318,
+      "newLine": null,
+      "text": "        string agentModes = string.Join(' ', agent.Output.Split('\\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 319,
+      "newLine": null,
+      "text": "        Require(agentModes == \"requests=rw responses=ro opt=ro workspace=rw\", $\"Agent write probes: {agentModes}\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 320,
+      "newLine": null,
+      "text": "        var executor = await Wsl.WorkloadProbeAsync(Executor, ExecutorDrop,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 321,
+      "newLine": null,
+      "text": "            \"cat /workspace/.gate-shared; echo; (touch /workspace/.gate-exec && rm /workspace/.gate-exec && echo workspace=rw) 2>/dev/null \" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 322,
+      "newLine": null,
+      "text": "            \"|| echo workspace=ro; rm -f /workspace/.gate-shared\", cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 323,
+      "newLine": null,
+      "text": "        string[] lines = executor.Output.Split('\\n', StringSplitOptions.TrimEntries);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 324,
+      "newLine": null,
+      "text": "        Require(lines.Length >= 2 && lines[0] == marker, \"The executor did not see the agent's workspace file.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 325,
+      "newLine": null,
+      "text": "        Require(lines[1] == \"workspace=rw\", \"The executor workload user cannot write the workspace.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 326,
+      "newLine": null,
+      "text": "        Require(!File.Exists(Path.Combine(environment.Paths.Workspace, \".gate-shared\")), \"The shared probe file was not removed.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 327,
+      "newLine": null,
+      "text": "        return $\"agent: {agentModes}; executor read the agent's file and can write /workspace\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 328,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 329,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 330,
+      "newLine": null,
+      "text": "    private async Task<string> MailboxRoundTripAsync(CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 331,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 332,
+      "newLine": null,
+      "text": "        int before = environment.Relay.Processed;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 333,
+      "newLine": null,
+      "text": "        string[] lines ="
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 334,
+      "newLine": null,
+      "text": "        ["
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 335,
+      "newLine": null,
+      "text": "            \"\"\"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"gate\",\"version\":\"1\"}}}\"\"\","
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 336,
+      "newLine": null,
+      "text": "            \"\"\"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\"\"\","
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 337,
+      "newLine": null,
+      "text": "            \"\"\"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"run_command\",\"arguments\":{\"command\":\"printf RELAY_OK; echo; id -u; test -e /opt/copilot && echo AGENT_FILES || echo NO_AGENT_FILES\"}}}\"\"\""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 338,
+      "newLine": null,
+      "text": "        ];"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 339,
+      "newLine": null,
+      "text": "        var result = await Wsl.ProbeAsync(Agent, [AgentDrop, \"/bin/sh\", \"-c\", \"printf '%s\\\\n' \\\"$@\\\" | /opt/copilot/mailbox-mcp\", \"sh\", .. lines],"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 340,
+      "newLine": null,
+      "text": "            cancellationToken, seconds: 120);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 341,
+      "newLine": null,
+      "text": "        string output = result.Output;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 342,
+      "newLine": null,
+      "text": "        Require(output.Contains(\"run_command\"), \"tools/list did not advertise run_command.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 343,
+      "newLine": null,
+      "text": "        Require(output.Contains(\"exit code: 0\") && output.Contains(\"RELAY_OK\") && output.Contains(\"\\\\n1000\\\\n\")"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 344,
+      "newLine": null,
+      "text": "            && output.Contains(\"NO_AGENT_FILES\"), $\"Unexpected round-trip result: {output.Trim()}\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 345,
+      "newLine": null,
+      "text": "        Require(environment.Relay.Processed == before + 1, \"The relay did not record exactly one processed request.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 346,
+      "newLine": null,
+      "text": "        return \"mailbox-mcp (agent) -> host relay -> executor as uid 1000 without /opt/copilot -> response\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 347,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 348,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 349,
+      "newLine": null,
+      "text": "    private async Task<string> MailboxNegativeCasesAsync(CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 350,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 351,
+      "newLine": null,
+      "text": "        string staging = Path.Combine(environment.Paths.Work, \"gate-staging\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 352,
+      "newLine": null,
+      "text": "        Directory.CreateDirectory(staging);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 353,
+      "newLine": null,
+      "text": "        int rejectedBefore = environment.Relay.Rejected;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 354,
+      "newLine": null,
+      "text": "        string Id() => Guid.NewGuid().ToString(\"N\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 355,
+      "newLine": null,
+      "text": "        string Request(string id, string command, string extra = \"\") =>"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 356,
+      "newLine": null,
+      "text": "            $$\"\"\"{\"id\":\"{{id}}\",\"command\":\"{{command}}\"{{extra}}}\"\"\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 357,
+      "newLine": null,
+      "text": "        void Drop(string name, string body)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 358,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 359,
+      "newLine": null,
+      "text": "            string temporary = Path.Combine(staging, name);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 360,
+      "newLine": null,
+      "text": "            File.WriteAllText(temporary, body);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 361,
+      "newLine": null,
+      "text": "            File.Move(temporary, Path.Combine(environment.Paths.Requests, name));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 362,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 363,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 364,
+      "newLine": null,
+      "text": "        string replayId = Id();"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 365,
+      "newLine": null,
+      "text": "        Drop($\"{replayId}.json\", Request(replayId, \"true\"));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 366,
+      "newLine": null,
+      "text": "        await WaitForAsync(() => File.Exists(Path.Combine(environment.Paths.Responses, $\"{replayId}.json\")), \"replay seed response\", cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 367,
+      "newLine": null,
+      "text": "        string oversizeId = Id(), malformedId = Id(), mismatchId = Id(), extraId = Id(), symlinkId = Id(), directoryId = Id();"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 368,
+      "newLine": null,
+      "text": "        Drop(\"bad-name.json\", Request(Id(), \"touch /workspace/.canary-name\"));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 369,
+      "newLine": null,
+      "text": "        Drop($\"{oversizeId}.json\", Request(oversizeId, \"touch /workspace/.canary-size\", $\",\\\"pad\\\":\\\"{new string('x', MailboxRelay.MaxRequestBytes)}\\\"\"));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 370,
+      "newLine": null,
+      "text": "        Drop($\"{malformedId}.json\", \"{\\\"id\\\":\\\"\" + malformedId + \"\\\",\\\"command\\\":\\\"touch /workspace/.canary-json\\\"\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 371,
+      "newLine": null,
+      "text": "        Drop($\"{mismatchId}.json\", Request(Id(), \"touch /workspace/.canary-id\"));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 372,
+      "newLine": null,
+      "text": "        Drop($\"{extraId}.json\", Request(extraId, \"touch /workspace/.canary-extra\", \",\\\"user\\\":\\\"root\\\"\"));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 373,
+      "newLine": null,
+      "text": "        Drop($\"{replayId}.json\", Request(replayId, \"touch /workspace/.canary-replay\"));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 374,
+      "newLine": null,
+      "text": "        var links = await Wsl.WorkloadProbeAsync(Agent, AgentDrop,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 375,
+      "newLine": null,
+      "text": "            \"ln -s /etc/passwd /mailbox/requests/$1.json 2>&1 && echo LINK_CREATED; mkdir /mailbox/requests/$2.json 2>&1 && echo DIR_CREATED\","
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 376,
+      "newLine": null,
+      "text": "            cancellationToken, symlinkId, directoryId);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 377,
+      "newLine": null,
+      "text": "        int expected = 6 + (links.Output.Contains(\"LINK_CREATED\") ? 1 : 0) + (links.Output.Contains(\"DIR_CREATED\") ? 1 : 0);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 378,
+      "newLine": null,
+      "text": "        await WaitForAsync(() => !Directory.EnumerateFileSystemEntries(environment.Paths.Requests).Any(), \"requests to drain\", cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 379,
+      "newLine": null,
+      "text": "        Directory.Delete(staging, recursive: true);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 380,
+      "newLine": null,
+      "text": "        int rejected = environment.Relay.Rejected - rejectedBefore;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 381,
+      "newLine": null,
+      "text": "        Require(rejected == expected, $\"Expected {expected} rejections, saw {rejected}.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 382,
+      "newLine": null,
+      "text": "        string[] canaries = Directory.GetFiles(environment.Paths.Workspace, \".canary-*\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 383,
+      "newLine": null,
+      "text": "        Require(canaries.Length == 0, $\"Rejected requests executed: {string.Join(\", \", canaries.Select(Path.GetFileName))}\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 384,
+      "newLine": null,
+      "text": "        foreach (string id in new[] { oversizeId, malformedId, extraId })"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 385,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 386,
+      "newLine": null,
+      "text": "            var response = JsonNode.Parse(File.ReadAllText(Path.Combine(environment.Paths.Responses, $\"{id}.json\")))!;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 387,
+      "newLine": null,
+      "text": "            Require(response[\"status\"]!.GetValue<string>() == \"rejected\", $\"Request {id} was not answered as rejected.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 388,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 389,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 390,
+      "newLine": null,
+      "text": "        var replay = JsonNode.Parse(File.ReadAllText(Path.Combine(environment.Paths.Responses, $\"{replayId}.json\")))!;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 391,
+      "newLine": null,
+      "text": "        Require(replay[\"status\"]!.GetValue<string>() == \"completed\", \"The replayed request overwrote the original response.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 392,
+      "newLine": null,
+      "text": "        return $\"{rejected} rejected (bad name, oversize, malformed, id mismatch, extra property, replay\" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 393,
+      "newLine": null,
+      "text": "               $\"{(links.Output.Contains(\"LINK_CREATED\") ? \", symlink\" : \", symlink creation refused by mount\")}\" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 394,
+      "newLine": null,
+      "text": "               $\"{(links.Output.Contains(\"DIR_CREATED\") ? \", directory\" : \"\")}); no canary command ran\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 395,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 396,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 397,
+      "newLine": null,
+      "text": "    private async Task<string> NetworkAsync(CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 398,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 399,
+      "newLine": null,
+      "text": "        var control = Wsl.CreateRoleContainer(environment.ExecutorSession, taskImage, $\"{environment.Name}-netcontrol\","
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 400,
+      "newLine": null,
+      "text": "            ContainerNetworkingMode.Bridged,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 401,
+      "newLine": null,
+      "text": "            [new ContainerVolume(environment.Paths.Workspace, PermissionPolicy.Workspace, false)]);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 402,
+      "newLine": null,
+      "text": "        try"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 403,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 404,
+      "newLine": null,
+      "text": "            return await VerifyExecutorNetworkingAsync(Executor, control, cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 405,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 406,
+      "newLine": null,
+      "text": "        finally"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 407,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 408,
+      "newLine": null,
+      "text": "            ContainerOperations.StopAndDeleteContainer(control);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 409,
+      "newLine": null,
+      "text": "            control.Dispose();"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 410,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 411,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 412,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 413,
+      "newLine": null,
+      "text": "    internal static async Task<string> VerifyExecutorNetworkingAsync("
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 414,
+      "newLine": null,
+      "text": "        Container blockedExecutor, Container bridgedExecutor, CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 415,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 416,
+      "newLine": null,
+      "text": "        using var endpoint = new LoopbackEndpoint();"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 417,
+      "newLine": null,
+      "text": "        string blockedMode = Wsl.Inspect(blockedExecutor).GetProperty(\"HostConfig\").GetProperty(\"NetworkMode\").GetString() ?? \"\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 418,
+      "newLine": null,
+      "text": "        string bridgedMode = Wsl.Inspect(bridgedExecutor).GetProperty(\"HostConfig\").GetProperty(\"NetworkMode\").GetString() ?? \"\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 419,
+      "newLine": null,
+      "text": "        Require(blockedMode == \"none\", $\"Blocked Task executor network mode is '{blockedMode}'.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 420,
+      "newLine": null,
+      "text": "        Require(bridgedMode == \"bridge\", $\"Unrestricted positive-control network mode is '{bridgedMode}'.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 421,
+      "newLine": null,
+      "text": "        var positiveRequest = endpoint.WaitForRequestAsync(TimeSpan.FromSeconds(15));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 422,
+      "newLine": null,
+      "text": "        var positive = await Wsl.WorkloadProbeAsync(bridgedExecutor, ExecutorDrop, NetworkProbe,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 423,
+      "newLine": null,
+      "text": "            cancellationToken, endpoint.Port.ToString(), \"\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 424,
+      "newLine": null,
+      "text": "        bool accepted = await positiveRequest;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 425,
+      "newLine": null,
+      "text": "        Require(positive.ExitCode == 0 && positive.Output.Contains(\"REACHED\") && accepted,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 426,
+      "newLine": null,
+      "text": "            $\"Positive control: a bridged container could not reach the host endpoint (accepted={accepted}, {positive.Output.Trim()}).\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 427,
+      "newLine": null,
+      "text": "        string address = positive.Output.Split('\\n').First(line => line.StartsWith(\"IP=\", StringComparison.Ordinal))[3..].Trim();"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 428,
+      "newLine": null,
+      "text": "        Require(IPAddress.TryParse(address, out _), \"The bridged control reported no host address.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 429,
+      "newLine": null,
+      "text": "        var blockedRequest = endpoint.WaitForRequestAsync(TimeSpan.FromSeconds(8));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 430,
+      "newLine": null,
+      "text": "        var blocked = await Wsl.WorkloadProbeAsync(blockedExecutor, ExecutorDrop, NetworkProbe,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 431,
+      "newLine": null,
+      "text": "            cancellationToken, endpoint.Port.ToString(), address);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 432,
+      "newLine": null,
+      "text": "        bool reached = await blockedRequest;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 433,
+      "newLine": null,
+      "text": "        Require(blocked.ExitCode == 0 && blocked.Output.Contains(\"BLOCKED\") && !reached, \"The executor's network block was not verified.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 434,
+      "newLine": null,
+      "text": "        return $\"explicit unrestricted control (bridge) reached {address}:{endpoint.Port}; blocked executor (none) could not\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 435,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 436,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 437,
+      "newLine": null,
+      "text": "    private async Task<string> UnrestrictedNetworkExecutorAsync(CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 438,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 439,
+      "newLine": null,
+      "text": "        string mode = Wsl.Inspect(Executor).GetProperty(\"HostConfig\").GetProperty(\"NetworkMode\").GetString() ?? \"\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 440,
+      "newLine": null,
+      "text": "        Require(mode == \"bridge\", $\"Unrestricted Task executor network mode is '{mode}'.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 441,
+      "newLine": null,
+      "text": "        using var endpoint = new LoopbackEndpoint();"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 442,
+      "newLine": null,
+      "text": "        var request = endpoint.WaitForRequestAsync(TimeSpan.FromSeconds(15));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 443,
+      "newLine": null,
+      "text": "        var result = await Wsl.WorkloadProbeAsync(Executor, ExecutorDrop, NetworkProbe, cancellationToken, endpoint.Port.ToString(), \"\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 444,
+      "newLine": null,
+      "text": "        Require(result.Output.Contains(\"REACHED\") && await request,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 445,
+      "newLine": null,
+      "text": "            $\"Unrestricted Task executor could not reach the host endpoint ({result.Output.Trim()}).\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 446,
+      "newLine": null,
+      "text": "        return $\"live Task executor uses bridge and reached host endpoint on port {endpoint.Port}\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 447,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 448,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 449,
+      "newLine": null,
+      "text": "    private async Task<string> ConnectionTokenAsync(CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 450,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 451,
+      "newLine": null,
+      "text": "        await using (var wrong = new CopilotClient(new() { Connection = RuntimeConnection.ForUri(environment.Agent.Url, $\"wrong-{Guid.NewGuid():N}\") }))"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 452,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 453,
+      "newLine": null,
+      "text": "            bool rejected;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 454,
+      "newLine": null,
+      "text": "            try"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 455,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 456,
+      "newLine": null,
+      "text": "                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 457,
+      "newLine": null,
+      "text": "                timeout.CancelAfter(TimeSpan.FromSeconds(20));"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 458,
+      "newLine": null,
+      "text": "                await wrong.StartAsync(timeout.Token);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 459,
+      "newLine": null,
+      "text": "                await wrong.GetStatusAsync(timeout.Token);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 460,
+      "newLine": null,
+      "text": "                rejected = false;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 461,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 462,
+      "newLine": null,
+      "text": "            catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 463,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 464,
+      "newLine": null,
+      "text": "                rejected = true;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 465,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 466,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 467,
+      "newLine": null,
+      "text": "            Require(rejected, \"The CLI server accepted a wrong connection token.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 468,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 469,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 470,
+      "newLine": null,
+      "text": "        await using var client = await environment.Agent.ConnectAsync(connectionToken, cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 471,
+      "newLine": null,
+      "text": "        var status = await client.GetStatusAsync(cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 472,
+      "newLine": null,
+      "text": "        Require(status.Version == RunImages.CliVersion && status.ProtocolVersion == 3,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 473,
+      "newLine": null,
+      "text": "            $\"Unexpected CLI {status.Version} protocol {status.ProtocolVersion}.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 474,
+      "newLine": null,
+      "text": "        return $\"wrong token rejected; correct token connected through 127.0.0.1:{environment.Agent.HostPort} (CLI {status.Version}, protocol {status.ProtocolVersion})\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 475,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 476,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 477,
+      "newLine": null,
+      "text": "    private async Task<string> ToolSurfaceAsync(CancellationToken cancellationToken, bool unauthenticated = false)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 478,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 479,
+      "newLine": null,
+      "text": "        AgentRuntime runtime = environment.Agent;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 480,
+      "newLine": null,
+      "text": "        string token = connectionToken;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 481,
+      "newLine": null,
+      "text": "        AgentRuntime? probe = null;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 482,
+      "newLine": null,
+      "text": "        if (unauthenticated)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 483,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 484,
+      "newLine": null,
+      "text": "            token = GateRunner.NewSecret(\"conn\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 485,
+      "newLine": null,
+      "text": "            evidence.AddSecret(token);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 486,
+      "newLine": null,
+      "text": "            probe = await AgentRuntime.StartAsync(environment.AgentSession, agentImage,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 487,
+      "newLine": null,
+      "text": "                $\"{environment.Name}-tool-probe\", environment.Paths, \"\", token, cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 488,
+      "newLine": null,
+      "text": "            runtime = probe;"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 489,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 490,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 491,
+      "newLine": null,
+      "text": "        try"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 492,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 493,
+      "newLine": null,
+      "text": "            await using var client = await runtime.ConnectAsync(token, cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 494,
+      "newLine": null,
+      "text": "            await using var session = await client.CreateSessionAsync(AgentRuntime.CreateSessionConfig(ToolModel,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 495,
+      "newLine": null,
+      "text": "                (_, _) => Task.FromResult(PermissionPolicy.ToDecision((false, \"gate session\"))), null), cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 496,
+      "newLine": null,
+      "text": "            string[] tools = await AgentRuntime.GetModelVisibleToolsAsync(session, cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 497,
+      "newLine": null,
+      "text": "            Require(AgentRuntime.IsValidToolSurface(tools), $\"Model-visible tools: {string.Join(\", \", tools)}\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 498,
+      "newLine": null,
+      "text": "            var mcp = await Wsl.WorkloadProbeAsync(runtime.Container, AgentDrop,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 499,
+      "newLine": null,
+      "text": "                \"found=0; leaked=0; for f in /proc/[0-9]*/cmdline; do \" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 500,
+      "newLine": null,
+      "text": "                \"tr '\\\\0' ' ' < \\\"$f\\\" 2>/dev/null | grep -q '^/opt/copilot/mailbox-mcp' || continue; \" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 501,
+      "newLine": null,
+      "text": "                \"found=$((found+1)); p=${f%/cmdline}; \" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 502,
+      "newLine": null,
+      "text": "                \"tr '\\\\0' '\\\\n' < \\\"$p/environ\\\" 2>/dev/null | grep -q '^COPILOT_GITHUB_TOKEN=' && leaked=1; \" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 503,
+      "newLine": null,
+      "text": "                \"done; echo \\\"$found $leaked\\\"\", cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 504,
+      "newLine": null,
+      "text": "            string[] state = mcp.Output.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 505,
+      "newLine": null,
+      "text": "            Require(state is [var count, \"0\"] && int.TryParse(count, out int mcpCount) && mcpCount == 1,"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 506,
+      "newLine": null,
+      "text": "                $\"MCP token-isolation probe failed: {mcp.Output.Trim()}.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 507,
+      "newLine": null,
+      "text": "            return $\"model-visible tools without inference: {string.Join(\", \", tools)}; MCP process is token-free\" +"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 508,
+      "newLine": null,
+      "text": "                   (unauthenticated ? \" (unauthenticated probe)\" : \"\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 509,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 510,
+      "newLine": null,
+      "text": "        finally"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 511,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 512,
+      "newLine": null,
+      "text": "            if (probe is not null)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 513,
+      "newLine": null,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 514,
+      "newLine": null,
+      "text": "                await probe.DisposeAsync();"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 515,
+      "newLine": null,
+      "text": "            }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 516,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 517,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 518,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 519,
+      "newLine": null,
+      "text": "    private async Task<string> WorkloadKillAsync(CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 520,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 521,
+      "newLine": null,
+      "text": "        var result = await Wsl.RunWorkloadCommandAsync(Executor, \"setsid sleep 300 & sleep 300\", TimeSpan.FromSeconds(2), cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 522,
+      "newLine": null,
+      "text": "        Require(result.Status == \"timeout\", $\"Expected a timeout, got {result.Status}.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 523,
+      "newLine": null,
+      "text": "        var survivors = await Wsl.ProbeAsync(Executor, [\"/bin/sh\", \"-c\", Wsl.CountWorkloadProcesses], cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 524,
+      "newLine": null,
+      "text": "        Require(survivors.Output.Trim() == \"0\", $\"{survivors.Output.Trim()} workload processes survived.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 525,
+      "newLine": null,
+      "text": "        return \"timed-out command and its setsid child were killed; 0 workload processes remain\";"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 526,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 527,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 528,
+      "newLine": null,
+      "text": "    private Task<string> HostFilesAsync()"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 529,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 530,
+      "newLine": null,
+      "text": "        var hits = evidence.ScanTree(environment.Paths.Workspace)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 531,
+      "newLine": null,
+      "text": "            .Concat(evidence.ScanTree(Path.Combine(environment.Paths.Work, \"mailbox\"))).ToList();"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 532,
+      "newLine": null,
+      "text": "        Require(hits.Count == 0, $\"Secrets found in host files: {string.Join(\", \", hits)}\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 533,
+      "newLine": null,
+      "text": "        return Task.FromResult(\"no registered secret in workspace or mailbox files on the host\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 534,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 535,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 536,
+      "newLine": null,
+      "text": "    private static async Task WaitForAsync(Func<bool> condition, string what, CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 537,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 538,
+      "newLine": null,
+      "text": "        var deadline = DateTime.UtcNow.AddSeconds(30);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 539,
+      "newLine": null,
+      "text": "        while (!condition())"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 540,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 541,
+      "newLine": null,
+      "text": "            Require(DateTime.UtcNow < deadline, $\"Timed out waiting for {what}.\");"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 542,
+      "newLine": null,
+      "text": "            await Task.Delay(200, cancellationToken);"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 543,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 544,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-11-h1",
+      "kind": "delete",
+      "oldLine": 545,
+      "newLine": null,
+      "text": "}"
+    }
+  ]
+}

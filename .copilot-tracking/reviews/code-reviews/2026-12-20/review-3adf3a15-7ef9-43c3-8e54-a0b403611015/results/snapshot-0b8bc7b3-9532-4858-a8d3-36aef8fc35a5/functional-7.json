@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "reviewId": "review-3adf3a15-7ef9-43c3-8e54-a0b403611015",
+  "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+  "workItemId": "functional-7",
+  "execution": "completed",
+  "summary": "No substantive functional defect identified within the assigned area.",
+  "coverage": {
+    "notApplicable": null,
+    "fileIds": [
+      "file-1",
+      "file-2",
+      "file-23"
+    ],
+    "hunkIds": [
+      "file-1-h1",
+      "file-2-h1",
+      "file-2-h2",
+      "file-2-h3",
+      "file-23-h1",
+      "file-23-h2",
+      "file-23-h3",
+      "file-23-h4",
+      "file-23-h5"
+    ]
+  },
+  "findings": [],
+  "observations": [
+    "README now documents only sdk-gate, sdk-preflight, and fixed sdk-run and accurately describes token stdin handling and current host-tool/permission evidence.",
+    "docs/spec.md describes the mailbox route as retired and records the approved SDK 2 proof; project overview identifies SDK 2 as the current implementation.",
+    "The prior approved Run details are supplied by the session history; the raw local Run evidence was not reopened in this code-review pass."
+  ],
+  "limitations": []
+}

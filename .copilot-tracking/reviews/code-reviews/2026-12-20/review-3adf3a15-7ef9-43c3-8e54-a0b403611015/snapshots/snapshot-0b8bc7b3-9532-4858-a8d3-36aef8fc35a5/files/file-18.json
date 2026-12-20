@@ -1,0 +1,217 @@
+{
+  "schemaVersion": 1,
+  "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+  "fileId": "file-18",
+  "lines": [
+    {
+      "hunkId": "file-18-h1",
+      "kind": "context",
+      "oldLine": 66,
+      "newLine": 66,
+      "text": ""
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "context",
+      "oldLine": 67,
+      "newLine": 67,
+      "text": "public sealed record RunPaths(string Root)"
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "context",
+      "oldLine": 68,
+      "newLine": 68,
+      "text": "{"
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 69,
+      "text": "    public static string RunsRoot { get; } = Path.Combine("
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 70,
+      "text": "        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), \"compareModels\", \"IsolatedRuns\");"
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 71,
+      "text": ""
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "context",
+      "oldLine": 69,
+      "newLine": 72,
+      "text": "    public string Work => Path.Combine(Root, \"work\");"
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "context",
+      "oldLine": 70,
+      "newLine": 73,
+      "text": ""
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "context",
+      "oldLine": 71,
+      "newLine": 74,
+      "text": "    public string Evidence => Path.Combine(Root, \"evidence\");"
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "context",
+      "oldLine": 72,
+      "newLine": 75,
+      "text": ""
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "context",
+      "oldLine": 73,
+      "newLine": 76,
+      "text": "    public string Workspace => Path.Combine(Work, \"workspace\");"
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "context",
+      "oldLine": 74,
+      "newLine": 77,
+      "text": ""
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "delete",
+      "oldLine": 75,
+      "newLine": null,
+      "text": "    public string Pristine => Path.Combine(Work, \"pristine\");"
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "delete",
+      "oldLine": 76,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "delete",
+      "oldLine": 77,
+      "newLine": null,
+      "text": "    public string Requests => Path.Combine(Work, \"mailbox\", \"requests\");"
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "delete",
+      "oldLine": 78,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "delete",
+      "oldLine": 79,
+      "newLine": null,
+      "text": "    public string Responses => Path.Combine(Work, \"mailbox\", \"responses\");"
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "delete",
+      "oldLine": 80,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "context",
+      "oldLine": 81,
+      "newLine": 78,
+      "text": "    public string Evaluation => Path.Combine(Work, \"evaluation\");"
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "context",
+      "oldLine": 82,
+      "newLine": 79,
+      "text": ""
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "context",
+      "oldLine": 83,
+      "newLine": 80,
+      "text": "    public string SessionStorage(string role) => Path.Combine(Work, \"sessions\", role);"
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "delete",
+      "oldLine": 84,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "delete",
+      "oldLine": 85,
+      "newLine": null,
+      "text": "    public RunPaths Child(string name) => new(Path.Combine(Work, name));"
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "delete",
+      "oldLine": 86,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "delete",
+      "oldLine": 87,
+      "newLine": null,
+      "text": "    public void CreateMailbox()"
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "delete",
+      "oldLine": 88,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "delete",
+      "oldLine": 89,
+      "newLine": null,
+      "text": "        Directory.CreateDirectory(Requests);"
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "delete",
+      "oldLine": 90,
+      "newLine": null,
+      "text": "        Directory.CreateDirectory(Responses);"
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "delete",
+      "oldLine": 91,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-18-h1",
+      "kind": "context",
+      "oldLine": 92,
+      "newLine": 81,
+      "text": "}"
+    }
+  ]
+}

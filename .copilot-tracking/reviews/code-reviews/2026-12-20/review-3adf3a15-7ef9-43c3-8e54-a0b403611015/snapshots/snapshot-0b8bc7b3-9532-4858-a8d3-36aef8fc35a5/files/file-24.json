@@ -1,0 +1,833 @@
+{
+  "schemaVersion": 1,
+  "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+  "fileId": "file-24",
+  "lines": [
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 1,
+      "text": "using System.Net;"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 2,
+      "text": "using System.Text.Json;"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 3,
+      "text": "using Microsoft.WSL.Containers;"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 4,
+      "text": "using WslContainerFeasibility;"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 5,
+      "text": ""
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 6,
+      "text": "namespace IsolatedCopilotRun;"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 7,
+      "text": ""
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 8,
+      "text": "internal static class IsolationChecks"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 9,
+      "text": "{"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 10,
+      "text": "    internal const string AgentDrop = \"/opt/copilot/drop-workload\";"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 11,
+      "text": "    internal const string ExecutorDrop = \"/opt/sandbox/drop-workload\";"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 12,
+      "text": ""
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 13,
+      "text": "    internal static async Task<string> VerifyRolePrivilegeAsync("
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 14,
+      "text": "        Container container, JsonElement root, string sessionName, PreparedImage image, ContainerNetworkingMode? network,"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 15,
+      "text": "        string drop, CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 16,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 17,
+      "text": "        var host = root.GetProperty(\"HostConfig\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 18,
+      "text": "        Require(host.GetProperty(\"CapDrop\").EnumerateArray().Select(value => value.GetString()).SequenceEqual([\"ALL\"]),"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 19,
+      "text": "            \"CapDrop is not exactly ALL.\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 20,
+      "text": "        var added = host.GetProperty(\"CapAdd\").EnumerateArray()"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 21,
+      "text": "            .Select(value => value.GetString()!.Replace(\"CAP_\", \"\", StringComparison.Ordinal)).Order().ToArray();"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 22,
+      "text": "        Require(added.SequenceEqual(Wsl.Capabilities.Order()), $\"CapAdd is {string.Join(',', added)}.\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 23,
+      "text": "        Require(!host.TryGetProperty(\"Privileged\", out var privileged) || privileged.ValueKind == JsonValueKind.False,"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 24,
+      "text": "            \"Inspect() reports a privileged container.\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 25,
+      "text": "        if (root.GetProperty(\"Config\").TryGetProperty(\"Entrypoint\", out var entrypoint)"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 26,
+      "text": "            && entrypoint.ValueKind == JsonValueKind.Array)"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 27,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 28,
+      "text": "            Require(!entrypoint.EnumerateArray().Any(), \"The image defines an ENTRYPOINT.\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 29,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 30,
+      "text": ""
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 31,
+      "text": "        Require(root.GetProperty(\"Image\").GetString() == image.ImageId, \"Container image ID does not match the built image.\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 32,
+      "text": "        if (network is { } mode)"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 33,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 34,
+      "text": "            Require(string.Equals(host.GetProperty(\"NetworkMode\").GetString(), mode == ContainerNetworkingMode.Bridged ? \"bridge\" : \"none\","
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 35,
+      "text": "                StringComparison.OrdinalIgnoreCase), $\"Unexpected network mode {host.GetProperty(\"NetworkMode\").GetString()}.\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 36,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 37,
+      "text": ""
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 38,
+      "text": "        string id = root.GetProperty(\"Id\").GetString()!;"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 39,
+      "text": "        string daemon = (await RunImages.WslcAsync(cancellationToken, \"--session\", sessionName, \"system\", \"session\", \"run\","
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 40,
+      "text": "            \"docker\", \"inspect\", \"--format\", \"{{.HostConfig.Privileged}}\", id)).Trim();"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 41,
+      "text": "        Require(daemon == \"false\", $\"Daemon reports Privileged={daemon}.\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 42,
+      "text": "        string checkState = drop[..drop.LastIndexOf('/')] + \"/check-state\";"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 43,
+      "text": "        var workload = await Wsl.ProbeAsync(container, [drop, \"/bin/sh\", checkState], cancellationToken);"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 44,
+      "text": "        Require(workload.ExitCode == 0 && workload.Output.Contains(\"STATE_OK\"), $\"Workload state check failed: {workload.Output.Trim()}\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 45,
+      "text": "        var asRoot = await Wsl.ProbeAsync(container, [\"/bin/sh\", checkState], cancellationToken);"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 46,
+      "text": "        Require(asRoot.ExitCode != 0 && !asRoot.Output.Contains(\"STATE_OK\"), \"Negative control: check-state passed as root.\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 47,
+      "text": "        return $\"CapDrop=ALL CapAdd={string.Join(',', added)} privileged=false(daemon) image={image.ImageId[..19]} \" +"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 48,
+      "text": "               $\"{workload.Output.Split('\\n')[0].Trim()}; root control rejected\";"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 49,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 50,
+      "text": ""
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 51,
+      "text": "    internal static async Task<string> VerifyRuntimePrivilegeAsync("
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 52,
+      "text": "        Container agentContainer, string executable, CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 53,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 54,
+      "text": "        var result = await Wsl.ProbeAsync(agentContainer, [\"/bin/sh\", \"-c\","
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 55,
+      "text": "            \"for d in /proc/[0-9]*; do if { tr '\\\\0' ' ' < \\\"$d/cmdline\\\"; } 2>/dev/null \" +"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 56,
+      "text": "            \"| awk -v prefix=\\\"$1 \\\" 'index($0, prefix) == 1 {found=1} END {exit !found}'; then \" +"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 57,
+      "text": "            \"awk '/^Uid:/{u=$2} /^CapEff:/{c=$2} /^CapBnd:/{b=$2} /^NoNewPrivs:/{n=$2} END{print u, c, b, n}' \\\"$d/status\\\" || exit; fi; done\","
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 58,
+      "text": "            \"sh\", executable],"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 59,
+      "text": "            cancellationToken);"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 60,
+      "text": "        string[] lines = result.Output.Split('\\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 61,
+      "text": "        Require(result.ExitCode == 0 && lines.Length >= 1, \"The runtime process state was not available.\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 62,
+      "text": "        Require(lines.All(line => line == \"1000 0000000000000000 0000000000000000 1\"),"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 63,
+      "text": "            $\"Runtime process state is not workload/no-caps/no-new-privs: {string.Join(\" | \", lines)}\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 64,
+      "text": "        return $\"{lines.Length} runtime process(es): uid=1000 CapEff=0 CapBnd=0 NoNewPrivs=1\";"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 65,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 66,
+      "text": ""
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 67,
+      "text": "    internal static async Task<string> VerifyProcessVisibilityAsync("
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 68,
+      "text": "        Container agentContainer, Container executorContainer, string executable, CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 69,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 70,
+      "text": "        const string commandLineScan ="
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 71,
+      "text": "            \"for f in /proc/[0-9]*/cmdline; do { tr '\\\\0' ' ' < \\\"$f\\\"; } 2>/dev/null; echo; done \" +"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 72,
+      "text": "            \"| awk -v prefix=\\\"$1\\\" 'index($0, prefix) == 1 {n++} END {print n+0}'\";"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 73,
+      "text": "        string prefix = executable + \" \";"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 74,
+      "text": "        var agent = await Wsl.WorkloadProbeAsync(agentContainer, AgentDrop, commandLineScan, cancellationToken, prefix);"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 75,
+      "text": "        var executor = await Wsl.WorkloadProbeAsync(executorContainer, ExecutorDrop, commandLineScan, cancellationToken, prefix);"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 76,
+      "text": "        Require(agent.ExitCode == 0 && int.TryParse(agent.Output.Trim(), out int seen) && seen >= 1,"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 77,
+      "text": "            \"Positive control: the agent cannot see its runtime process.\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 78,
+      "text": "        Require(executor.ExitCode == 0 && executor.Output.Trim() == \"0\","
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 79,
+      "text": "            \"Process visibility: runtime absence in the executor was not verified.\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 80,
+      "text": "        return \"agent sees its runtime; executor sees 0 runtime processes\";"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 81,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 82,
+      "text": ""
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 83,
+      "text": "    internal static async Task<string> VerifyExecutorNetworkingAsync("
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 84,
+      "text": "        Container blockedExecutor, Container bridgedExecutor, CancellationToken cancellationToken)"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 85,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 86,
+      "text": "        const string networkProbe ="
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 87,
+      "text": "            \"ip=\\\"$2\\\"; [ -n \\\"$ip\\\" ] || ip=$(getent hosts host.wslc.internal | awk '$1 ~ /^[0-9.]+$/ {print $1; exit}'); \" +"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 88,
+      "text": "            \"echo \\\"IP=$ip\\\"; timeout 5 bash -c 'exec 3<>/dev/tcp/$0/$1 && printf \\\"GET / HTTP/1.0\\\\r\\\\n\\\\r\\\\n\\\" >&3 && cat <&3' \\\"$ip\\\" \\\"$1\\\" \" +"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 89,
+      "text": "            \"| grep -q OK && echo REACHED || echo BLOCKED\";"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 90,
+      "text": "        using var endpoint = new LoopbackEndpoint();"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 91,
+      "text": "        string blockedMode = Wsl.Inspect(blockedExecutor).GetProperty(\"HostConfig\").GetProperty(\"NetworkMode\").GetString() ?? \"\";"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 92,
+      "text": "        string bridgedMode = Wsl.Inspect(bridgedExecutor).GetProperty(\"HostConfig\").GetProperty(\"NetworkMode\").GetString() ?? \"\";"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 93,
+      "text": "        Require(blockedMode == \"none\", $\"Blocked Task executor network mode is '{blockedMode}'.\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 94,
+      "text": "        Require(bridgedMode == \"bridge\", $\"Unrestricted positive-control network mode is '{bridgedMode}'.\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 95,
+      "text": "        var positiveRequest = endpoint.WaitForRequestAsync(TimeSpan.FromSeconds(15));"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 96,
+      "text": "        var positive = await Wsl.WorkloadProbeAsync(bridgedExecutor, ExecutorDrop, networkProbe,"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 97,
+      "text": "            cancellationToken, endpoint.Port.ToString(), \"\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 98,
+      "text": "        bool accepted = await positiveRequest;"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 99,
+      "text": "        Require(positive.ExitCode == 0 && positive.Output.Contains(\"REACHED\") && accepted,"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 100,
+      "text": "            $\"Positive control: a bridged container could not reach the host endpoint (accepted={accepted}, {positive.Output.Trim()}).\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 101,
+      "text": "        string address = positive.Output.Split('\\n').First(line => line.StartsWith(\"IP=\", StringComparison.Ordinal))[3..].Trim();"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 102,
+      "text": "        Require(IPAddress.TryParse(address, out _), \"The bridged control reported no host address.\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 103,
+      "text": "        var blockedRequest = endpoint.WaitForRequestAsync(TimeSpan.FromSeconds(8));"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 104,
+      "text": "        var blocked = await Wsl.WorkloadProbeAsync(blockedExecutor, ExecutorDrop, networkProbe,"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 105,
+      "text": "            cancellationToken, endpoint.Port.ToString(), address);"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 106,
+      "text": "        bool reached = await blockedRequest;"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 107,
+      "text": "        Require(blocked.ExitCode == 0 && blocked.Output.Contains(\"BLOCKED\") && !reached, \"The executor's network block was not verified.\");"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 108,
+      "text": "        return $\"explicit unrestricted control (bridge) reached {address}:{endpoint.Port}; blocked executor (none) could not\";"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 109,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 110,
+      "text": ""
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 111,
+      "text": "    private static void Require(bool condition, string message)"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 112,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 113,
+      "text": "        if (!condition)"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 114,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 115,
+      "text": "            throw new InvalidOperationException(message);"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 116,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 117,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-24-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 118,
+      "text": "}"
+    }
+  ]
+}

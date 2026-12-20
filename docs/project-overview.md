@@ -29,9 +29,8 @@ Canonical product vocabulary is in the root [glossary](../GLOSSARY.md).
 | `src/WslContainerFeasibility.Tests` | xUnit coverage that uses the native Windows WSL Containers API for fixture, boundary, forwarding, protected Evaluation, cancellation/timeout, cleanup, and non-root spike tests. These integration tests require the Windows/WSL prerequisites and may pull pinned images. |
 | `src/CopilotHeadlessFeasibility` | Separate .NET console experiment using the official Copilot SDK to connect to a headless Copilot CLI, inspect SDK/runtime compatibility, and initialize a restricted tool configuration with a non-executing MCP stub. It sends no prompt and performs no inference. |
 | `src/CopilotHeadlessFeasibility.Tests` | Tests the headless server connection-token behavior and the SDK/tool initialization experiment. The live test requires a separately supplied, verified CLI binary and is not part of the WSL test suite. |
-| `src/IsolatedCopilotRun` | Console harness for a bounded coding Run: model discovery, synthetic gate, billable confirmation, separate agent/executor WSL sessions, host mailbox relay, restricted tools, local evidence, and separate protected Evaluation. |
-| `src/IsolatedCopilotRun.Mailbox` | Linux MCP stdio server exposing only `run_command`; it writes requests and reads host responses without executing Task commands itself. |
-| `src/IsolatedCopilotRun.Tests` | Focused permission, tool-surface, mailbox, evidence, and missing-telemetry checks. The console `gate` command separately exercises real WSL isolation controls. |
+| `src/IsolatedCopilotRun` | SDK 2 console harness for the bounded `slugify` Run: model discovery, synthetic gate, billable confirmation, separate agent/executor WSL sessions, host-owned tools, local evidence, and protected Evaluation. |
+| `src/IsolatedCopilotRun.Tests` | Focused SDK 2 permission, host-tool, evidence, and missing-telemetry checks; WSL integration coverage exercises executor isolation and protected Evaluation. |
 | `src/NonRootSpike` | Test-only Debian image recipe and Linux probes for workload privilege dropping. It is exercised by a WSL integration test using an externally built image. The test image intentionally contains unsafe privilege-escalation controls; it is not a Task image or production base image. |
 
 The Copilot SDK experiment and the WSL interface are independent prototypes;

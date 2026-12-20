@@ -1,0 +1,427 @@
+{
+  "schemaVersion": 1,
+  "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+  "fileId": "file-19",
+  "lines": [
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 1,
+      "newLine": null,
+      "text": "using System.Text.Json.Nodes;"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 2,
+      "newLine": null,
+      "text": "using GitHub.Copilot;"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 3,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 4,
+      "newLine": null,
+      "text": "namespace IsolatedCopilotRun;"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 5,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 6,
+      "newLine": null,
+      "text": "internal sealed class UsageSummary"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 7,
+      "newLine": null,
+      "text": "{"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 8,
+      "newLine": null,
+      "text": "    private readonly HashSet<string> _models = [];"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 9,
+      "newLine": null,
+      "text": "    private long? _input;"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 10,
+      "newLine": null,
+      "text": "    private long? _output;"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 11,
+      "newLine": null,
+      "text": "    private long? _reasoning;"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 12,
+      "newLine": null,
+      "text": "    private long? _cacheRead;"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 13,
+      "newLine": null,
+      "text": "    private long? _cacheWrite;"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 14,
+      "newLine": null,
+      "text": "    private double? _modelMultiplierCost;"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 15,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 16,
+      "newLine": null,
+      "text": "    public int Calls { get; private set; }"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 17,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 18,
+      "newLine": null,
+      "text": "    public void Add(AssistantUsageData data)"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 19,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 20,
+      "newLine": null,
+      "text": "        Calls++;"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 21,
+      "newLine": null,
+      "text": "        Add(ref _input, data.InputTokens);"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 22,
+      "newLine": null,
+      "text": "        Add(ref _output, data.OutputTokens);"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 23,
+      "newLine": null,
+      "text": "        Add(ref _reasoning, data.ReasoningTokens);"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 24,
+      "newLine": null,
+      "text": "        Add(ref _cacheRead, data.CacheReadTokens);"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 25,
+      "newLine": null,
+      "text": "        Add(ref _cacheWrite, data.CacheWriteTokens);"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 26,
+      "newLine": null,
+      "text": "        if (data.Cost is { } cost)"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 27,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 28,
+      "newLine": null,
+      "text": "            _modelMultiplierCost = (_modelMultiplierCost ?? 0) + cost;"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 29,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 30,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 31,
+      "newLine": null,
+      "text": "        if (data.Model is { } model)"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 32,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 33,
+      "newLine": null,
+      "text": "            _models.Add(model);"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 34,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 35,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 36,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 37,
+      "newLine": null,
+      "text": "    public JsonObject ToJson() => new()"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 38,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 39,
+      "newLine": null,
+      "text": "        [\"telemetryStatus\"] = Calls == 0 ? \"unknown\" : \"reported\","
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 40,
+      "newLine": null,
+      "text": "        [\"modelCalls\"] = Calls == 0 ? null : Calls,"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 41,
+      "newLine": null,
+      "text": "        [\"models\"] = _models.Count == 0 ? null : new JsonArray(_models.Select(model => (JsonNode)model).ToArray()),"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 42,
+      "newLine": null,
+      "text": "        [\"inputTokens\"] = _input,"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 43,
+      "newLine": null,
+      "text": "        [\"outputTokens\"] = _output,"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 44,
+      "newLine": null,
+      "text": "        [\"reasoningTokens\"] = _reasoning,"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 45,
+      "newLine": null,
+      "text": "        [\"cacheReadTokens\"] = _cacheRead,"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 46,
+      "newLine": null,
+      "text": "        [\"cacheWriteTokens\"] = _cacheWrite,"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 47,
+      "newLine": null,
+      "text": "        [\"inputTokensIncludeCache\"] = true,"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 48,
+      "newLine": null,
+      "text": "        [\"reasoningTokensAreOutputSubset\"] = true,"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 49,
+      "newLine": null,
+      "text": "        [\"reportedModelMultiplierCost\"] = _modelMultiplierCost,"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 50,
+      "newLine": null,
+      "text": "        [\"reportedModelMultiplierCostUnit\"] = \"model multiplier (not currency)\""
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 51,
+      "newLine": null,
+      "text": "    };"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 52,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 53,
+      "newLine": null,
+      "text": "    private static void Add(ref long? total, long? value)"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 54,
+      "newLine": null,
+      "text": "    {"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 55,
+      "newLine": null,
+      "text": "        if (value is { } reported)"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 56,
+      "newLine": null,
+      "text": "        {"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 57,
+      "newLine": null,
+      "text": "            total = (total ?? 0) + reported;"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 58,
+      "newLine": null,
+      "text": "        }"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 59,
+      "newLine": null,
+      "text": "    }"
+    },
+    {
+      "hunkId": "file-19-h1",
+      "kind": "delete",
+      "oldLine": 60,
+      "newLine": null,
+      "text": "}"
+    }
+  ]
+}

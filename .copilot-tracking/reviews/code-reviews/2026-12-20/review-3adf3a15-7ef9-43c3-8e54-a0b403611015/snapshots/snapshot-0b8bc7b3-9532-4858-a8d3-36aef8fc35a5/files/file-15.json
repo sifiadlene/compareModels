@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+  "fileId": "file-15",
+  "lines": [
+    {
+      "hunkId": "file-15-h1",
+      "kind": "context",
+      "oldLine": 61,
+      "newLine": 61,
+      "text": "            try"
+    },
+    {
+      "hunkId": "file-15-h1",
+      "kind": "context",
+      "oldLine": 62,
+      "newLine": 62,
+      "text": "            {"
+    },
+    {
+      "hunkId": "file-15-h1",
+      "kind": "context",
+      "oldLine": 63,
+      "newLine": 63,
+      "text": "                var inspection = Wsl.Inspect(evaluator);"
+    },
+    {
+      "hunkId": "file-15-h1",
+      "kind": "delete",
+      "oldLine": 64,
+      "newLine": null,
+      "text": "                await IsolationGate.VerifyRolePrivilegeAsync(evaluator, inspection, name, image,"
+    },
+    {
+      "hunkId": "file-15-h1",
+      "kind": "delete",
+      "oldLine": 65,
+      "newLine": null,
+      "text": "                    ContainerNetworkingMode.None, IsolationGate.ExecutorDrop, token);"
+    },
+    {
+      "hunkId": "file-15-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 64,
+      "text": "                await IsolationChecks.VerifyRolePrivilegeAsync(evaluator, inspection, name, image,"
+    },
+    {
+      "hunkId": "file-15-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 65,
+      "text": "                    ContainerNetworkingMode.None, IsolationChecks.ExecutorDrop, token);"
+    },
+    {
+      "hunkId": "file-15-h1",
+      "kind": "context",
+      "oldLine": 66,
+      "newLine": 66,
+      "text": "                await Wsl.VerifyHostMountsAsync(evaluator, inspection, [$\"{PermissionPolicy.Workspace} ro\"], token);"
+    },
+    {
+      "hunkId": "file-15-h1",
+      "kind": "context",
+      "oldLine": 67,
+      "newLine": 67,
+      "text": ""
+    },
+    {
+      "hunkId": "file-15-h1",
+      "kind": "context",
+      "oldLine": 68,
+      "newLine": 68,
+      "text": "                var ready = await RunPythonAsync(evaluator, \"print('ready')\", [], token);"
+    }
+  ]
+}

@@ -1,0 +1,854 @@
+{
+  "schemaVersion": 1,
+  "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+  "fileId": "file-23",
+  "lines": [
+    {
+      "hunkId": "file-23-h1",
+      "kind": "context",
+      "oldLine": 60,
+      "newLine": 60,
+      "text": ""
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "context",
+      "oldLine": 61,
+      "newLine": 61,
+      "text": "`src/IsolatedCopilotRun` implements the bounded `slugify` Task separately from"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "context",
+      "oldLine": 62,
+      "newLine": 62,
+      "text": "the WinUI fixture. Use x64 Windows, .NET 10, Git, and WSL Containers 3.0.5 with"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "delete",
+      "oldLine": 63,
+      "newLine": null,
+      "text": "`wslc` installed under `%ProgramFiles%\\WSL`. Image preparation downloads the"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "delete",
+      "oldLine": 64,
+      "newLine": null,
+      "text": "SHA-256-verified Copilot CLI 1.0.112 and builds digest-pinned Debian images"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "delete",
+      "oldLine": 65,
+      "newLine": null,
+      "text": "with `wslc build`; Docker Desktop is not required."
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 63,
+      "text": "`wslc` installed under `%ProgramFiles%\\WSL`. Image preparation uses the pinned"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 64,
+      "text": "Microsoft Copilot SDK 2.0.16 runtime 1.0.129 and builds digest-pinned Debian"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 65,
+      "text": "images with `wslc build`; Docker Desktop is not required."
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "context",
+      "oldLine": 66,
+      "newLine": 66,
+      "text": ""
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "context",
+      "oldLine": 67,
+      "newLine": 67,
+      "text": "The agent and executor use separate WSL sessions. The agent holds the Copilot"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "delete",
+      "oldLine": 68,
+      "newLine": null,
+      "text": "token and has bridged inference networking. The executor receives no token,"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "delete",
+      "oldLine": 69,
+      "newLine": null,
+      "text": "CLI, or mailbox mount; it shares only `/workspace` with the agent. A trusted"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "delete",
+      "oldLine": 70,
+      "newLine": null,
+      "text": "mailbox MCP server sends commands to a host relay, which starts them in the"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "delete",
+      "oldLine": 71,
+      "newLine": null,
+      "text": "executor as UID/GID 1000 with no workload capabilities and `no_new_privs`."
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "delete",
+      "oldLine": 72,
+      "newLine": null,
+      "text": "Evaluation restores trusted checks in a fresh, token-free container with no"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "delete",
+      "oldLine": 73,
+      "newLine": null,
+      "text": "network, after stopping the agent and executor."
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 68,
+      "text": "token and has bridged inference networking. The executor receives no token or"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 69,
+      "text": "agent runtime and shares only `/workspace`. SDK 2 host-owned tools dispatch"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 70,
+      "text": "commands and file operations to the executor as UID/GID 1000 with no workload"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 71,
+      "text": "capabilities and `no_new_privs`. Protected Evaluation runs in a fresh,"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 72,
+      "text": "token-free container with no network after Run roles have been released."
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "context",
+      "oldLine": 74,
+      "newLine": 73,
+      "text": ""
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "delete",
+      "oldLine": 75,
+      "newLine": null,
+      "text": "Run the synthetic-token isolation gate without authentication or inference:"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "delete",
+      "oldLine": 76,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "delete",
+      "oldLine": 77,
+      "newLine": null,
+      "text": "```powershell"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "delete",
+      "oldLine": 78,
+      "newLine": null,
+      "text": "dotnet run --project .\\src\\IsolatedCopilotRun\\IsolatedCopilotRun.csproj -- gate"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "delete",
+      "oldLine": 79,
+      "newLine": null,
+      "text": "dotnet test .\\src\\IsolatedCopilotRun.Tests\\IsolatedCopilotRun.Tests.csproj"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "delete",
+      "oldLine": 80,
+      "newLine": null,
+      "text": "```"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "delete",
+      "oldLine": 81,
+      "newLine": null,
+      "text": ""
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "delete",
+      "oldLine": 82,
+      "newLine": null,
+      "text": "Run the separate SDK 2 compatibility gate without a Copilot token or inference:"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 74,
+      "text": "Run the SDK 2 isolation gate without credentials or inference:"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "context",
+      "oldLine": 83,
+      "newLine": 75,
+      "text": ""
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "context",
+      "oldLine": 84,
+      "newLine": 76,
+      "text": "```powershell"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "context",
+      "oldLine": 85,
+      "newLine": 77,
+      "text": "dotnet run --project .\\src\\IsolatedCopilotRun\\IsolatedCopilotRun.csproj -- sdk-gate"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 78,
+      "text": "dotnet test .\\src\\IsolatedCopilotRun.Tests\\IsolatedCopilotRun.Tests.csproj"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "context",
+      "oldLine": 86,
+      "newLine": 79,
+      "text": "```"
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "context",
+      "oldLine": 87,
+      "newLine": 80,
+      "text": ""
+    },
+    {
+      "hunkId": "file-23-h1",
+      "kind": "context",
+      "oldLine": 88,
+      "newLine": 81,
+      "text": "It verifies the `Microsoft.Copilot.SDK` 2.0.16 / standalone runtime 1.0.129"
+    },
+    {
+      "hunkId": "file-23-h2",
+      "kind": "context",
+      "oldLine": 91,
+      "newLine": 84,
+      "text": "initialized tool names in `sdk-gate.json` at the printed evidence path. Only"
+    },
+    {
+      "hunkId": "file-23-h2",
+      "kind": "context",
+      "oldLine": 92,
+      "newLine": 85,
+      "text": "the six host-owned tool definitions are allowed in the Empty-mode session."
+    },
+    {
+      "hunkId": "file-23-h2",
+      "kind": "context",
+      "oldLine": 93,
+      "newLine": 86,
+      "text": "The gate calls the definitions locally to check dispatch to the executor; it"
+    },
+    {
+      "hunkId": "file-23-h2",
+      "kind": "delete",
+      "oldLine": 94,
+      "newLine": null,
+      "text": "does not send a model request or observe runtime-originated tool calls. It also"
+    },
+    {
+      "hunkId": "file-23-h2",
+      "kind": "delete",
+      "oldLine": 95,
+      "newLine": null,
+      "text": "checks privileges, mounts, process visibility, the loopback connection token,"
+    },
+    {
+      "hunkId": "file-23-h2",
+      "kind": "delete",
+      "oldLine": 96,
+      "newLine": null,
+      "text": "both executor network modes, and workload and container cleanup. The legacy"
+    },
+    {
+      "hunkId": "file-23-h2",
+      "kind": "delete",
+      "oldLine": 97,
+      "newLine": null,
+      "text": "`run` command continues to use the older CLI and mailbox path."
+    },
+    {
+      "hunkId": "file-23-h2",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 87,
+      "text": "does not send a model request. It also checks privileges, mounts, process"
+    },
+    {
+      "hunkId": "file-23-h2",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 88,
+      "text": "visibility, the loopback connection token, both executor network modes, and"
+    },
+    {
+      "hunkId": "file-23-h2",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 89,
+      "text": "workload and container cleanup. A separately approved SDK 2 `slugify` Run"
+    },
+    {
+      "hunkId": "file-23-h2",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 90,
+      "text": "observed runtime-originated executor dispatch and passed protected Evaluation."
+    },
+    {
+      "hunkId": "file-23-h2",
+      "kind": "context",
+      "oldLine": 98,
+      "newLine": 91,
+      "text": ""
+    },
+    {
+      "hunkId": "file-23-h2",
+      "kind": "context",
+      "oldLine": 99,
+      "newLine": 92,
+      "text": "Build the Release project before configuring credentials. With the same"
+    },
+    {
+      "hunkId": "file-23-h2",
+      "kind": "context",
+      "oldLine": 100,
+      "newLine": 93,
+      "text": "process-local `COPILOT_GITHUB_TOKEN` setup described below, check an exact"
+    },
+    {
+      "hunkId": "file-23-h3",
+      "kind": "context",
+      "oldLine": 123,
+      "newLine": 116,
+      "text": "There is no automatic retry or legacy fallback. The command reports agent"
+    },
+    {
+      "hunkId": "file-23-h3",
+      "kind": "context",
+      "oldLine": 124,
+      "newLine": 117,
+      "text": "completion, runtime tool dispatch, protected Evaluation, and cleanup"
+    },
+    {
+      "hunkId": "file-23-h3",
+      "kind": "context",
+      "oldLine": 125,
+      "newLine": 118,
+      "text": "separately in `sdk-run.json`. It retains observed typed usage without"
+    },
+    {
+      "hunkId": "file-23-h3",
+      "kind": "delete",
+      "oldLine": 126,
+      "newLine": null,
+      "text": "claiming complete totals. An authenticated Run remains to be verified."
+    },
+    {
+      "hunkId": "file-23-h3",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 119,
+      "text": "claiming complete totals."
+    },
+    {
+      "hunkId": "file-23-h3",
+      "kind": "context",
+      "oldLine": 127,
+      "newLine": 120,
+      "text": ""
+    },
+    {
+      "hunkId": "file-23-h3",
+      "kind": "context",
+      "oldLine": 128,
+      "newLine": 121,
+      "text": "The protected Evaluation copies only `slugify.py` into a fresh network-less"
+    },
+    {
+      "hunkId": "file-23-h3",
+      "kind": "context",
+      "oldLine": 129,
+      "newLine": 122,
+      "text": "WSL container after Run roles have been released. It mounts that copy read-only"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 135,
+      "newLine": 128,
+      "text": "dotnet test .\\src\\IsolatedCopilotRun.Tests\\IsolatedCopilotRun.Tests.csproj -c Release --filter FullyQualifiedName~ProtectedSlugifyEvaluationTests"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 136,
+      "newLine": 129,
+      "text": "```"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 137,
+      "newLine": 130,
+      "text": ""
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "delete",
+      "oldLine": 138,
+      "newLine": null,
+      "text": "For either live route, create a fine-grained token with only **Copilot Requests**"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 131,
+      "text": "For an SDK 2 live Run, create a fine-grained token with only **Copilot Requests**"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 139,
+      "newLine": 132,
+      "text": "permission. Do not paste it into chat, source files, command history, or a"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 140,
+      "newLine": 133,
+      "text": "cloud Copilot environment. Run this from the repository root in an interactive"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 141,
+      "newLine": 134,
+      "text": "PowerShell terminal; the hidden prompt reads it into process-local memory."
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "delete",
+      "oldLine": 142,
+      "newLine": null,
+      "text": "The following example invokes the unchanged legacy `run` command:"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 143,
+      "newLine": 135,
+      "text": ""
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 144,
+      "newLine": 136,
+      "text": "```powershell"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 145,
+      "newLine": 137,
+      "text": "$secret = Read-Host 'Copilot token (input hidden)' -AsSecureString"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 146,
+      "newLine": 138,
+      "text": "try {"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 147,
+      "newLine": 139,
+      "text": "    $env:COPILOT_GITHUB_TOKEN = [System.Net.NetworkCredential]::new('', $secret).Password"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "delete",
+      "oldLine": 148,
+      "newLine": null,
+      "text": "    $env:COMPAREMODELS_LIVE_RUN = '1'"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "delete",
+      "oldLine": 149,
+      "newLine": null,
+      "text": "    dotnet run --project .\\src\\IsolatedCopilotRun\\IsolatedCopilotRun.csproj -- run --model gpt-6.1-terra"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 140,
+      "text": "    dotnet run --project .\\src\\IsolatedCopilotRun\\IsolatedCopilotRun.csproj -- sdk-run --model gpt-6.1-terra"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 150,
+      "newLine": 141,
+      "text": "}"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 151,
+      "newLine": 142,
+      "text": "finally {"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "delete",
+      "oldLine": 152,
+      "newLine": null,
+      "text": "    Remove-Item Env:\\COPILOT_GITHUB_TOKEN, Env:\\COMPAREMODELS_LIVE_RUN -ErrorAction SilentlyContinue"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 143,
+      "text": "    Remove-Item Env:\\COPILOT_GITHUB_TOKEN -ErrorAction SilentlyContinue"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 153,
+      "newLine": 144,
+      "text": "    $secret.Dispose()"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 154,
+      "newLine": 145,
+      "text": "}"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 155,
+      "newLine": 146,
+      "text": "```"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 156,
+      "newLine": 147,
+      "text": ""
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "delete",
+      "oldLine": 157,
+      "newLine": null,
+      "text": "The harness discovers available Model strategies without substitution and"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 148,
+      "text": "The harness discovers available model strategies without substitution and"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 158,
+      "newLine": 149,
+      "text": "requires both the synthetic gate and live preflight to pass. Type `RUN` only"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 159,
+      "newLine": 150,
+      "text": "at the subsequent billable-work confirmation. One Run can make multiple"
+    },
+    {
+      "hunkId": "file-23-h4",
+      "kind": "context",
+      "oldLine": 160,
+      "newLine": 151,
+      "text": "model calls; its timeout is not a monetary cap. Use Ctrl+C to cancel. No Run"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "context",
+      "oldLine": 162,
+      "newLine": 153,
+      "text": ""
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "context",
+      "oldLine": 163,
+      "newLine": 154,
+      "text": "Task definitions under `src/IsolatedCopilotRun/tasks` contain the prompt,"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "context",
+      "oldLine": 164,
+      "newLine": 155,
+      "text": "starting workspace, trusted checks, package list, network policy (`blocked`"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "delete",
+      "oldLine": 165,
+      "newLine": null,
+      "text": "or explicitly `unrestricted`), and timeout. Pass `--task <directory>` to"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "delete",
+      "oldLine": 166,
+      "newLine": null,
+      "text": "choose another trusted local definition. Linux tools are installed at image"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "delete",
+      "oldLine": 167,
+      "newLine": null,
+      "text": "build time through the Task's package list, never on Run startup. Package"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "delete",
+      "oldLine": 168,
+      "newLine": null,
+      "text": "repositories can change, so the manifest records built image IDs and tar"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "delete",
+      "oldLine": 169,
+      "newLine": null,
+      "text": "hashes as well as pinned CLI/SDK/WSL versions."
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 156,
+      "text": "or explicitly `unrestricted`), and timeout for the fixed bundled `slugify`"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 157,
+      "text": "Task. No custom task path is accepted by the live command. Linux tools are"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 158,
+      "text": "installed at image build time through the Task's package list, never on Run"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 159,
+      "text": "startup. Package repositories can change, so the manifest records built image"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 160,
+      "text": "IDs and tar hashes as well as pinned SDK/runtime/WSL versions."
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "context",
+      "oldLine": 170,
+      "newLine": 161,
+      "text": ""
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "context",
+      "oldLine": 171,
+      "newLine": 162,
+      "text": "Evidence remains under `%LOCALAPPDATA%\\compareModels\\IsolatedRuns\\<run-id>\\evidence`:"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "delete",
+      "oldLine": 172,
+      "newLine": null,
+      "text": "the model catalog, gate/preflight reports, events, permission decisions, relay"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "delete",
+      "oldLine": 173,
+      "newLine": null,
+      "text": "log, patch, separate Evaluation result, usage, terminal outcome, and cleanup."
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 163,
+      "text": "the model catalog, gate/preflight and Run reports, host-tool and permission"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 164,
+      "text": "records, patch, separate Evaluation result, usage, terminal outcome, and cleanup."
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "context",
+      "oldLine": 174,
+      "newLine": 165,
+      "text": "Missing telemetry remains unknown; reported multiplier cost is not currency."
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "delete",
+      "oldLine": 175,
+      "newLine": null,
+      "text": "The token is supplied to the CLI through stdin and removed from MCP child"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "delete",
+      "oldLine": 176,
+      "newLine": null,
+      "text": "environments. Evidence writes reject registered token values, but logs and"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "delete",
+      "oldLine": 177,
+      "newLine": null,
+      "text": "patches can still contain sensitive Task content; do not upload them blindly."
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 166,
+      "text": "The token is supplied to the SDK runtime through stdin and removed from the"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 167,
+      "text": "process-local environment after the command exits. Evidence writes reject"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 168,
+      "text": "registered token values, but logs and patches can still contain sensitive Task"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "add",
+      "oldLine": null,
+      "newLine": 169,
+      "text": "content; do not upload them blindly."
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "context",
+      "oldLine": 178,
+      "newLine": 170,
+      "text": "These controlled proofs do not establish resistance to deliberate container"
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "context",
+      "oldLine": 179,
+      "newLine": 171,
+      "text": "escapes or the safety of arbitrary untrusted Tasks."
+    },
+    {
+      "hunkId": "file-23-h5",
+      "kind": "context",
+      "oldLine": 180,
+      "newLine": 172,
+      "text": ""
+    }
+  ]
+}

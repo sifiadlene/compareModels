@@ -1,0 +1,973 @@
+{
+  "schemaVersion": 1,
+  "reviewId": "review-3adf3a15-7ef9-43c3-8e54-a0b403611015",
+  "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+  "revision": 12,
+  "status": "completed",
+  "snapshotPath": "snapshots/snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5/snapshot.json",
+  "areas": [
+    {
+      "id": "runtime",
+      "title": "SDK 1 retirement and retained SDK 2 runtime",
+      "fileIds": [
+        "file-3",
+        "file-4",
+        "file-6",
+        "file-7",
+        "file-8",
+        "file-9",
+        "file-10",
+        "file-11",
+        "file-12",
+        "file-13",
+        "file-14",
+        "file-15",
+        "file-16",
+        "file-17",
+        "file-18",
+        "file-19",
+        "file-20",
+        "file-21",
+        "file-22",
+        "file-24"
+      ],
+      "summary": "The old mailbox route is removed while the SDK 2 execution path and shared isolation behavior are retained.",
+      "before": "The SDK 1 route and mailbox are built alongside SDK 2, which still shares legacy helpers.",
+      "after": "Only SDK 2 commands remain, with its run paths and isolation checks retained.",
+      "impact": []
+    },
+    {
+      "id": "tests",
+      "title": "Retained SDK 2 test coverage",
+      "fileIds": [
+        "file-5"
+      ],
+      "summary": "Obsolete SDK 1-only test cases are removed while SDK 2 policy coverage remains.",
+      "before": "The suite includes mailbox and SDK 1 assertions alongside SDK 2 tests.",
+      "after": "Tests focus on SDK 2 policies and live execution boundaries.",
+      "impact": []
+    },
+    {
+      "id": "docs",
+      "title": "Current-use documentation",
+      "fileIds": [
+        "file-1",
+        "file-2",
+        "file-23"
+      ],
+      "summary": "Current-use instructions and status are updated to match the retired SDK 1 route and verified SDK 2 path.",
+      "before": "Documentation describes the mailbox route as active.",
+      "after": "Documentation describes the SDK 2 route and completed proof.",
+      "impact": []
+    }
+  ],
+  "workItems": [
+    {
+      "id": "functional-1",
+      "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+      "perspective": "functional",
+      "areaIds": [
+        "runtime"
+      ],
+      "fileIds": [
+        "file-3",
+        "file-4",
+        "file-6",
+        "file-7",
+        "file-8",
+        "file-9",
+        "file-10",
+        "file-11",
+        "file-12",
+        "file-13",
+        "file-14",
+        "file-15",
+        "file-16",
+        "file-17",
+        "file-18",
+        "file-19",
+        "file-20",
+        "file-21",
+        "file-22",
+        "file-24"
+      ],
+      "hunkIds": [
+        "file-3-h1",
+        "file-4-h1",
+        "file-6-h1",
+        "file-7-h1",
+        "file-8-h1",
+        "file-9-h1",
+        "file-10-h1",
+        "file-11-h1",
+        "file-12-h1",
+        "file-13-h1",
+        "file-14-h1",
+        "file-14-h2",
+        "file-15-h1",
+        "file-16-h1",
+        "file-16-h2",
+        "file-17-h1",
+        "file-17-h2",
+        "file-17-h3",
+        "file-17-h4",
+        "file-17-h5",
+        "file-17-h6",
+        "file-17-h7",
+        "file-17-h8",
+        "file-17-h9",
+        "file-17-h10",
+        "file-18-h1",
+        "file-19-h1",
+        "file-20-h1",
+        "file-21-h1",
+        "file-22-h1",
+        "file-24-h1"
+      ],
+      "required": true,
+      "status": "completed",
+      "outputPath": "results/snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5/functional-1.json",
+      "coverage": {
+        "notApplicable": null,
+        "fileIds": [
+          "file-3",
+          "file-4",
+          "file-6",
+          "file-7",
+          "file-8",
+          "file-9",
+          "file-10",
+          "file-11",
+          "file-12",
+          "file-13",
+          "file-14",
+          "file-15",
+          "file-16",
+          "file-17",
+          "file-18",
+          "file-19",
+          "file-20",
+          "file-21",
+          "file-22",
+          "file-24"
+        ],
+        "hunkIds": [
+          "file-3-h1",
+          "file-4-h1",
+          "file-6-h1",
+          "file-7-h1",
+          "file-8-h1",
+          "file-9-h1",
+          "file-10-h1",
+          "file-11-h1",
+          "file-12-h1",
+          "file-13-h1",
+          "file-14-h1",
+          "file-14-h2",
+          "file-15-h1",
+          "file-16-h1",
+          "file-16-h2",
+          "file-17-h1",
+          "file-17-h2",
+          "file-17-h3",
+          "file-17-h4",
+          "file-17-h5",
+          "file-17-h6",
+          "file-17-h7",
+          "file-17-h8",
+          "file-17-h9",
+          "file-17-h10",
+          "file-18-h1",
+          "file-19-h1",
+          "file-20-h1",
+          "file-21-h1",
+          "file-22-h1",
+          "file-24-h1"
+        ]
+      },
+      "resultKey": "49e977bc5bd9280bee916ace2e4c2ffa19017c0eb9ddbdf74198ae10c69891ef",
+      "summary": "No substantive functional defect identified within the assigned area.",
+      "observations": [
+        "The project now builds only the Microsoft Copilot SDK 2 route; SDK 1 CLI command wiring, mailbox project, relay, and legacy image files are removed.",
+        "SDK 2 run storage, secret creation, ports, and isolation checks now reside in retained SDK 2 code; the gate and protected evaluator call the relocated checks.",
+        "Release tests and sdk-gate passed; all three opt-in WSL tests passed separately, with no inference sent."
+      ]
+    },
+    {
+      "id": "standards-2",
+      "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+      "perspective": "standards",
+      "areaIds": [
+        "runtime"
+      ],
+      "fileIds": [
+        "file-3",
+        "file-4",
+        "file-6",
+        "file-7",
+        "file-8",
+        "file-9",
+        "file-10",
+        "file-11",
+        "file-12",
+        "file-13",
+        "file-14",
+        "file-15",
+        "file-16",
+        "file-17",
+        "file-18",
+        "file-19",
+        "file-20",
+        "file-21",
+        "file-22",
+        "file-24"
+      ],
+      "hunkIds": [
+        "file-3-h1",
+        "file-4-h1",
+        "file-6-h1",
+        "file-7-h1",
+        "file-8-h1",
+        "file-9-h1",
+        "file-10-h1",
+        "file-11-h1",
+        "file-12-h1",
+        "file-13-h1",
+        "file-14-h1",
+        "file-14-h2",
+        "file-15-h1",
+        "file-16-h1",
+        "file-16-h2",
+        "file-17-h1",
+        "file-17-h2",
+        "file-17-h3",
+        "file-17-h4",
+        "file-17-h5",
+        "file-17-h6",
+        "file-17-h7",
+        "file-17-h8",
+        "file-17-h9",
+        "file-17-h10",
+        "file-18-h1",
+        "file-19-h1",
+        "file-20-h1",
+        "file-21-h1",
+        "file-22-h1",
+        "file-24-h1"
+      ],
+      "required": true,
+      "status": "completed",
+      "outputPath": "results/snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5/standards-2.json",
+      "coverage": {
+        "notApplicable": null,
+        "fileIds": [
+          "file-3",
+          "file-4",
+          "file-6",
+          "file-7",
+          "file-8",
+          "file-9",
+          "file-10",
+          "file-11",
+          "file-12",
+          "file-13",
+          "file-14",
+          "file-15",
+          "file-16",
+          "file-17",
+          "file-18",
+          "file-19",
+          "file-20",
+          "file-21",
+          "file-22",
+          "file-24"
+        ],
+        "hunkIds": [
+          "file-3-h1",
+          "file-4-h1",
+          "file-6-h1",
+          "file-7-h1",
+          "file-8-h1",
+          "file-9-h1",
+          "file-10-h1",
+          "file-11-h1",
+          "file-12-h1",
+          "file-13-h1",
+          "file-14-h1",
+          "file-14-h2",
+          "file-15-h1",
+          "file-16-h1",
+          "file-16-h2",
+          "file-17-h1",
+          "file-17-h2",
+          "file-17-h3",
+          "file-17-h4",
+          "file-17-h5",
+          "file-17-h6",
+          "file-17-h7",
+          "file-17-h8",
+          "file-17-h9",
+          "file-17-h10",
+          "file-18-h1",
+          "file-19-h1",
+          "file-20-h1",
+          "file-21-h1",
+          "file-22-h1",
+          "file-24-h1"
+        ]
+      },
+      "resultKey": "28d532419d090a913daab438695f64645d0bf9601a167b1fc0db6b0e9d7f5eee",
+      "summary": "No material standards deviation identified within the assigned area.",
+      "observations": [
+        "Applied the repository root CLAUDE.md surgical-change guidance and the code-change conventions supplied for this repository; the change follows existing static helper and typed API patterns.",
+        "No material standards deviation was found in the SDK 2 migration; no separate C#-specific language skill is configured."
+      ]
+    },
+    {
+      "id": "readiness-3",
+      "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+      "perspective": "readiness",
+      "areaIds": [
+        "runtime"
+      ],
+      "fileIds": [
+        "file-3",
+        "file-4",
+        "file-6",
+        "file-7",
+        "file-8",
+        "file-9",
+        "file-10",
+        "file-11",
+        "file-12",
+        "file-13",
+        "file-14",
+        "file-15",
+        "file-16",
+        "file-17",
+        "file-18",
+        "file-19",
+        "file-20",
+        "file-21",
+        "file-22",
+        "file-24"
+      ],
+      "hunkIds": [
+        "file-3-h1",
+        "file-4-h1",
+        "file-6-h1",
+        "file-7-h1",
+        "file-8-h1",
+        "file-9-h1",
+        "file-10-h1",
+        "file-11-h1",
+        "file-12-h1",
+        "file-13-h1",
+        "file-14-h1",
+        "file-14-h2",
+        "file-15-h1",
+        "file-16-h1",
+        "file-16-h2",
+        "file-17-h1",
+        "file-17-h2",
+        "file-17-h3",
+        "file-17-h4",
+        "file-17-h5",
+        "file-17-h6",
+        "file-17-h7",
+        "file-17-h8",
+        "file-17-h9",
+        "file-17-h10",
+        "file-18-h1",
+        "file-19-h1",
+        "file-20-h1",
+        "file-21-h1",
+        "file-22-h1",
+        "file-24-h1"
+      ],
+      "required": true,
+      "status": "completed",
+      "outputPath": "results/snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5/readiness-3.json",
+      "coverage": {
+        "notApplicable": "This area contains implementation code only; PR metadata is absent from the local capture and changed-documentation coverage is assigned to the docs area.",
+        "fileIds": [
+          "file-3",
+          "file-4",
+          "file-6",
+          "file-7",
+          "file-8",
+          "file-9",
+          "file-10",
+          "file-11",
+          "file-12",
+          "file-13",
+          "file-14",
+          "file-15",
+          "file-16",
+          "file-17",
+          "file-18",
+          "file-19",
+          "file-20",
+          "file-21",
+          "file-22",
+          "file-24"
+        ],
+        "hunkIds": [
+          "file-3-h1",
+          "file-4-h1",
+          "file-6-h1",
+          "file-7-h1",
+          "file-8-h1",
+          "file-9-h1",
+          "file-10-h1",
+          "file-11-h1",
+          "file-12-h1",
+          "file-13-h1",
+          "file-14-h1",
+          "file-14-h2",
+          "file-15-h1",
+          "file-16-h1",
+          "file-16-h2",
+          "file-17-h1",
+          "file-17-h2",
+          "file-17-h3",
+          "file-17-h4",
+          "file-17-h5",
+          "file-17-h6",
+          "file-17-h7",
+          "file-17-h8",
+          "file-17-h9",
+          "file-17-h10",
+          "file-18-h1",
+          "file-19-h1",
+          "file-20-h1",
+          "file-21-h1",
+          "file-22-h1",
+          "file-24-h1"
+        ]
+      },
+      "resultKey": "1b81b49c448d177d6bc14b660c0b5d6b8b44945f6e44332017227e86112edb36",
+      "summary": "Documentation and delivery readiness assessed within the local-capture boundary.",
+      "observations": [
+        "This is a local combined diff with no PR metadata; PR description, linked-issue metadata, and provider check status are not assessed.",
+        "The runtime files are not changed documentation; documentation accuracy is assessed in the docs area."
+      ]
+    },
+    {
+      "id": "functional-4",
+      "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+      "perspective": "functional",
+      "areaIds": [
+        "tests"
+      ],
+      "fileIds": [
+        "file-5"
+      ],
+      "hunkIds": [
+        "file-5-h1",
+        "file-5-h2",
+        "file-5-h3",
+        "file-5-h4",
+        "file-5-h5",
+        "file-5-h6"
+      ],
+      "required": true,
+      "status": "completed",
+      "outputPath": "results/snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5/functional-4.json",
+      "coverage": {
+        "notApplicable": null,
+        "fileIds": [
+          "file-5"
+        ],
+        "hunkIds": [
+          "file-5-h1",
+          "file-5-h2",
+          "file-5-h3",
+          "file-5-h4",
+          "file-5-h5",
+          "file-5-h6"
+        ]
+      },
+      "resultKey": "6dceb13833bf9ea1b5a53f06e1ebfa80dd3e9646e19cf5009c6cf3e8c9d26c38",
+      "summary": "No substantive functional defect identified within the assigned area.",
+      "observations": [
+        "Removed test cases exercise only the deleted SDK 1 tool-surface, permission, mailbox parsing/relay, and usage-summary route; retained tests continue to cover SDK 2 policies and evidence.",
+        "The Release suite passed 75 tests and each of the three opt-in WSL tests passed in a separate invocation."
+      ]
+    },
+    {
+      "id": "standards-5",
+      "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+      "perspective": "standards",
+      "areaIds": [
+        "tests"
+      ],
+      "fileIds": [
+        "file-5"
+      ],
+      "hunkIds": [
+        "file-5-h1",
+        "file-5-h2",
+        "file-5-h3",
+        "file-5-h4",
+        "file-5-h5",
+        "file-5-h6"
+      ],
+      "required": true,
+      "status": "completed",
+      "outputPath": "results/snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5/standards-5.json",
+      "coverage": {
+        "notApplicable": null,
+        "fileIds": [
+          "file-5"
+        ],
+        "hunkIds": [
+          "file-5-h1",
+          "file-5-h2",
+          "file-5-h3",
+          "file-5-h4",
+          "file-5-h5",
+          "file-5-h6"
+        ]
+      },
+      "resultKey": "5a5fd05638fe9e3eab6b8b94bd5695f4c1bfb79a70cf43b44ca2c275b1831777",
+      "summary": "No material standards deviation identified within the assigned area.",
+      "observations": [
+        "Applied repository root CLAUDE.md and established xUnit patterns in HostControlsTests; test ownership remains in the existing test class and project.",
+        "No material test-convention deviation was found."
+      ]
+    },
+    {
+      "id": "readiness-6",
+      "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+      "perspective": "readiness",
+      "areaIds": [
+        "tests"
+      ],
+      "fileIds": [
+        "file-5"
+      ],
+      "hunkIds": [
+        "file-5-h1",
+        "file-5-h2",
+        "file-5-h3",
+        "file-5-h4",
+        "file-5-h5",
+        "file-5-h6"
+      ],
+      "required": true,
+      "status": "completed",
+      "outputPath": "results/snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5/readiness-6.json",
+      "coverage": {
+        "notApplicable": "This area contains tests only; PR metadata is absent from the local capture and no documentation changed here.",
+        "fileIds": [
+          "file-5"
+        ],
+        "hunkIds": [
+          "file-5-h1",
+          "file-5-h2",
+          "file-5-h3",
+          "file-5-h4",
+          "file-5-h5",
+          "file-5-h6"
+        ]
+      },
+      "resultKey": "3d0c3aaee29dd03a59ef1422b6367a4537b6d0063b381d811ba5176e1c6093f5",
+      "summary": "Documentation and delivery readiness assessed within the local-capture boundary.",
+      "observations": [
+        "This is a local combined diff with no PR metadata; no test-area documentation changed, and PR-only checks do not apply."
+      ]
+    },
+    {
+      "id": "functional-7",
+      "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+      "perspective": "functional",
+      "areaIds": [
+        "docs"
+      ],
+      "fileIds": [
+        "file-1",
+        "file-2",
+        "file-23"
+      ],
+      "hunkIds": [
+        "file-1-h1",
+        "file-2-h1",
+        "file-2-h2",
+        "file-2-h3",
+        "file-23-h1",
+        "file-23-h2",
+        "file-23-h3",
+        "file-23-h4",
+        "file-23-h5"
+      ],
+      "required": true,
+      "status": "completed",
+      "outputPath": "results/snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5/functional-7.json",
+      "coverage": {
+        "notApplicable": null,
+        "fileIds": [
+          "file-1",
+          "file-2",
+          "file-23"
+        ],
+        "hunkIds": [
+          "file-1-h1",
+          "file-2-h1",
+          "file-2-h2",
+          "file-2-h3",
+          "file-23-h1",
+          "file-23-h2",
+          "file-23-h3",
+          "file-23-h4",
+          "file-23-h5"
+        ]
+      },
+      "resultKey": "72ad2cbee0f32391a2f2417b86d1401a502babfd8dd77d15f518a4855e98b9ea",
+      "summary": "No substantive functional defect identified within the assigned area.",
+      "observations": [
+        "README now documents only sdk-gate, sdk-preflight, and fixed sdk-run and accurately describes token stdin handling and current host-tool/permission evidence.",
+        "docs/spec.md describes the mailbox route as retired and records the approved SDK 2 proof; project overview identifies SDK 2 as the current implementation.",
+        "The prior approved Run details are supplied by the session history; the raw local Run evidence was not reopened in this code-review pass."
+      ]
+    },
+    {
+      "id": "standards-8",
+      "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+      "perspective": "standards",
+      "areaIds": [
+        "docs"
+      ],
+      "fileIds": [
+        "file-1",
+        "file-2",
+        "file-23"
+      ],
+      "hunkIds": [
+        "file-1-h1",
+        "file-2-h1",
+        "file-2-h2",
+        "file-2-h3",
+        "file-23-h1",
+        "file-23-h2",
+        "file-23-h3",
+        "file-23-h4",
+        "file-23-h5"
+      ],
+      "required": true,
+      "status": "completed",
+      "outputPath": "results/snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5/standards-8.json",
+      "coverage": {
+        "notApplicable": null,
+        "fileIds": [
+          "file-1",
+          "file-2",
+          "file-23"
+        ],
+        "hunkIds": [
+          "file-1-h1",
+          "file-2-h1",
+          "file-2-h2",
+          "file-2-h3",
+          "file-23-h1",
+          "file-23-h2",
+          "file-23-h3",
+          "file-23-h4",
+          "file-23-h5"
+        ]
+      },
+      "resultKey": "8c9b506ce84a4ad79561b8b9d3c24119a8024bad587fe5e590864ca691256c58",
+      "summary": "No material standards deviation identified within the assigned area.",
+      "observations": [
+        "Applied repository root CLAUDE.md documentation guidance and the existing Markdown conventions visible in the changed files.",
+        "Current-use docs use canonical SDK 2 command names, links, and explicit status language; no material standards issue was found."
+      ]
+    },
+    {
+      "id": "readiness-9",
+      "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+      "perspective": "readiness",
+      "areaIds": [
+        "docs"
+      ],
+      "fileIds": [
+        "file-1",
+        "file-2",
+        "file-23"
+      ],
+      "hunkIds": [
+        "file-1-h1",
+        "file-2-h1",
+        "file-2-h2",
+        "file-2-h3",
+        "file-23-h1",
+        "file-23-h2",
+        "file-23-h3",
+        "file-23-h4",
+        "file-23-h5"
+      ],
+      "required": true,
+      "status": "completed",
+      "outputPath": "results/snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5/readiness-9.json",
+      "coverage": {
+        "notApplicable": null,
+        "fileIds": [
+          "file-1",
+          "file-2",
+          "file-23"
+        ],
+        "hunkIds": [
+          "file-1-h1",
+          "file-2-h1",
+          "file-2-h2",
+          "file-2-h3",
+          "file-23-h1",
+          "file-23-h2",
+          "file-23-h3",
+          "file-23-h4",
+          "file-23-h5"
+        ]
+      },
+      "resultKey": "8d788a5b35338cd739e3e18c14b272f99971eb1688bb332f90fdbf4b8a6945d0",
+      "summary": "Documentation and delivery readiness assessed within the local-capture boundary.",
+      "observations": [
+        "Changed README, spec, and project overview align with the retained implementation and passed validation; obsolete MCP-child and relay-log directions were removed.",
+        "The README keeps the prior approved Run as the basis for the retirement; the supplied history reports it passed, while its raw report was not independently inspected in this review.",
+        "No PR metadata is present in this local capture; PR-specific deliverable checks remain outside this review."
+      ]
+    }
+  ],
+  "findings": [],
+  "limitations": [],
+  "artifacts": {
+    "report": "review.md",
+    "reportDigest": "d8d9a63e1c40f49fc0d1b89992403bfc77c8a5feaf838ed4fb9472b53e7dcea9"
+  },
+  "outcome": "approve",
+  "scope": {
+    "profile": "standard",
+    "depth": "standard",
+    "mode": "sweep",
+    "rationale": "Initial functional review of the complete local SDK 1 retirement diff, including code, tests, and current-use documentation."
+  },
+  "reasons": [
+    {
+      "id": "R1",
+      "title": "Retire the superseded SDK 1 route",
+      "why": "Remove the CLI-based run/gate, mailbox MCP project, relay and route-only files after the approved SDK 2 proof.",
+      "fileIds": [
+        "file-3",
+        "file-4",
+        "file-6",
+        "file-7",
+        "file-9",
+        "file-10",
+        "file-11",
+        "file-12",
+        "file-19",
+        "file-21",
+        "file-22"
+      ],
+      "hunkIds": []
+    },
+    {
+      "id": "R2",
+      "title": "Keep the SDK 2 execution path intact",
+      "why": "Move dependencies out of deleted SDK 1 types and preserve SDK 2 runtime, workspace, isolation and test behavior.",
+      "fileIds": [
+        "file-5",
+        "file-8",
+        "file-13",
+        "file-14",
+        "file-15",
+        "file-16",
+        "file-17",
+        "file-18",
+        "file-20",
+        "file-24"
+      ],
+      "hunkIds": []
+    },
+    {
+      "id": "R3",
+      "title": "Align current-use documentation",
+      "why": "Describe the SDK 2 workflow and verified proof without directing users to the retired mailbox route.",
+      "fileIds": [
+        "file-1",
+        "file-2",
+        "file-23"
+      ],
+      "hunkIds": []
+    }
+  ],
+  "changeMap": {
+    "title": "Retire SDK 1 while retaining SDK 2",
+    "description": "The legacy CLI/mailbox route is removed; SDK 2 remains the only isolated Run path, with its shared checks and current-use docs preserved.",
+    "boxes": [
+      {
+        "id": "implementation",
+        "label": "Isolated Run implementation and tests",
+        "parent": null
+      },
+      {
+        "id": "documentation",
+        "label": "Current-use documentation",
+        "parent": null
+      }
+    ],
+    "parts": [
+      {
+        "id": "legacy-route",
+        "label": "SDK 1 route and mailbox",
+        "box": "implementation",
+        "change": "removed",
+        "before": "SDK 1 run/gate, CLI image and mailbox relay are built and shipped.",
+        "after": null,
+        "fileIds": [
+          "file-3",
+          "file-4",
+          "file-6",
+          "file-7",
+          "file-9",
+          "file-10",
+          "file-11",
+          "file-12",
+          "file-19",
+          "file-21",
+          "file-22"
+        ],
+        "reasonIds": [
+          "R1"
+        ]
+      },
+      {
+        "id": "sdk2-route",
+        "label": "SDK 2 runtime and retained isolation checks",
+        "box": "implementation",
+        "change": "changed",
+        "before": "SDK 2 shares storage, secret, port and isolation helpers with SDK 1 types.",
+        "after": "SDK 2 owns its run paths, secret generation, ports and shared isolation checks.",
+        "fileIds": [
+          "file-8",
+          "file-13",
+          "file-14",
+          "file-15",
+          "file-16",
+          "file-17",
+          "file-18",
+          "file-20",
+          "file-24"
+        ],
+        "reasonIds": [
+          "R2"
+        ]
+      },
+      {
+        "id": "tests",
+        "label": "SDK 2 test suite",
+        "box": "implementation",
+        "change": "changed",
+        "before": "Mailbox and SDK 1-only behavior is tested beside SDK 2 controls.",
+        "after": "SDK 2 policy and live executor boundaries remain covered.",
+        "fileIds": [
+          "file-5"
+        ],
+        "reasonIds": [
+          "R2"
+        ]
+      },
+      {
+        "id": "docs",
+        "label": "Current-use docs and status",
+        "box": "documentation",
+        "change": "changed",
+        "before": "The legacy mailbox route is described as active.",
+        "after": "The docs describe SDK 2 and its completed approved proof.",
+        "fileIds": [
+          "file-1",
+          "file-2",
+          "file-23"
+        ],
+        "reasonIds": [
+          "R3"
+        ]
+      }
+    ],
+    "links": [
+      {
+        "from": "legacy-route",
+        "to": "sdk2-route",
+        "label": "is retired after proof",
+        "change": "removed",
+        "kind": "uses",
+        "anchor": null,
+        "uncertainty": "The transition spans the removed legacy implementation and retained SDK 2 runtime files."
+      },
+      {
+        "from": "sdk2-route",
+        "to": "tests",
+        "label": "is exercised by",
+        "change": "unchanged",
+        "kind": "checks",
+        "anchor": null,
+        "uncertainty": "The SDK 2 runtime contract is covered across direct and live test files."
+      },
+      {
+        "from": "docs",
+        "to": "sdk2-route",
+        "label": "describes",
+        "change": "unchanged",
+        "kind": "checks",
+        "anchor": null,
+        "uncertainty": "Current-use statements refer to multiple runtime and evidence files."
+      }
+    ]
+  },
+  "reviewers": [
+    {
+      "perspective": "functional",
+      "decision": "selected",
+      "reason": "Check retained SDK 2 behavior and regressions from SDK 1 route removal."
+    },
+    {
+      "perspective": "standards",
+      "decision": "selected",
+      "reason": "Check repository engineering instructions and applicable C#/.NET conventions."
+    },
+    {
+      "perspective": "readiness",
+      "decision": "selected",
+      "reason": "Check changed documentation accuracy and validation claims; no PR metadata exists for this local target."
+    },
+    {
+      "perspective": "security",
+      "decision": "not-needed",
+      "reason": "A non-functional security review was not requested; this run uses the default functional profile."
+    },
+    {
+      "perspective": "rai",
+      "decision": "not-needed",
+      "reason": "A non-functional RAI review was not requested; this run uses the default functional profile."
+    },
+    {
+      "perspective": "sssc",
+      "decision": "not-needed",
+      "reason": "A non-functional supply-chain review was not requested; this run uses the default functional profile."
+    },
+    {
+      "perspective": "performance",
+      "decision": "not-needed",
+      "reason": "A non-functional performance review was not requested; this run uses the default functional profile."
+    },
+    {
+      "perspective": "privacy",
+      "decision": "not-needed",
+      "reason": "A non-functional privacy review was not requested; this run uses the default functional profile."
+    },
+    {
+      "perspective": "accessibility",
+      "decision": "not-needed",
+      "reason": "An accessibility review was not requested; this run uses the default functional profile."
+    }
+  ]
+}

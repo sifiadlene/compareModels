@@ -1,0 +1,126 @@
+{
+  "schemaVersion": 1,
+  "snapshotId": "snapshot-0b8bc7b3-9532-4858-a8d3-36aef8fc35a5",
+  "fileId": "file-22",
+  "lines": [
+    {
+      "hunkId": "file-22-h1",
+      "kind": "delete",
+      "oldLine": 1,
+      "newLine": null,
+      "text": "#!/bin/sh"
+    },
+    {
+      "hunkId": "file-22-h1",
+      "kind": "delete",
+      "oldLine": 2,
+      "newLine": null,
+      "text": "# Reads the GitHub token and connection token from stdin so neither appears in"
+    },
+    {
+      "hunkId": "file-22-h1",
+      "kind": "delete",
+      "oldLine": 3,
+      "newLine": null,
+      "text": "# container configuration, Inspect() output or the process command line."
+    },
+    {
+      "hunkId": "file-22-h1",
+      "kind": "delete",
+      "oldLine": 4,
+      "newLine": null,
+      "text": "set -eu"
+    },
+    {
+      "hunkId": "file-22-h1",
+      "kind": "delete",
+      "oldLine": 5,
+      "newLine": null,
+      "text": "IFS= read -r COPILOT_GITHUB_TOKEN"
+    },
+    {
+      "hunkId": "file-22-h1",
+      "kind": "delete",
+      "oldLine": 6,
+      "newLine": null,
+      "text": "IFS= read -r COPILOT_CONNECTION_TOKEN"
+    },
+    {
+      "hunkId": "file-22-h1",
+      "kind": "delete",
+      "oldLine": 7,
+      "newLine": null,
+      "text": "if [ -n \"$COPILOT_GITHUB_TOKEN\" ]; then"
+    },
+    {
+      "hunkId": "file-22-h1",
+      "kind": "delete",
+      "oldLine": 8,
+      "newLine": null,
+      "text": "    export COPILOT_GITHUB_TOKEN"
+    },
+    {
+      "hunkId": "file-22-h1",
+      "kind": "delete",
+      "oldLine": 9,
+      "newLine": null,
+      "text": "else"
+    },
+    {
+      "hunkId": "file-22-h1",
+      "kind": "delete",
+      "oldLine": 10,
+      "newLine": null,
+      "text": "    unset COPILOT_GITHUB_TOKEN"
+    },
+    {
+      "hunkId": "file-22-h1",
+      "kind": "delete",
+      "oldLine": 11,
+      "newLine": null,
+      "text": "fi"
+    },
+    {
+      "hunkId": "file-22-h1",
+      "kind": "delete",
+      "oldLine": 12,
+      "newLine": null,
+      "text": "export COPILOT_CONNECTION_TOKEN"
+    },
+    {
+      "hunkId": "file-22-h1",
+      "kind": "delete",
+      "oldLine": 13,
+      "newLine": null,
+      "text": "export HOME=/home/workload COPILOT_HOME=/home/workload/.copilot COPILOT_AUTO_UPDATE=false"
+    },
+    {
+      "hunkId": "file-22-h1",
+      "kind": "delete",
+      "oldLine": 14,
+      "newLine": null,
+      "text": "cd /workspace"
+    },
+    {
+      "hunkId": "file-22-h1",
+      "kind": "delete",
+      "oldLine": 15,
+      "newLine": null,
+      "text": "exec /opt/copilot/copilot --headless --port 3000 --no-auto-update --log-level none \\"
+    },
+    {
+      "hunkId": "file-22-h1",
+      "kind": "delete",
+      "oldLine": 16,
+      "newLine": null,
+      "text": "    --disable-builtin-mcps --disallow-temp-dir --no-custom-instructions --disable-client-telemetry \\"
+    },
+    {
+      "hunkId": "file-22-h1",
+      "kind": "delete",
+      "oldLine": 17,
+      "newLine": null,
+      "text": "    --secret-env-vars=COPILOT_GITHUB_TOKEN,COPILOT_CONNECTION_TOKEN </dev/null"
+    }
+  ]
+}

@@ -134,67 +134,6 @@ public static class Wsl
         ProbeAsync(container, [dropWorkload, "/bin/sh", "-c", script, "sh", .. args], cancellationToken);
 
     /// <summary>
-    /// Runs a relayed Task command as the workload user. On timeout or cancellation every
-    /// workload-user process in the executor is killed and the absence of survivors is verified.
-    /// </summary>
-    public static async Task<RelayCommandResult> RunWorkloadCommandAsync(
-        Container executor, string command, TimeSpan timeout, CancellationToken cancellationToken)
-    {
-        using var process = executor.CreateProcess(new ProcessSettings
-        {
-            CommandLine = ["/opt/sandbox/drop-workload", "/bin/sh", "-c", command],
-            EnvironmentVariables = new Dictionary<string, string>(WorkloadEnvironment),
-            WorkingDirectory = PermissionPolicy.Workspace,
-            OutputMode = ProcessOutputMode.Event
-        });
-        var output = new StringBuilder();
-        bool truncated = false;
-        var gate = new Lock();
-        void Append(byte[] data)
-        {
-            using (gate.EnterScope())
-            {
-                string text = Encoding.UTF8.GetString(data);
-                int room = OutputLimit - output.Length;
-                if (text.Length > room)
-                {
-                    truncated = true;
-                    text = text[..Math.Max(0, room)];
-                }
-
-                output.Append(text);
-            }
-        }
-
-        var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        process.OutputReceived += Append;
-        process.ErrorReceived += Append;
-        process.Exited += code => exited.TrySetResult(code);
-        using var timeoutSource = new CancellationTokenSource(timeout);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutSource.Token);
-        process.Start();
-        try
-        {
-            int exitCode = await exited.Task.WaitAsync(linked.Token);
-            using (gate.EnterScope())
-            {
-                return new("completed", exitCode, output.ToString(), truncated);
-            }
-        }
-        catch (OperationCanceledException) when (linked.IsCancellationRequested)
-        {
-            await KillWorkloadAsync(executor);
-            await exited.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            cancellationToken.ThrowIfCancellationRequested();
-            using (gate.EnterScope())
-            {
-                return new("timeout", null, output.ToString(), truncated,
-                    $"command exceeded {timeout.TotalSeconds:0} seconds; workload processes were killed");
-            }
-        }
-    }
-
-    /// <summary>
     /// Runs one host-owned tool argv in the executor as the workload user from <c>/workspace</c>.
     /// One deadline covers stdin and execution; output from both streams is bounded in bytes.
     /// Cleanup after a timeout or oversize output is left to the caller.
