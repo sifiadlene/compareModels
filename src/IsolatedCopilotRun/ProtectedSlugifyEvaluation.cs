@@ -20,7 +20,7 @@ internal static class ProtectedSlugifyEvaluation
 
     // Call only after the Task executor has stopped. Only the fixed candidate file crosses the boundary.
     internal static async Task<SlugifyCheck[]> EvaluateAsync(
-        RunPaths paths, PreparedImage image, CancellationToken cancellationToken)
+        RunPaths paths, PreparedImage image, CancellationToken cancellationToken, Action? onCleanupVerified = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromMinutes(2));
@@ -50,10 +50,12 @@ internal static class ProtectedSlugifyEvaluation
         input.CopyTo(Path.Combine(paths.Evaluation, CandidateFile));
         string name = $"cmslug-{Guid.NewGuid():N}"[..20];
         var results = new List<SlugifyCheck>(cases.Length);
+        bool containerReleased = true;
         using var session = Wsl.StartSession(name, paths.SessionStorage("slugify-eval"));
         try
         {
             await Wsl.LoadImageAsync(session, image, token);
+            containerReleased = false;
             using var evaluator = Wsl.CreateRoleContainer(session, image, name, ContainerNetworkingMode.None,
                 [new ContainerVolume(paths.Evaluation, PermissionPolicy.Workspace, true)]);
             try
@@ -90,14 +92,21 @@ internal static class ProtectedSlugifyEvaluation
                 {
                     throw new InvalidOperationException("The Evaluation container was not deleted.");
                 }
+                containerReleased = true;
             }
         }
         finally
         {
             session.Terminate();
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            await Wsl.VerifySessionTerminatedAsync(name, cleanup.Token);
+            if (containerReleased)
+            {
+                onCleanupVerified?.Invoke();
+            }
         }
 
-        await Wsl.VerifySessionTerminatedAsync(name, token);
+        token.ThrowIfCancellationRequested();
         return [.. results];
     }
 

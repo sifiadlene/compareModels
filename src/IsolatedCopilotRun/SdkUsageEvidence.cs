@@ -3,10 +3,12 @@ using Microsoft.Copilot;
 
 namespace IsolatedCopilotRun;
 
-internal sealed class SdkUsageEvidence(EvidenceStore evidence)
+internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedModel = null)
 {
     private readonly Lock _gate = new();
     private string? _failureKind;
+    private bool _matchingModel;
+    private bool _contradictedModel;
 
     public void Record(SessionEvent sessionEvent)
     {
@@ -22,6 +24,17 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence)
             try
             {
                 evidence.AppendLine("usage.jsonl", sessionEvent.ToJson());
+                if (expectedModel is not null)
+                {
+                    if (sessionEvent is AssistantUsageEvent { Data.Model: { Length: > 0 } model })
+                    {
+                        _matchingModel |= model == expectedModel;
+                        _contradictedModel |= model != expectedModel;
+                    }
+#pragma warning disable MCPSDK001
+                    _contradictedModel |= sessionEvent is SessionAutoModeResolvedEvent;
+#pragma warning restore MCPSDK001
+                }
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
                 SecretLeakException or JsonException or NotSupportedException or ArgumentException)
@@ -40,6 +53,14 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence)
             {
                 throw new InvalidOperationException($"SDK usage evidence could not be recorded ({_failureKind}).");
             }
+        }
+    }
+
+    internal (bool Matched, bool Contradicted) ModelObservation()
+    {
+        using (_gate.EnterScope())
+        {
+            return (_matchingModel, _contradictedModel);
         }
     }
 }
