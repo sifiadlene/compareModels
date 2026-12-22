@@ -61,3 +61,29 @@ host isolation, network enforcement, or hard billing limits.
   and descendant termination must be revalidated for MXC `1.3.0`. No failed or
   unverified boundary may fall back to direct WSL, native Windows, or
   unsandboxed execution.
+
+## Allowlist evidence (issue #49)
+
+On 2026-12-22, Windows build 26300 with WSL 3.0.5 and MXC native 1.3.0 ran
+`src/MxcTaskNetwork.Tests` against real WSLc workloads, without credentials or
+inference:
+
+* The policy denies egress, ingress, and host loopback and sets
+  `runtimeConfig.networkProxy` to an app-owned host-loopback proxy.
+* Allowlist entries are IPv4 CIDR and TCP port only. The proxy rejects
+  hostnames and IPv6 literals, so no decision depends on DNS.
+* Separate WSLc workloads stood in for a Task command, a host-owned tool
+  command, and an MCP JSON-RPC client. Under this ADR, host-owned tool
+  commands and local MCP servers run in WSLc workloads, so they inherit the
+  same policy. The Task and MCP clients reached only the allowlisted endpoint
+  through the proxy. Denied endpoints returned 403 and were never contacted.
+* Clients that ignore the proxy could not connect directly to allowlisted,
+  denied, or public IPv4 endpoints, or to a public IPv6 endpoint. The
+  workload had no default route and no non-loopback IPv6 address, and MXC
+  refused its DNS queries.
+* An uncached image under denied egress is refused rather than pulled. Images
+  must be pre-warmed during setup or imported from a validated archive.
+
+The proxy records method, destination, decision, and reason only. Wiring the
+allowlisted policy into Runs is part of issue #11; until then the Run path
+continues to reject `allowlisted`.
