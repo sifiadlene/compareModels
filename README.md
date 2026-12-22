@@ -24,5 +24,7 @@ The core's tests use controlled adapters only (no SDK, WSL, or billing):
 dotnet test .\src\ComparisonCore.Tests\ComparisonCore.Tests.csproj -c Release
 ```
 
-Microsoft MXC is not used ([ADR 0002](docs/adr/0002-wsl-containers-and-copilot-sdk-only.md)).
-Earlier MXC spike results remain in [`docs/research`](docs/research/).
+The selected backend is Microsoft MXC with WSLc containment
+([ADR 0003](docs/adr/0003-mxc-wslc-and-copilot-sdk.md)). Existing native WSL
+and earlier MXC spike results remain historical evidence in
+[`docs/research`](docs/research/).

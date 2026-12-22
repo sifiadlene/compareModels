@@ -24,9 +24,9 @@ to understand the results without overstating Correctness or actual spend.
 ## Solution
 
 Provide a single-user WinUI 3 desktop application using C#/.NET, the official
-Microsoft Copilot SDK (formerly GitHub Copilot SDK), and native WSL containers
-for task execution
-([ADR 0002](./adr/0002-wsl-containers-and-copilot-sdk-only.md)).
+Microsoft Copilot SDK (formerly GitHub Copilot SDK), and Microsoft MXC with
+WSLc containment for task execution
+([ADR 0003](./adr/0003-mxc-wslc-and-copilot-sdk.md)).
 
 Users define reproducible Tasks and reusable Configurations, select model
 strategies including Auto and Fusion when supported, and launch repeated,
@@ -203,12 +203,12 @@ unsandboxed fallback.
 * Build a Windows-only WinUI 3 application using C#/.NET and the Windows App
   SDK. WPF is not the selected UI framework.
 * Use the official .NET Microsoft Copilot SDK 2.x (`Microsoft.Copilot.SDK`)
-  in Empty mode and native `Microsoft.WSL.Containers` integration. Do not
-  require Docker Desktop or Microsoft MXC.
-* Run the Copilot runtime in a token-holding WSL agent container, not in the
+  in Empty mode and `Microsoft.Mxc.Sdk` with explicit WSLc containment. Do
+  not require Docker Desktop.
+* Run the Copilot runtime in a token-holding WSLc agent workload, not in the
   application process. Execute every model tool through host-owned tools in
-  a separate token-free WSL executor container. Never fall back to an
-  unsandboxed path.
+  a separate token-free WSLc executor workload. Never fall back to direct WSL,
+  native Windows, or an unsandboxed path.
 * Separate desktop presentation from the public Comparison workflow. That
   workflow is the primary behavioral contract for orchestration, terminal
   outcomes, persisted evidence, and exports.
@@ -410,7 +410,7 @@ prove:
 
 * WinUI 3/.NET, compatible Copilot SDK/runtime, sign-in, and model-strategy
   discovery or validated selection
-* Native WSL container creation, prepared-image execution, project transfer,
+* MXC WSLc workload creation, prepared-image execution, project transfer,
   result collection, and app-owned cleanup
 * Isolation from host credentials, host files, and unrelated WSL workloads
 * Effective blocked and allowlisted task network policies across commands,
@@ -441,7 +441,7 @@ not duplicated through every UI control.
 * A WPF frontend or browser-based desktop shell
 * Docker Desktop as a prerequisite
 * Windows containers, Windows Sandbox, native Windows task execution, and
-  Microsoft MXC backends
+  MXC backends other than WSLc
 * Automatic environment support for arbitrary languages or repositories
 * Unsandboxed task execution or inherited host configuration
 * Interactive coaching, mid-Run approval, and automatic patch application from
@@ -463,9 +463,11 @@ The approved source requirements are recorded in the
 [glossary](../GLOSSARY.md). The testing seam was confirmed during specification
 preparation.
 
-[Microsoft's WSL container documentation](https://learn.microsoft.com/en-us/windows/wsl/wsl-container?tabs=csharp)
-documents WSL 2.9.3 or later and the C# container API. API availability alone
-does not verify this specification's isolation requirements.
+[Microsoft's MXC documentation](https://learn.microsoft.com/en-us/windows/apps/develop/mxc/platform-support)
+documents WSLc containment, and the
+[WSLc backend guide](https://github.com/microsoft/mxc/blob/v1.3.0/docs/backends/wslc/wsl-container-getting-started.md)
+requires WSL 3.0.5 or later. API availability alone does not verify this
+specification's isolation requirements.
 
 The [Microsoft Copilot SDK](https://github.com/microsoft/copilot-sdk) has model-, binding-,
 account-, policy-, and runtime-dependent capabilities. Revalidate exact .NET
@@ -513,7 +515,7 @@ runtime 1.0.129, SDK protocol 4
 SDK and runtime must be upgraded together; protocol 3 runtimes are
 incompatible. The SDK hosts the runtime in-process by default, which is
 neither a sandbox nor crash isolation; this project attaches to a runtime in
-the WSL agent container with `RuntimeConnection.ForTcp(host, port)`.
+the MXC WSLc agent workload with `RuntimeConnection.ForTcp(host, port)`.
 
 | Need | SDK 2.x mechanism | Status |
 | --- | --- | --- |
@@ -527,7 +529,7 @@ the WSL agent container with `RuntimeConnection.ForTcp(host, port)`.
 | Context controls | `Skills`, `Instructions`, `Agents`, `State.Memory`, `Tools.Search`, `Hooks` | Documented |
 | Lifecycle | `AbortAsync` stops the turn, not processes; `ResumeSessionAsync`, `DeleteSessionAsync` | Documented |
 
-Network enforcement remains the WSL container boundary.
+Network enforcement belongs to the MXC WSLc workload boundary.
 
 ### Copilot SDK to headless CLI feasibility
 

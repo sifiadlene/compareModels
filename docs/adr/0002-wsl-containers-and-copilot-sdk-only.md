@@ -9,6 +9,9 @@ ms.date: 2026-12-19
 Accepted on 2026-12-19. Supersedes
 [ADR 0001](./0001-windows-and-linux-task-environments.md).
 
+Superseded by [ADR 0003](./0003-mxc-wslc-and-copilot-sdk.md) on
+2026-12-22.
+
 ## Context
 
 ADR 0001 added Windows Tasks through MXC ProcessContainer alongside Linux
