@@ -20,10 +20,10 @@ compare coding-agent Configurations on reproducible repository-editing Tasks.
 Results stay local unless the user explicitly exports them. Inference still
 connects to Copilot services; local storage does not mean offline inference.
 
-Tasks run in Linux containers through the native `Microsoft.WSL.Containers`
-API, not a Docker Desktop dependency. Microsoft MXC, native Windows task
-execution, Windows containers, and Windows Sandbox are outside version 1. See
-[ADR 0002](./adr/0002-wsl-containers-and-copilot-sdk-only.md).
+Tasks run in Linux workloads through Microsoft MXC with explicit WSLc
+containment, not a Docker Desktop dependency. Native Windows task execution,
+Windows containers, and Windows Sandbox are outside version 1. See
+[ADR 0003](./adr/0003-mxc-wslc-and-copilot-sdk.md).
 
 ## Decision tree
 
@@ -32,7 +32,7 @@ technical gates are recorded in the [specification](./spec.md).
 
 * Local Windows application
   * WinUI 3, C#/.NET, and the official Microsoft Copilot SDK
-  * Native WSL container integration for task execution
+  * MXC WSLc integration for task execution
   * Explicit sign-in, local history, and user-initiated exports
 * Reproducible coding Tasks
   * Fixed project snapshot, prompt, environment, and resource limits
@@ -294,7 +294,7 @@ Before full application development, prove the following together on Windows:
    and compatible runtime.
 1. Account sign-in and discovery or validated selection of available strategies,
    including Auto and Fusion where available.
-1. Native WSL container creation, prepared-image execution, project transfer,
+1. MXC WSLc workload creation, prepared-image execution, project transfer,
    result capture, and app-owned resource cleanup.
 1. Credential separation and enforceable host-file and task-network boundaries,
    including built-in tools, task commands, and MCP startup and execution.
@@ -306,9 +306,9 @@ Before full application development, prove the following together on Windows:
 1. Protected-check Evaluation against resulting code in a separate clean
    environment.
 
-Microsoft documents WSL container support starting with WSL 2.9.3 and provides
-the C# `Microsoft.WSL.Containers` API. This establishes API availability, not
-that all required isolation properties have been demonstrated.
+Microsoft documents MXC SDK support for WSLc containment, which requires WSL
+3.0.5 or later. This establishes API availability, not that all required
+isolation properties have been demonstrated.
 
 SDK feature support can depend on the language binding, runtime version,
 managed policies, account, and selected model. Pin compatible SDK/runtime
@@ -335,9 +335,9 @@ below were re-pointed on 2026-12-19:
 * [SDK MCP configuration](https://github.com/microsoft/copilot-sdk/blob/main/docs/features/mcp.md)
 * [SDK authentication](https://github.com/microsoft/copilot-sdk/blob/main/docs/auth/authenticate.md)
 * [SDK compatibility guidance](https://github.com/microsoft/copilot-sdk/blob/main/docs/troubleshooting/compatibility.md)
+* [MXC containment options and platform support](https://learn.microsoft.com/en-us/windows/apps/develop/mxc/platform-support)
+* [MXC WSLc backend guide](https://github.com/microsoft/mxc/blob/v1.3.0/docs/backends/wslc/wsl-container-getting-started.md)
 * [WSL container overview and C# API](https://learn.microsoft.com/en-us/windows/wsl/wsl-container?tabs=csharp)
-* [WSL container API reference](https://wsl.dev/api-reference/)
-* [WSL container settings](https://learn.microsoft.com/en-us/windows/wsl/wsl-container-settings)
 
 SDK sources on `main` are mutable and include examples outside .NET. Revalidate
 exact .NET bindings and runtime semantics against the pinned versions at the
