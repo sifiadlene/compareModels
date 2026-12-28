@@ -52,10 +52,10 @@ public sealed class MxcRoleFeasibilityTests(ITestOutputHelper output)
                 "timeout -s KILL 3 /opt/sandbox/drop-workload /bin/sh -c 'setsid sleep 301 & sleep 300 & echo started; wait'; rc=$?; echo rc-before-cleanup=$rc >&2; /opt/sandbox/drop-workload /bin/sh -c 'kill -KILL -1 2>/dev/null'; echo exit=$rc; echo tail-marker >&2");
             output.WriteLine($"bounded runaway: {clock.ElapsedMilliseconds} ms: {bounded.Trim()}");
             Assert.True(clock.ElapsedMilliseconds < 20_000);
-            output.WriteLine($"live UID 1000 after exec kill: {await TryRunAsync(id, Wsl.CountWorkloadProcesses)}");
+            output.WriteLine($"live UID 1000 after exec kill: {await TryRunAsync(id, MxcRoles.CountWorkloadProcesses)}");
             await RunAsync(id, "/opt/sandbox/drop-workload /bin/sh -c 'kill -KILL -1 2>/dev/null; exit 0'");
 
-            var survivors = await RunAsync(id, Wsl.CountWorkloadProcesses);
+            var survivors = await RunAsync(id, MxcRoles.CountWorkloadProcesses);
             output.WriteLine($"live UID 1000 processes after kill: {survivors.Trim()}");
             Assert.Equal("0", survivors.Trim());
             Assert.Contains("STATE_OK", await RunAsync(id, "/opt/sandbox/drop-workload /opt/sandbox/check-state"));

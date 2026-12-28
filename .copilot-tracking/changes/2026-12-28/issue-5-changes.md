@@ -11,8 +11,8 @@
 
 * Status: Partial
 * Declared invocation scope: full plan
-* Completed scope markers: P01, P01-T01, P01-T02, P01-T03
-* All remaining active-plan markers: P02, P02-T01, P02-T02, P03, P03-T01, P03-T02, P04, P04-T01, P05, P05-T01, P05-T02, P06, P06-T01, P06-T02
+* Completed scope markers: P01, P01-T01, P01-T02, P01-T03, P02, P02-T01, P02-T02, P03-T01
+* All remaining active-plan markers: P03, P03-T02, P04, P04-T01, P05, P05-T01, P05-T02, P06, P06-T01, P06-T02
 * Status basis: implementation in progress.
 
 ## Execution Summary
@@ -59,6 +59,33 @@ Host: Windows 10.0.26300.0, WSL 3.0.5.0, kernel 6.18.58.1-1, .NET SDK 10.0.405, 
 * Decision: Option B. Option A's checks pass, but presenting the share at `/workspace` needs `CAP_SYS_ADMIN` (exec CapEff `a80425fb` lacks it) or a symlink that the `realpath`/Landlock confinement in `HostTools` and `confine-workspace` would reject; B keeps both unchanged and exposes no host path to the guest.
 * Validation: Passed, both tests (19 s and 17 s).
 
+### Executor, agent, and Evaluation hosted only through MXC WSLc
+
+* Related phase or task: P02-T01, P02-T02
+* Files:
+  * [src/IsolatedCopilotRun/MxcRoles.cs](../../../src/IsolatedCopilotRun/MxcRoles.cs) (new: `MxcRoles`, `RunLedger`, `MxcExecutor`, `MxcAgent`)
+  * [src/IsolatedCopilotRun/SdkRuntimeGate.cs](../../../src/IsolatedCopilotRun/SdkRuntimeGate.cs), [src/IsolatedCopilotRun/IsolationChecks.cs](../../../src/IsolatedCopilotRun/IsolationChecks.cs), [src/IsolatedCopilotRun/HostTools.cs](../../../src/IsolatedCopilotRun/HostTools.cs), [src/IsolatedCopilotRun/ProtectedSlugifyEvaluation.cs](../../../src/IsolatedCopilotRun/ProtectedSlugifyEvaluation.cs), [src/IsolatedCopilotRun/SdkSlugifyRun.cs](../../../src/IsolatedCopilotRun/SdkSlugifyRun.cs), [src/IsolatedCopilotRun/IsolatedCopilotRun.csproj](../../../src/IsolatedCopilotRun/IsolatedCopilotRun.csproj)
+  * `src/IsolatedCopilotRun/Wsl.cs` deleted
+  * Tests: [src/IsolatedCopilotRun.Tests/HostToolsExecutorTests.cs](../../../src/IsolatedCopilotRun.Tests/HostToolsExecutorTests.cs), [src/IsolatedCopilotRun.Tests/HostControlsTests.cs](../../../src/IsolatedCopilotRun.Tests/HostControlsTests.cs) (PC-001), [src/IsolatedCopilotRun.Tests/SdkSlugifyRunTests.cs](../../../src/IsolatedCopilotRun.Tests/SdkSlugifyRunTests.cs), [src/IsolatedCopilotRun.Tests/MxcRoleFeasibilityTests.cs](../../../src/IsolatedCopilotRun.Tests/MxcRoleFeasibilityTests.cs)
+* Behavior or functionality changed:
+  * The executor is a lifecycle-provisioned MXC WSLc container with egress, ingress, and host loopback denied and no proxy. Each host tool runs as one serialized exec bounded in-guest (`timeout` plus a UID 1000 kill), with the 64 KiB output limit and poisoning on host overrun. The workspace is mountless: seeded and captured as tar over exec stdio.
+  * The agent is a one-shot MXC workload under `TaskNetworkPolicy.Allowlisted` with an app-owned `AllowlistProxy`; the SDK reaches the runtime through a stdio relay to a single-accept Windows loopback listener, with no port mapping. In-guest checks report workload identity, capabilities, `NoNewPrivs`, host shares, and runtime visibility.
+  * Every role is recorded in an app-owned run ledger; a marker left by an earlier run makes the command `Blocked`, and teardown proves deprovisioning (a later exec fails) before releasing it.
+  * `sdk-gate` refuses to start any workload when `TaskNetworkPolicy.GetUnsupportedReason()` is non-null. `IsolatedCopilotRun` no longer references `WslContainerFeasibility.Core`; `dotnet list package --include-transitive` shows only `Microsoft.Copilot.SDK` 2.0.16 and `Microsoft.Mxc.Sdk` 1.3.0.
+  * Protected Evaluation runs in a mountless, network-denied MXC container; the candidate arrives as a root-owned read-only tar on stdin and an in-guest `find` confirms it is the only file.
+* Fixes found by the real gate: the agent's raw-string script carried CRLF from the checkout (bash exit 2), so it is normalized to LF before dispatch; `check-state` reports `STATE_OK` on its second line, so the agent captures all of its output.
+* Validation:
+  * Passed, `dotnet test src\IsolatedCopilotRun.Tests` (76 passed, 7 WSL-gated skipped), including the unchanged `HostToolHandlersTests` and the new PC-001 test.
+  * Passed with `COMPAREMODELS_WSL_TESTS=1`: `HostToolsExecutorTests` (1 m 15 s), `ProtectedSlugifyEvaluationTests` (1 m 27 s), `MxcRoleFeasibilityTests` (4/4).
+  * Passed, `dotnet run --project src\IsolatedCopilotRun -- sdk-gate`: runtime 1.0.129, protocol 4, six host tools, wrong token rejected with -32002, executor and agent cleanup verified, no ledger markers left.
+
+### Blocked executor's `bash` cannot reach a listener a proxied control reaches
+
+* Related phase or task: P03-T01
+* Files: [src/IsolatedCopilotRun.Tests/HostToolsNetworkTests.cs](../../../src/IsolatedCopilotRun.Tests/HostToolsNetworkTests.cs)
+* Behavior or functionality changed: the opt-in test owns an HTTP listener on the host's non-loopback IPv4 address. A one-shot workload of the executor image under the allowlisted proxy reaches it before and after the check. Through the `bash` host tool, the blocked executor fails to connect to the listener directly, to the proxy address, and to 1.1.1.1:443 (`Network is unreachable` or `Connection refused`, exit 42); it has no default route and no non-loopback IPv6 address. The listener records exactly the two control connections, and the proxy logs two allowlisted decisions.
+* Validation: Passed with `COMPAREMODELS_WSL_TESTS=1` (59 s).
+
 ## Implementation-Time Plan Updates
 
 ### Executor kill is in-guest and execs are serialized
@@ -71,6 +98,26 @@ Host: Windows 10.0.26300.0, WSL 3.0.5.0, kernel 6.18.58.1-1, .NET SDK 10.0.405, 
 * Reconciliation performed: P02-T01 Guidance block.
 * Planning and critique state: not needed.
 
+### Executor network positive control goes through the proxy
+
+* Affected plan area or markers: P03-T01 (`Implementation note:`)
+* What changed: the positive control is a one-shot allowlisted workload reaching the listener through the proxy, not a second executor with egress allowed.
+* Why: on MXC 1.3.0 WSLc a container (lifecycle or one-shot) under `Egress=Allow` has only an on-link `10.231.1.0/24` route and no default route, and lifecycle provisioning rejects the proxy `runtimeConfig` ("unknown field `runtimeConfig`").
+* Triggering evidence: route-table and provisioning spikes during P03-T01.
+* User answer or decision: none; evidence-backed clarification that keeps the listener-observed positive control.
+* Reconciliation performed: P03-T01 implementation note.
+* Planning and critique state: not needed.
+
+### Evaluation and agent checks adapted to MXC behavior
+
+* Affected plan area or markers: P02-T02 (`Implementation note:`)
+* What changed: Evaluation runs in a lifecycle-provisioned mountless denied container (candidate streamed on stdin) instead of a one-shot workload; the reconnect check is dropped; the agent check allows exactly the MXC gateway `resolv.conf` read-only mount.
+* Why: one-shot workloads cannot carry the seeded file plus bounded checks across serialized execs; each relay carries one connection; MXC binds `mxc-wslc-gw-*-resolv.conf` at `/etc/resolv.conf` under the allowlisted policy.
+* Triggering evidence: P01 spikes and the mount spike during the first real `sdk-gate` run.
+* User answer or decision: none; security properties (no host data share, denied network, single candidate file) are preserved.
+* Reconciliation performed: P02-T02 implementation note.
+* Planning and critique state: not needed.
+
 ## Business Alignment
 
 * None
@@ -81,6 +128,10 @@ Host: Windows 10.0.26300.0, WSL 3.0.5.0, kernel 6.18.58.1-1, .NET SDK 10.0.405, 
 |---|---|---|---|
 | `dotnet test src\MxcTaskNetwork.Tests` (WSL tests on) | baseline | Passed | 16/16 on rerun; first run failed on cold image pull |
 | `MxcRoleFeasibilityTests` (WSL tests on) | P01-T01 to P01-T03 | Passed | four spike tests; see entries above |
+| `dotnet test src\IsolatedCopilotRun.Tests` | P02 | Passed | 76 passed, 7 WSL-gated skipped |
+| `HostToolsExecutorTests`, `ProtectedSlugifyEvaluationTests`, `MxcRoleFeasibilityTests` (WSL tests on) | P02 | Passed | see P02 entry |
+| `sdk-gate` | P02 | Passed | real run on MXC; report keys recorded |
+| `HostToolsNetworkTests` (WSL tests on) | P03-T01 | Passed | 59 s |
 
 ## Pre-Review Reconciliation
 
@@ -95,7 +146,7 @@ Host: Windows 10.0.26300.0, WSL 3.0.5.0, kernel 6.18.58.1-1, .NET SDK 10.0.405, 
 
 ## Remaining Work
 
-* P02 onward, in plan order.
+* P03-T02 onward, in plan order.
 
 ## Follow-Up Items
 
@@ -105,7 +156,7 @@ Host: Windows 10.0.26300.0, WSL 3.0.5.0, kernel 6.18.58.1-1, .NET SDK 10.0.405, 
 ## Return-to-Caller State
 
 * Implementation execution status: Partial
-* Declared scope and markers: full plan; P01 complete
+* Declared scope and markers: full plan; P01, P02, P03-T01 complete
 * Validation coverage: see Validation Record
 * Blockers: none
 * Current plan updates: executor kill is in-guest and execs are serialized

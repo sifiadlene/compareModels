@@ -183,7 +183,7 @@ Dependencies:
 * None
 
 <!-- rpi:phase id=P02 -->
-### [ ] P02: Host the executor, agent, and Evaluation on MXC WSLc
+### [x] P02: Host the executor, agent, and Evaluation on MXC WSLc
 
 Goals:
 * The `sdk-gate` path (and every other `IsolatedCopilotRun` command, per D1) provisions its roles only through MXC WSLc and refuses to start when MXC 1.3.0 WSLc is unavailable. This matters because AC4 forbids any direct WSL, host, or unsandboxed fallback.
@@ -194,7 +194,7 @@ Dependencies:
 Changes in the map: new `MxcRoles`; changed `SdkRuntimeGate`, `HostToolHandlers`, and `ProtectedSlugifyEvaluation`; removes the native `Wsl` helpers from `IsolatedCopilotRun`.
 
 <!-- rpi:task id=P02-T01 -->
-#### [ ] P02-T01: Add MXC role hosting and executor dispatch
+#### [x] P02-T01: Add MXC role hosting and executor dispatch
 
 Goals:
 * A new `MxcRoles` type hosts three roles, each with verified cleanup:
@@ -234,7 +234,7 @@ Dependencies:
 * P01-T01, P01-T02, P01-T03
 
 <!-- rpi:task id=P02-T02 -->
-#### [ ] P02-T02: Move the gate and protected Evaluation onto `MxcRoles`
+#### [x] P02-T02: Move the gate and protected Evaluation onto `MxcRoles`
 
 Goals:
 * `sdk-gate` hosts the executor and agent through `MxcRoles`, connects with the transport chosen in D2, and records every role's MXC policy plus a cleanup result (deprovisioned, proxy disposed, no leftover WSLc session, runtime endpoint closed). `ProtectedSlugifyEvaluation` runs as an MXC one-shot workload.
@@ -248,6 +248,9 @@ Requirements:
 Details:
 * The `sdk-preflight` and `sdk-run` paths share `VerifyInContainersAsync`, so they move too. #70 still owns their authenticated validation; #5 only needs them to build and to fail closed.
 * Remove the bridged-executor positive control from the gate; P03 provides the positive control in the integration test.
+
+Implementation note:
+* Evaluation runs in a lifecycle-provisioned, mountless, network-denied MXC container rather than a one-shot workload: the candidate is streamed in as a root-owned read-only tar over exec stdin, an in-guest `find` confirms exactly `slugify.py` is present, and Python runs through the bounded executor dispatch. The wrong-token check uses a second agent workload; the reconnect check is dropped because each relay carries one connection. Under the allowlisted policy MXC binds its gateway `resolv.conf` read-only at `/etc/resolv.conf`; the agent check allows exactly that mount and fails on any other host share.
 
 References:
 * [src/IsolatedCopilotRun/SdkRuntimeGate.cs](../../../src/IsolatedCopilotRun/SdkRuntimeGate.cs), [src/IsolatedCopilotRun/ProtectedSlugifyEvaluation.cs](../../../src/IsolatedCopilotRun/ProtectedSlugifyEvaluation.cs).
@@ -267,7 +270,7 @@ Dependencies:
 Changes in the map: `HostToolsNetworkTests` (executor part).
 
 <!-- rpi:task id=P03-T01 -->
-#### [ ] P03-T01: Rewrite the executor network proof on MXC
+#### [x] P03-T01: Rewrite the executor network proof on MXC
 
 Goals:
 * With the gating variable set, the test shows that the blocked executor's `bash` tool fails to connect to a controlled host listener, and the listener records zero connections. A second executor provisioned the same way, but with egress allowed, reaches the same listener through the same dispatch, and the listener records the connection. Both the reported tool output and the listener observations are asserted.
@@ -279,6 +282,9 @@ Requirements:
 Details:
 * Reuse the probe script in [src/IsolatedCopilotRun.Tests/HostToolsNetworkTests.cs](../../../src/IsolatedCopilotRun.Tests/HostToolsNetworkTests.cs) and the listener pattern in [src/MxcTaskNetwork.Tests/TaskNetworkTests.cs](../../../src/MxcTaskNetwork.Tests/TaskNetworkTests.cs).
 * Also check that no default route or non-loopback IPv6 address exists in the blocked executor.
+
+Implementation note:
+* MXC 1.3.0 WSLc gives no default route even with `Egress=Allow`, and lifecycle provisioning rejects the proxy `runtimeConfig`. The positive control is therefore a one-shot workload of the same executor image under `TaskNetworkPolicy.Allowlisted` that reaches the same listener through the app-owned proxy, before and after the blocked executor is checked; the blocked executor fails directly, via the proxy address, and to a public address, and the listener records exactly the two control connections.
 
 References:
 * [src/IsolatedCopilotRun.Tests/HostToolsNetworkTests.cs](../../../src/IsolatedCopilotRun.Tests/HostToolsNetworkTests.cs).

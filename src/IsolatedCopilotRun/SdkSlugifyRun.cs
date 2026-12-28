@@ -2,7 +2,6 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Microsoft.Copilot;
-using WslContainerFeasibility;
 
 namespace IsolatedCopilotRun;
 
@@ -10,6 +9,8 @@ internal sealed class SdkSlugifyRun(
     TaskDefinition task, RunPaths paths, EvidenceStore evidence, JsonObject report, CancellationToken cancellationToken)
 {
     public string Packages => task.Packages;
+
+    public int RunTimeoutMinutes => task.RunTimeoutMinutes;
 
     public async Task ExecuteAsync(CopilotSession session, string model, ICollection<string> hostTools)
     {
@@ -151,7 +152,7 @@ internal sealed class SdkSlugifyRun(
         report["usageTotals"] = "Unknown";
     }
 
-    public async Task EvaluateAsync(PreparedImage image)
+    public async Task EvaluateAsync(PreparedImage image, RunLedger ledger)
     {
         if (report["agent"]?.GetValue<string>() != "Finished"
             || report["runtimeExecutorDispatch"]?.GetValue<string>() != "Observed")
@@ -170,7 +171,7 @@ internal sealed class SdkSlugifyRun(
         report["stage"] = "Evaluation";
         report["evaluation"] = "Error";
         var checks = await ProtectedSlugifyEvaluation.EvaluateAsync(paths, image, cancellationToken,
-            () => report["evaluationCleanupVerified"] = true);
+            () => report["evaluationCleanupVerified"] = true, ledger);
         report["checks"] = JsonSerializer.SerializeToNode(checks, new JsonSerializerOptions(JsonSerializerOptions.Web)
         {
             Converters = { new JsonStringEnumConverter<EvaluationOutcome>() }

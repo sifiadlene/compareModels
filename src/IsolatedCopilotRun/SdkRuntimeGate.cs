@@ -1,8 +1,5 @@
 using System.Formats.Tar;
 using System.IO.Compression;
-using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -10,8 +7,8 @@ using System.Text.Json.Nodes;
 using Microsoft.Copilot;
 using Microsoft.Copilot.Rpc;
 using Microsoft.Extensions.AI;
-using Microsoft.WSL.Containers;
-using WslContainerFeasibility;
+using Microsoft.Mxc.Sdk.V1;
+using MxcTaskNetwork;
 
 namespace IsolatedCopilotRun;
 
@@ -20,14 +17,14 @@ internal static class SdkRuntimeGate
     private const string SdkVersion = "2.0.16";
     private const string RuntimeVersion = "1.0.129";
     private const int Protocol = 4;
-    private const int RuntimePort = 3000;
-    private const ushort AgentPort = 8080;
     private const string ArchiveName = $"github-copilot-{RuntimeVersion}-linux-x64.tgz";
     private const string ArchiveSha256 = "1024a7b2e52576173bb07773a19078d38500110f46d72ec6b167de18020f9e03";
-    private const string RuntimeExecutable = "/opt/copilot/copilot-runtime";
     private const string GitHubTokenVariable = "COPILOT_GITHUB_TOKEN";
     private const int InvalidConnectionToken = -32002;
     private static readonly string[] ToolNames = ["bash", "create", "edit", "glob", "grep", "view"];
+
+    /// <summary>Returns null when MXC can enforce the role policies; replaced in tests.</summary>
+    internal static Func<string?> UnsupportedReason { get; set; } = TaskNetworkPolicy.GetUnsupportedReason;
 
     public static Task<int> RunAsync(CancellationToken cancellationToken, string? model = null) =>
         RunCoreAsync(cancellationToken, model, live: false);
@@ -76,6 +73,7 @@ internal static class SdkRuntimeGate
         evidence.AddSecret(connectionToken);
         var report = new JsonObject { ["outcome"] = "Blocked", ["windows"] = Environment.OSVersion.Version.ToString() };
         SdkSlugifyRun? run = null;
+        var ledger = new RunLedger($"cm5-{Guid.NewGuid():N}", paths.Evidence);
         if (githubToken is not null)
         {
             evidence.AddSecret(githubToken);
@@ -90,7 +88,17 @@ internal static class SdkRuntimeGate
         }
         try
         {
-            report["wsl"] = await WslFixtureRunner.ReadWslVersionAsync(token);
+            if (UnsupportedReason() is { } unsupported)
+            {
+                throw new PlatformNotSupportedException(unsupported);
+            }
+            if (RunLedger.FindLeftover() is { } leftover)
+            {
+                throw new InvalidOperationException(
+                    $"MXC roles of {leftover} were not verified as released; check them and remove {Path.Combine(RunLedger.Directory, leftover)}.");
+            }
+            report["isolation"] = $"MXC {MxcPlatform.NativeVersion} WSLc";
+            report["wsl"] = await MxcRoles.ReadWslVersionAsync(token);
             string? sdk = typeof(CopilotClient).Assembly
                 .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0];
             report["sdk"] = sdk;
@@ -112,10 +120,10 @@ internal static class SdkRuntimeGate
             var executor = await RunImages.PrepareTaskImageAsync(run?.Packages ?? "",
                 live ? "comparemodels-sdk-slugify-executor" : "comparemodels-sdk-gate-executor", Console.WriteLine, token, paths.Work);
             await VerifyInContainersAsync(paths, image, executor, sdk, connectionToken, evidence, report, token,
-                model, githubToken, run);
+                model, githubToken, run, ledger);
             if (run is not null)
             {
-                await run.EvaluateAsync(executor);
+                await run.EvaluateAsync(executor, ledger);
             }
             Directory.Delete(paths.Work, recursive: true);
             report["cleanup"] = "Complete";
@@ -145,6 +153,10 @@ internal static class SdkRuntimeGate
             }
         }
 
+        if (!ledger.Close())
+        {
+            report["unreleasedRoles"] = Path.Combine(RunLedger.Directory, ledger.RunId);
+        }
         evidence.WriteJson($"{command}.json", report);
         Console.WriteLine($"{label}: {report["outcome"]} {report["reason"]}".TrimEnd());
         return report["outcome"]!.GetValue<string>() == "Passed" ? 0 : 1;
@@ -203,91 +215,80 @@ internal static class SdkRuntimeGate
     private static async Task VerifyInContainersAsync(
         RunPaths paths, PreparedImage agentImage, PreparedImage executorImage, string? sdk, string connectionToken,
         EvidenceStore evidence, JsonObject report, CancellationToken cancellationToken, string? model, string? githubToken,
-        SdkSlugifyRun? run)
+        SdkSlugifyRun? run, RunLedger ledger)
     {
-        string name = $"cmsdk-exec-{Guid.NewGuid():N}"[..21];
-        Directory.CreateDirectory(paths.Workspace);
-        using var wsl = Wsl.StartSession(name, paths.SessionStorage("executor"));
+        var executor = await MxcExecutor.ProvisionAsync(executorImage, MxcRoles.DeniedNetwork, cancellationToken, ledger: ledger);
         try
         {
-            await Wsl.LoadImageAsync(wsl, executorImage, cancellationToken);
-            using var executor = Wsl.CreateRoleContainer(wsl, executorImage, name, ContainerNetworkingMode.None,
-                [new ContainerVolume(paths.Workspace, PermissionPolicy.Workspace, false)]);
-            try
+            report["executorPrivilege"] = await IsolationChecks.VerifyExecutorAsync(executor, cancellationToken);
+            report["executorImage"] = executorImage.ImageId;
+            report["executorNetwork"] = "MXC WSLc: egress, ingress and host loopback denied; no proxy";
+            report["executorMounts"] = new JsonArray();
+            if (Directory.Exists(paths.Workspace))
             {
-                report["executorPrivilege"] = await VerifyContainerAsync(executor, name, executorImage, ContainerNetworkingMode.None,
-                    IsolationChecks.ExecutorDrop, hasWorkspace: true, cancellationToken);
-                report["executorImage"] = executorImage.ImageId;
-                report["executorNetwork"] = "none";
-                report["executorMounts"] = new JsonArray(PermissionPolicy.Workspace);
-                var handlers = HostToolHandlers.ForExecutor(executor, evidence);
-                var definitions = CreateToolDefinitions(handlers);
-                await VerifyInAgentAsync(paths, agentImage, executor, sdk, connectionToken, evidence, report, definitions,
-                    cancellationToken, model, githubToken, run);
-                if (model is not null)
-                {
-                    report["stage"] = "ExecutorCleanup";
-                    return;
-                }
-
-                await VerifyLocalDispatchAsync(definitions, paths.Workspace, cancellationToken);
-                report["executorLocalDispatch"] = "Passed";
-
-                using var control = Wsl.CreateRoleContainer(wsl, executorImage, $"{name}-bridge", ContainerNetworkingMode.Bridged,
-                    [new ContainerVolume(paths.Workspace, PermissionPolicy.Workspace, false)]);
-                try
-                {
-                    report["bridgedExecutorPrivilege"] = await VerifyContainerAsync(control, name, executorImage,
-                        ContainerNetworkingMode.Bridged, IsolationChecks.ExecutorDrop, hasWorkspace: true, cancellationToken);
-                    report["executorNetworking"] = await IsolationChecks.VerifyExecutorNetworkingAsync(executor, control, cancellationToken);
-                }
-                finally
-                {
-                    DeleteContainer(control);
-                }
-
-                const string timeoutMarker = "sdk-gate-timeout.txt";
-                var timedOut = await handlers.BashAsync(
-                    $"setsid /bin/sh -c 'printf started > {timeoutMarker} && exec sleep 300' & sleep 300", 2, cancellationToken);
-                var survivors = await Wsl.ProbeAsync(executor, ["/bin/sh", "-c", Wsl.CountWorkloadProcesses], cancellationToken);
-                string marker = Path.Combine(paths.Workspace, timeoutMarker);
-                if (timedOut is not { Status: "rejected", Reason: "timed out after 2 seconds" }
-                    || !File.Exists(marker) || await File.ReadAllTextAsync(marker, cancellationToken) != "started"
-                    || survivors.ExitCode != 0 || survivors.Output.Trim() != "0")
-                {
-                    throw new InvalidOperationException("Failed to verify executor workload teardown after timeout.");
-                }
-
-                report["executorTimeoutCleanup"] = "Detached workload started; no surviving workload process";
+                await executor.SeedAsync(paths.Workspace, cancellationToken);
+                report["executorWorkspace"] = "In-guest; seeded through stdin";
             }
-            finally
+            var handlers = HostToolHandlers.ForExecutor(executor, evidence);
+            var definitions = CreateToolDefinitions(handlers);
+            await VerifyInAgentAsync(paths, agentImage, executor, sdk, connectionToken, evidence, report, definitions,
+                cancellationToken, model, githubToken, run, ledger);
+            if (model is not null)
             {
-                DeleteContainer(executor);
-                report["executorContainerDeleted"] = true;
+                if (run is not null)
+                {
+                    await RestoreWorkspaceAsync(await executor.CaptureAsync(cancellationToken), paths.Workspace, cancellationToken);
+                }
+                report["stage"] = "ExecutorCleanup";
+                return;
             }
+
+            await VerifyLocalDispatchAsync(definitions, executor, cancellationToken);
+            report["executorLocalDispatch"] = "Passed";
+
+            const string timeoutMarker = "sdk-gate-timeout.txt";
+            var timedOut = await handlers.BashAsync(
+                $"setsid /bin/sh -c 'printf started > {timeoutMarker} && exec sleep 300' & sleep 300", 2, cancellationToken);
+            var marker = await executor.ProbeAsync($"cat /workspace/{timeoutMarker}; echo; {MxcRoles.CountWorkloadProcesses}", cancellationToken);
+            if (timedOut is not { Status: "rejected", Reason: "timed out after 2 seconds" }
+                || marker.ExitCode != 0 || marker.Output != "started\n0\n")
+            {
+                throw new InvalidOperationException("Failed to verify executor workload teardown after timeout.");
+            }
+
+            report["executorTimeoutCleanup"] = "Detached workload started; no surviving workload process";
         }
         finally
         {
-            wsl.Terminate();
-            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            await Wsl.VerifySessionTerminatedAsync(name, cleanup.Token);
+            executor.Dispose();
+            report["executorContainerDeleted"] = true;
             report["executorSessionReleased"] = true;
         }
     }
 
-    private static async Task<string> VerifyContainerAsync(
-        Container container, string sessionName, PreparedImage image, ContainerNetworkingMode network, string dropWorkload, bool hasWorkspace,
-        CancellationToken cancellationToken)
+    /// <summary>Replaces the host copy of the workspace with the regular files captured from the executor.</summary>
+    private static async Task RestoreWorkspaceAsync(byte[] archive, string workspace, CancellationToken cancellationToken)
     {
-        var inspection = Wsl.Inspect(container);
-        string privilege = await IsolationChecks.VerifyRolePrivilegeAsync(
-            container, inspection, sessionName, image, network, dropWorkload, cancellationToken);
-        await Wsl.VerifyHostMountsAsync(container, inspection, hasWorkspace ? [$"{PermissionPolicy.Workspace} rw"] : [],
-            cancellationToken);
-        return privilege;
+        if (Directory.Exists(workspace))
+        {
+            Directory.Delete(workspace, recursive: true);
+        }
+
+        string root = Directory.CreateDirectory(workspace).FullName;
+        using var reader = new TarReader(new MemoryStream(archive));
+        while (await reader.GetNextEntryAsync(cancellationToken: cancellationToken) is { } entry)
+        {
+            string target = Path.GetFullPath(Path.Combine(root, entry.Name));
+            if (entry.EntryType is TarEntryType.RegularFile or TarEntryType.V7RegularFile
+                && target.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                await entry.ExtractToFileAsync(target, overwrite: false, cancellationToken);
+            }
+        }
     }
 
-    private static async Task VerifyLocalDispatchAsync(AIFunction[] definitions, string workspace, CancellationToken cancellationToken)
+    private static async Task VerifyLocalDispatchAsync(AIFunction[] definitions, MxcExecutor executor, CancellationToken cancellationToken)
     {
         const string path = "sdk-gate.txt";
         const string text = "sdk-gate-executor";
@@ -296,6 +297,17 @@ internal static class SdkRuntimeGate
         object? created = await create.InvokeAsync(new() { ["path"] = path, ["fileText"] = text }, cancellationToken);
         object? read = await view.InvokeAsync(new() { ["path"] = path }, cancellationToken);
         object? denied = await view.InvokeAsync(new() { ["path"] = "../outside.txt" }, cancellationToken);
+        string? captured = null;
+        using (var reader = new TarReader(new MemoryStream(await executor.CaptureAsync(cancellationToken))))
+        {
+            while (await reader.GetNextEntryAsync(cancellationToken: cancellationToken) is { } entry)
+            {
+                if (entry.Name == $"./{path}" && entry.EntryType == TarEntryType.RegularFile && entry.DataStream is { } data)
+                {
+                    captured = await new StreamReader(data).ReadToEndAsync(cancellationToken);
+                }
+            }
+        }
         if (created is not JsonElement writeResult
             || writeResult.Deserialize<HostToolResult>(JsonSerializerOptions.Web) is not { Status: "completed", ExitCode: 0 }
             || read is not JsonElement readResult
@@ -303,85 +315,59 @@ internal static class SdkRuntimeGate
             || denied is not JsonElement denyResult
             || denyResult.Deserialize<HostToolResult>(JsonSerializerOptions.Web)
                 != new HostToolResult("rejected", "", null, "path outside /workspace")
-            || await File.ReadAllTextAsync(Path.Combine(workspace, path), cancellationToken) != text)
+            || captured != text)
         {
             throw new InvalidOperationException("Local SDK executor dispatch did not pass the write, read, and denial controls.");
         }
     }
 
     private static async Task VerifyInAgentAsync(
-        RunPaths paths, PreparedImage image, Container executor, string? sdk, string connectionToken, EvidenceStore evidence,
+        RunPaths paths, PreparedImage image, MxcExecutor executor, string? sdk, string connectionToken, EvidenceStore evidence,
         JsonObject report, AIFunction[] definitions, CancellationToken cancellationToken, string? model, string? githubToken,
-        SdkSlugifyRun? run)
+        SdkSlugifyRun? run, RunLedger ledger)
     {
-        string name = $"cmsdk-{Guid.NewGuid():N}"[..18];
-        using var wsl = Wsl.StartSession(name, paths.SessionStorage("agent"));
-        int port = 0;
+        // The credential-free agent needs no endpoint; TEST-NET-1 is unroutable, so the proxy permits nothing reachable.
+        await using var proxy = new AllowlistProxy(EndpointAllowlist.Parse(["192.0.2.1:443"]));
+        var network = TaskNetworkPolicy.Allowlisted(proxy.ProxyUri);
+        report["agentNetwork"] = "MXC WSLc: direct egress, ingress and host loopback denied; app-owned allowlist proxy";
+        report["agentTransport"] = "stdio relay to a single-accept loopback listener; no port mapping";
+        string storage = paths.SessionStorage("agent");
+        TimeSpan lifetime = TimeSpan.FromMinutes(run is null ? 10 : run.RunTimeoutMinutes + 10);
+        var agent = await MxcAgent.StartAsync(image, network, $"{ledger.RunId}-agent", storage,
+            githubToken is null ? [connectionToken] : [connectionToken, githubToken], lifetime, cancellationToken, ledger);
         try
         {
-            await Wsl.LoadImageAsync(wsl, image, cancellationToken);
-            var listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
-            using var container = Wsl.CreateRoleContainer(wsl, image, name, ContainerNetworkingMode.Bridged, [],
-            [
-                new ContainerPortMapping((ushort)port, AgentPort, PortProtocol.TCP)
-                {
-                    WindowsAddress = new Windows.Networking.HostName("127.0.0.1")
-                }
-            ]);
-            try
+            (report["agentPrivilege"], report["runtimeProcessPrivilege"]) = IsolationChecks.VerifyAgent(agent.Diagnostics);
+            report["agentMounts"] = new JsonArray();
+            report["runtimeProcessVisibility"] = await IsolationChecks.VerifyProcessVisibilityAsync(executor, cancellationToken);
+            await VerifySessionAsync(agent.Port, sdk, connectionToken, evidence, report, definitions, cancellationToken, model, run);
+            if (model is not null)
             {
-                report["agentPrivilege"] = await VerifyContainerAsync(container, name, image, ContainerNetworkingMode.Bridged,
-                    IsolationChecks.AgentDrop, hasWorkspace: false, cancellationToken);
-                report["agentMounts"] = new JsonArray();
-                using var relay = (await Wsl.StartWorkloadAsync(container,
-                    ["/usr/bin/socat", $"TCP-LISTEN:{AgentPort},fork,reuseaddr", $"TCP:127.0.0.1:{RuntimePort}"],
-                    null, null, cancellationToken)).Process;
-                using var runtime = (await Wsl.StartWorkloadAsync(container,
-                    githubToken is null ? ["/opt/copilot/start-runtime"] : ["/opt/copilot/start-runtime", "--authenticate"],
-                    $"listening on port {RuntimePort}",
-                    githubToken is null ? [connectionToken] : [connectionToken, githubToken], cancellationToken)).Process;
-                report["runtimeProcessPrivilege"] = await IsolationChecks.VerifyRuntimePrivilegeAsync(container, RuntimeExecutable,
-                    cancellationToken);
-                report["runtimeProcessVisibility"] = await IsolationChecks.VerifyProcessVisibilityAsync(container, executor,
-                    RuntimeExecutable, cancellationToken);
-                await VerifySessionAsync(port, sdk, connectionToken, evidence, report, definitions, cancellationToken, model, run);
-                if (model is not null)
-                {
-                    report["stage"] = "AgentCleanup";
-                }
-            }
-            finally
-            {
-                DeleteContainer(container);
-                report["agentContainerDeleted"] = true;
+                report["stage"] = "AgentCleanup";
             }
         }
         finally
         {
-            wsl.Terminate();
-            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            await Wsl.VerifySessionTerminatedAsync(name, cleanup.Token);
-            if (port != 0 && IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(endpoint => endpoint.Port == port))
-            {
-                throw new InvalidOperationException("The SDK runtime port is still listening after cleanup.");
-            }
-            if (report["agentContainerDeleted"]?.GetValue<bool>() == true)
-            {
-                report["agentCleanup"] = "Container deleted; session and port no longer active";
-            }
+            await agent.DisposeAsync();
+            report["agentContainerDeleted"] = true;
         }
-    }
 
-    private static void DeleteContainer(Container container)
-    {
-        ContainerOperations.StopAndDeleteContainer(container);
-        if (container.State != ContainerState.Deleted)
+        if (model is null)
         {
-            throw new InvalidOperationException("The SDK gate container was not deleted.");
+            var control = await MxcAgent.StartAsync(image, network, $"{ledger.RunId}-token", storage, [connectionToken],
+                TimeSpan.FromMinutes(5), cancellationToken, ledger, "agent-token-control");
+            try
+            {
+                await VerifyConnectionTokenAsync(control.Port, evidence, report, cancellationToken);
+            }
+            finally
+            {
+                await control.DisposeAsync();
+            }
         }
+
+        report["agentCleanup"] = "Workload exited; relay listener closed";
+        report["agentProxyDecisions"] = proxy.Decisions.Count;
     }
 
 #pragma warning disable MCPSDK001 // The pinned SDK's actual initialized tool metadata is evaluation-only.
@@ -392,12 +378,11 @@ internal static class SdkRuntimeGate
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
         var token = timeout.Token;
-        CopilotClient Connect(string secret) => new(new()
+        await using var client = new CopilotClient(new()
         {
             Mode = CopilotClientMode.Empty,
-            Runtime = RuntimeConnection.ForTcp("127.0.0.1", port, secret)
+            Runtime = RuntimeConnection.ForTcp("127.0.0.1", port, connectionToken)
         });
-        await using var client = Connect(connectionToken);
         await client.StartAsync(token);
         var status = await client.GetStatusAsync(token);
         report["runtime"] = status.Version;
@@ -415,7 +400,6 @@ internal static class SdkRuntimeGate
                 throw new InvalidOperationException("The synthetic runtime unexpectedly reports authentication.");
             }
             report["authentication"] = "Absent";
-            await VerifyConnectionTokenAsync(Connect, connectionToken, sdk, evidence, report, token);
         }
 
         var usage = new SdkUsageEvidence(evidence, run is null ? null : model);
@@ -500,29 +484,28 @@ internal static class SdkRuntimeGate
         return model;
     }
 
-    private static async Task VerifyConnectionTokenAsync(
-        Func<string, CopilotClient> connect, string connectionToken, string? sdk, EvidenceStore evidence,
-        JsonObject report, CancellationToken token)
+    /// <summary>A separate agent workload, started with the same token, rejects a client that presents a wrong one.</summary>
+    private static async Task VerifyConnectionTokenAsync(int port, EvidenceStore evidence, JsonObject report, CancellationToken token)
     {
         string wrongToken = NewSecret("wrong");
         evidence.AddSecret(wrongToken);
-        await using (var wrong = connect(wrongToken))
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(45));
+        await using var wrong = new CopilotClient(new()
         {
-            try
-            {
-                await wrong.StartAsync(token);
-                await wrong.GetStatusAsync(token);
-                throw new InvalidOperationException("The runtime accepted the wrong connection token.");
-            }
-            catch (RemoteRpcException exception) when (exception.ErrorCode == InvalidConnectionToken)
-            {
-                report["connectionTokenRejection"] = exception.ErrorCode;
-            }
+            Mode = CopilotClientMode.Empty,
+            Runtime = RuntimeConnection.ForTcp("127.0.0.1", port, wrongToken)
+        });
+        try
+        {
+            await wrong.StartAsync(timeout.Token);
+            await wrong.GetStatusAsync(timeout.Token);
+            throw new InvalidOperationException("The runtime accepted the wrong connection token.");
         }
-        await using var reconnect = connect(connectionToken);
-        await reconnect.StartAsync(token);
-        var confirmed = await reconnect.GetStatusAsync(token);
-        VerifyVersion(sdk, confirmed.Version, confirmed.ProtocolVersion);
+        catch (RemoteRpcException exception) when (exception.ErrorCode == InvalidConnectionToken)
+        {
+            report["connectionTokenRejection"] = exception.ErrorCode;
+        }
     }
 
     internal static AIFunction[] CreateToolDefinitions(HostToolHandlers handlers)

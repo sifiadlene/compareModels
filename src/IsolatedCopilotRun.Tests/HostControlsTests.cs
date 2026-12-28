@@ -64,6 +64,45 @@ public sealed class HostControlsTests : IDisposable
     }
 
     [Fact]
+    public async Task SdkGate_BlocksBeforeStartingAnyWorkloadOrProcessWhenMxcIsUnsupported()
+    {
+        var original = SdkRuntimeGate.UnsupportedReason;
+        var console = Console.Out;
+        var captured = new StringWriter();
+        SdkRuntimeGate.UnsupportedReason = () => "MXC WSLc is unavailable: test.";
+        Console.SetOut(captured);
+        int exitCode;
+        try
+        {
+            exitCode = await SdkRuntimeGate.RunAsync(CancellationToken.None);
+        }
+        finally
+        {
+            Console.SetOut(console);
+            SdkRuntimeGate.UnsupportedReason = original;
+        }
+
+        string evidence = captured.ToString().Split('\n')[0]["SDK gate evidence: ".Length..].Trim();
+        string run = Path.GetDirectoryName(evidence)!;
+        try
+        {
+            using var report = JsonDocument.Parse(File.ReadAllText(Path.Combine(evidence, "sdk-gate.json")));
+            Assert.Equal(1, exitCode);
+            Assert.Equal("Blocked", report.RootElement.GetProperty("outcome").GetString());
+            Assert.Equal("MXC WSLc is unavailable: test.", report.RootElement.GetProperty("reason").GetString());
+            foreach (string started in new[] { "wsl", "agentImage", "executorPrivilege", "agentPrivilege", "unreleasedRoles" })
+            {
+                Assert.False(report.RootElement.TryGetProperty(started, out _), started);
+            }
+            Assert.False(Directory.Exists(Path.Combine(run, "work")));
+        }
+        finally
+        {
+            Directory.Delete(run, recursive: true);
+        }
+    }
+
+    [Fact]
     public void SdkPreflight_SelectsOnlyTheExactEligibleCatalogEntry()
     {
         var eligible = new Sdk2Model { Id = "eligible", Name = "Eligible" };

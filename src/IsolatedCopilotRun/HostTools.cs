@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
-using Microsoft.WSL.Containers;
 
 namespace IsolatedCopilotRun;
 
@@ -61,10 +60,9 @@ public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWork
     private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _poisoned;
 
-    public static HostToolHandlers ForExecutor(Container executor, EvidenceStore evidence) => new(
-        (commandLine, standardInput, timeout, cancellationToken) =>
-            Wsl.RunExecutorToolAsync(executor, commandLine, standardInput, timeout, cancellationToken),
-        () => Wsl.KillWorkloadAsync(executor),
+    public static HostToolHandlers ForExecutor(MxcExecutor executor, EvidenceStore evidence) => new(
+        executor.RunToolAsync,
+        executor.KillWorkloadAsync,
         evidence);
 
     public Task<HostToolResult> BashAsync(string command, int? timeoutSeconds = null, CancellationToken cancellationToken = default) =>
@@ -183,7 +181,7 @@ public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWork
         return outcome switch
         {
             { Status: "timeout" } => Reject($"timed out after {dispatch.Timeout.TotalSeconds:0} seconds"),
-            { Status: "oversize" } => Reject($"output exceeds {Wsl.OutputLimit} bytes"),
+            { Status: "oversize" } => Reject($"output exceeds {MxcRoles.OutputLimit} bytes"),
             { Status: not "completed" } => Reject("executor failure"),
             _ when evidence.ContainsSecret(outcome.Output) => Reject("output contains a registered secret"),
             { ExitCode: 91, Output: ConfinementUnavailable } => Reject("workspace confinement unavailable"),

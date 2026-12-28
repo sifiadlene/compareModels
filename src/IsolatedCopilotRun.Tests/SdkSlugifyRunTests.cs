@@ -122,7 +122,7 @@ public sealed class SdkSlugifyRunTests
         var run = new SdkSlugifyRun(new("slugify", "", Prompt, "python3", "blocked", "", 1),
             new("not-used"), null!, report, CancellationToken.None);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => run.EvaluateAsync(new("", "", "", "")));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => run.EvaluateAsync(new("", "", "", ""), new RunLedger("cm5-test", "")));
         Assert.Equal("NotRun", report["evaluation"]!.GetValue<string>());
     }
 
