@@ -11,8 +11,8 @@
 
 * Status: Partial
 * Declared invocation scope: full plan
-* Completed scope markers: P01, P01-T01, P01-T02, P01-T03, P02, P02-T01, P02-T02, P03-T01
-* All remaining active-plan markers: P03, P03-T02, P04, P04-T01, P05, P05-T01, P05-T02, P06, P06-T01, P06-T02
+* Completed scope markers: P01, P01-T01, P01-T02, P01-T03, P02, P02-T01, P02-T02, P03, P03-T01, P03-T02, P04, P04-T01, P05, P05-T01, P05-T02
+* All remaining active-plan markers: P06, P06-T01, P06-T02
 * Status basis: implementation in progress.
 
 ## Execution Summary
@@ -86,6 +86,27 @@ Host: Windows 10.0.26300.0, WSL 3.0.5.0, kernel 6.18.58.1-1, .NET SDK 10.0.405, 
 * Behavior or functionality changed: the opt-in test owns an HTTP listener on the host's non-loopback IPv4 address. A one-shot workload of the executor image under the allowlisted proxy reaches it before and after the check. Through the `bash` host tool, the blocked executor fails to connect to the listener directly, to the proxy address, and to 1.1.1.1:443 (`Network is unreachable` or `Connection refused`, exit 42); it has no default route and no non-loopback IPv6 address. The listener records exactly the two control connections, and the proxy logs two allowlisted decisions.
 * Validation: Passed with `COMPAREMODELS_WSL_TESTS=1` (59 s).
 
+### Agent credential never reaches the executor or Evaluation
+
+* Related phase or task: P03-T02
+* Files: [src/IsolatedCopilotRun.Tests/CredentialIsolationTests.cs](../../../src/IsolatedCopilotRun.Tests/CredentialIsolationTests.cs) (new); [src/IsolatedCopilotRun/MxcRoles.cs](../../../src/IsolatedCopilotRun/MxcRoles.cs) (`MxcAgent.StartAsync` optional `probe`); [src/IsolatedCopilotRun/ProtectedSlugifyEvaluation.cs](../../../src/IsolatedCopilotRun/ProtectedSlugifyEvaluation.cs) (optional `inspect`)
+* Behavior or functionality changed: an opt-in test gives a random connection-token canary only to the agent (stdin to `start-runtime`). While the agent runs, the same in-guest search (environment, every `/proc/*/environ` and `/proc/*/cmdline`, and the filesystem) finds the canary in the agent's runtime (positive control) and finds nothing in the executor, in a `bash` tool dump of every process environment and command line, or in a protected Evaluation run. The canary is registered with the `EvidenceStore`, which rejects a write containing it, and the evidence tree contains no copy.
+* Validation: Passed with `COMPAREMODELS_WSL_TESTS=1` (2 m 17 s).
+
+### Agent workload reaches only the allowlisted fixture
+
+* Related phase or task: P04-T01
+* Files: [src/IsolatedCopilotRun.Tests/HostToolsNetworkTests.cs](../../../src/IsolatedCopilotRun.Tests/HostToolsNetworkTests.cs) (`AgentWorkload_ReachesOnlyTheAllowlistedFixtureThroughTheProxy`)
+* Behavior or functionality changed: while the runtime listens, bash `/dev/tcp` and `getent` probes run as UID 1000 in the agent workload. The allowlisted fixture returns 200 through the proxy (one listener hit); an unconfigured IPv4 listener gets 403 (zero hits); `CONNECT api.githubcopilot.com:443` and `api.github.com:443` get 403 (`hostname-not-supported`); direct IPv4 to the fixture and 1.1.1.1, direct IPv6, and DNS all fail with codes other than 0 and 127. The proxy recorded exactly four decisions, only the fixture allowed.
+* Validation: Passed with `COMPAREMODELS_WSL_TESTS=1` (1 m 8 s).
+
+### Credential-free gate checks MCP, tools, model calls, and proxy use
+
+* Related phase or task: P05-T01, P05-T02
+* Files: [src/IsolatedCopilotRun/SdkRuntimeGate.cs](../../../src/IsolatedCopilotRun/SdkRuntimeGate.cs), [src/IsolatedCopilotRun/SdkUsageEvidence.cs](../../../src/IsolatedCopilotRun/SdkUsageEvidence.cs), [src/IsolatedCopilotRun.Tests/HostControlsTests.cs](../../../src/IsolatedCopilotRun.Tests/HostControlsTests.cs)
+* Behavior or functionality changed: before and after `InitializeAndValidateAsync`, the gate reads `Mcp.ListConfiguredAsync` and fails unless it is readable and empty (disabled servers count). Before initialization the tool metadata must be empty or exactly the six host tools; after, exactly the six. `Mcp.ListAsync` then confirms zero materialized servers. In credential-free mode the gate fails on any model-call usage event and on any proxy decision that is allowed or names a GitHub or Copilot host. New report keys: `mcpBeforeInitialization`, `toolsBeforeInitialization`, `mcpAfterInitialization`, `mcpMaterialized`, `modelRequests`, `githubCredential`.
+* Validation: Passed, unit tests (78 passed, 9 WSL-gated skipped) including the new `VerifyMcp` and pre-initialization cases; Passed, real `sdk-gate` (tools before initialization `Exact`, 0 configured MCP servers before and after, 0 materialized, 0 model requests, 0 proxy decisions).
+
 ## Implementation-Time Plan Updates
 
 ### Executor kill is in-guest and execs are serialized
@@ -118,6 +139,16 @@ Host: Windows 10.0.26300.0, WSL 3.0.5.0, kernel 6.18.58.1-1, .NET SDK 10.0.405, 
 * Reconciliation performed: P02-T02 implementation note.
 * Planning and critique state: not needed.
 
+### MCP configuration read uses the public SDK surface
+
+* Affected plan area or markers: P05-T01 (`Implementation note:`)
+* What changed: `GetConfigStateAsync` is not used; `ListConfiguredAsync` is the primary read before and after initialization and `VerifyMcp` takes its list.
+* Why: reflection over `Microsoft.Copilot.SDK` 2.0.16 shows `McpApi.GetConfigStateAsync` is `internal`.
+* Triggering evidence: build error CS1061 and reflection listing of `McpApi`.
+* User answer or decision: none; the remaining read still covers enabled and disabled configured servers without starting any.
+* Reconciliation performed: P05-T01 implementation note.
+* Planning and critique state: not needed.
+
 ## Business Alignment
 
 * None
@@ -132,6 +163,10 @@ Host: Windows 10.0.26300.0, WSL 3.0.5.0, kernel 6.18.58.1-1, .NET SDK 10.0.405, 
 | `HostToolsExecutorTests`, `ProtectedSlugifyEvaluationTests`, `MxcRoleFeasibilityTests` (WSL tests on) | P02 | Passed | see P02 entry |
 | `sdk-gate` | P02 | Passed | real run on MXC; report keys recorded |
 | `HostToolsNetworkTests` (WSL tests on) | P03-T01 | Passed | 59 s |
+| `CredentialIsolationTests` (WSL tests on) | P03-T02 | Passed | 2 m 17 s |
+| `AgentWorkload_ReachesOnlyTheAllowlistedFixtureThroughTheProxy` (WSL tests on) | P04-T01 | Passed | 1 m 8 s |
+| `dotnet test src\IsolatedCopilotRun.Tests` | P05 | Passed | 78 passed, 9 WSL-gated skipped |
+| `sdk-gate` | P05 | Passed | MCP, tools, usage and proxy keys recorded |
 
 ## Pre-Review Reconciliation
 
@@ -146,7 +181,7 @@ Host: Windows 10.0.26300.0, WSL 3.0.5.0, kernel 6.18.58.1-1, .NET SDK 10.0.405, 
 
 ## Remaining Work
 
-* P03-T02 onward, in plan order.
+* P06-T01 and P06-T02.
 
 ## Follow-Up Items
 
@@ -156,10 +191,10 @@ Host: Windows 10.0.26300.0, WSL 3.0.5.0, kernel 6.18.58.1-1, .NET SDK 10.0.405, 
 ## Return-to-Caller State
 
 * Implementation execution status: Partial
-* Declared scope and markers: full plan; P01, P02, P03-T01 complete
+* Declared scope and markers: full plan; P01 to P05 complete
 * Validation coverage: see Validation Record
 * Blockers: none
-* Current plan updates: executor kill is in-guest and execs are serialized
+* Current plan updates: executor kill is in-guest; proxied network control; Evaluation and agent adaptations; MCP read via `ListConfiguredAsync`
 * Business alignment entries: none
 * Planning and critique state: Ready
 * Follow-up items: none

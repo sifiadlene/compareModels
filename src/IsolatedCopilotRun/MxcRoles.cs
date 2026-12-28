@@ -414,6 +414,7 @@ public sealed class MxcAgent : IAsyncDisposable
             fi
         done
         echo "agent_runtime_visible=$(/opt/copilot/drop-workload /bin/sh -c 'for f in /proc/[0-9]*/cmdline; do { tr "\0" " " < "$f"; } 2>/dev/null; echo; done' | grep -c '^/opt/copilot/copilot-runtime ')" >&2
+        if [ -n "${2:-}" ]; then /opt/copilot/drop-workload /bin/bash -c "$2" </dev/null >&2; echo probe=done >&2; fi
         echo relay=starting >&2
         /opt/copilot/drop-workload /usr/bin/socat STDIO TCP:127.0.0.1:3000
         echo relay=ended >&2
@@ -456,16 +457,17 @@ public sealed class MxcAgent : IAsyncDisposable
 
     /// <summary>
     /// Starts the agent under <paramref name="network"/>, sends <paramref name="secrets"/> (the connection token, then
-    /// an optional GitHub token) as stdin lines, and waits until the runtime listens and the relay starts.
+    /// an optional GitHub token) as stdin lines, and waits until the runtime listens and the relay starts. A non-empty
+    /// <paramref name="probe"/> runs as the workload user once the runtime listens; its output joins <see cref="Diagnostics"/>.
     /// </summary>
     public static async Task<MxcAgent> StartAsync(
         PreparedImage image, NetworkPolicy network, string name, string storage, IReadOnlyList<string> secrets, TimeSpan lifetime,
-        CancellationToken cancellationToken, RunLedger? ledger = null, string role = "agent")
+        CancellationToken cancellationToken, RunLedger? ledger = null, string role = "agent", string probe = "")
     {
         Directory.CreateDirectory(storage);
         ledger?.Start(role);
         var process = await MxcContainer.SpawnAsync(new ContainerRequest(MxcRoles.Command(["/bin/bash", "-c", Script.ReplaceLineEndings("\n"), "agent",
-            secrets.Count > 1 ? "auth" : "none"]))
+            secrets.Count > 1 ? "auth" : "none", probe.ReplaceLineEndings("\n")]))
         {
             Containment = new Containment.Wslc { Image = image.Tag, ImageTarPath = image.TarPath, StoragePath = storage },
             ContainerName = name,

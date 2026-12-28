@@ -259,7 +259,7 @@ Dependencies:
 * P02-T01
 
 <!-- rpi:phase id=P03 -->
-### [ ] P03: Prove the executor's host-tool dispatch cannot reach a denied destination
+### [x] P03: Prove the executor's host-tool dispatch cannot reach a denied destination
 
 Goals:
 * Satisfy AC1 using the real `HostToolHandlers.BashAsync` dispatch into the MXC executor, a reachable positive control, listener-side counts, and credential-canary absence. This matters because only destination-side evidence separates "blocked" from "the probe was broken".
@@ -293,7 +293,7 @@ Dependencies:
 * P02-T01
 
 <!-- rpi:task id=P03-T02 -->
-#### [ ] P03-T02: Prove the executor and Evaluation never receive the agent's credential
+#### [x] P03-T02: Prove the executor and Evaluation never receive the agent's credential
 
 Goals:
 * A random synthetic credential canary of at least 8 characters is given only to the agent workload, through its stdin, the same way `start-runtime` receives secrets today. The executor and a `ProtectedSlugifyEvaluation` run made while the agent holds the canary both check their own environment, `/proc/*/environ`, `/proc/*/cmdline`, and filesystem from inside the workload, and the canary must not appear there or in tool outputs. A positive control finds it in the agent workload (PC-003).
@@ -305,6 +305,9 @@ Details:
 * `EvidenceStore.AddSecret` registers a secret of at least 8 characters, and `ContainsSecret` detects it. Evidence writes that contain a registered secret are rejected, not redacted. Register the canary so a leak into the evidence fails the run (PC-013).
 * The Evaluation is one-shot, so its probe runs inside the same workload, before its checks finish.
 
+Implementation note:
+* The canary is the agent's connection token, which `start-runtime` exports to the runtime. Each role runs the same search with the canary passed as base64 and matched through a pattern file descriptor, so no probe command line or environment holds it. `MxcAgent.StartAsync` takes an optional `probe` and `ProtectedSlugifyEvaluation.EvaluateAsync` an optional `inspect` callback for this.
+
 References:
 * [src/IsolatedCopilotRun/EvidenceStore.cs](../../../src/IsolatedCopilotRun/EvidenceStore.cs), [src/IsolatedCopilotRun/images/start-runtime](../../../src/IsolatedCopilotRun/images/start-runtime).
 
@@ -312,7 +315,7 @@ Dependencies:
 * P02-T02
 
 <!-- rpi:phase id=P04 -->
-### [ ] P04: Prove the agent's scoped proxy
+### [x] P04: Prove the agent's scoped proxy
 
 Goals:
 * Satisfy AC2: from inside the agent workload, a controlled allowlisted fixture is reachable through the proxy; unconfigured destinations, hostnames (including real Copilot service names), and direct egress are denied. This also shows that the D2 transport did not open a path out.
@@ -323,7 +326,7 @@ Dependencies:
 Changes in the map: `HostToolsNetworkTests` (agent part).
 
 <!-- rpi:task id=P04-T01 -->
-#### [ ] P04-T01: Exercise the agent workload's egress through and around the proxy
+#### [x] P04-T01: Exercise the agent workload's egress through and around the proxy
 
 Goals:
 * While the runtime is running in the agent workload, probes in the same workload show: (1) the allowlisted fixture is reached through the proxy and its listener counts a hit; (2) an unconfigured IPv4 listener gets 403 and zero hits; (3) `api.githubcopilot.com` and `api.github.com` are refused as hostnames; (4) direct IPv4, IPv6, and DNS attempts that bypass the proxy fail. `AllowlistProxy.Decisions` matches all four.
@@ -344,7 +347,7 @@ Dependencies:
 * P02-T01
 
 <!-- rpi:phase id=P05 -->
-### [ ] P05: Make the credential-free SDK gate check MCP and tools at both points
+### [x] P05: Make the credential-free SDK gate check MCP and tools at both points
 
 Goals:
 * Satisfy AC3: the gate fails unless the tools are exactly the six app-owned ones, no runtime web tool is present, and zero effective local or remote MCP servers exist, both before and after `InitializeAndValidateAsync`, with no model request sent.
@@ -355,7 +358,7 @@ Dependencies:
 Changes in the map: `SdkRuntimeGate`.
 
 <!-- rpi:task id=P05-T01 -->
-#### [ ] P05-T01: Add MCP-state and pre-initialization tool checks
+#### [x] P05-T01: Add MCP-state and pre-initialization tool checks
 
 Goals:
 * Before and after tool initialization, the gate records and verifies that `session.Rpc.Mcp.ListConfiguredAsync` and `GetConfigStateAsync` report zero servers. Both calls read the configuration without starting any server. Only after both report zero does the gate call `ListAsync` as a confirmation; it may start servers on a cache miss, so it cannot be the primary check (PC-009). The gate also verifies the tool metadata. A pure `VerifyMcp` function gets the same unit-test treatment that `VerifyTools` has.
@@ -369,6 +372,9 @@ Details:
 * Today the gate calls `GetCurrentMetadataAsync` only after `InitializeAndValidateAsync`. `VerifyTools` rejects tools that are not host-owned, including `web_fetch`.
 * Add the `VerifyMcp` unit cases to [src/IsolatedCopilotRun.Tests/HostControlsTests.cs](../../../src/IsolatedCopilotRun.Tests/HostControlsTests.cs), next to the `VerifyTools` cases. Cover: empty passes; one local server fails; one remote server fails; a disabled-but-configured server fails; a null result fails.
 
+Implementation note:
+* `McpApi.GetConfigStateAsync` is `internal` in `Microsoft.Copilot.SDK` 2.0.16. The gate uses the public `ListConfiguredAsync` (effective configuration, enabled or disabled, without starting servers) before and after initialization, then `ListAsync` as confirmation; `VerifyMcp` takes the configured list.
+
 References:
 * [src/IsolatedCopilotRun/SdkRuntimeGate.cs](../../../src/IsolatedCopilotRun/SdkRuntimeGate.cs): `VerifySessionAsync` and `VerifyTools`.
 * `Microsoft.Copilot.Rpc.McpApi` in `Microsoft.Copilot.SDK` 2.0.16.
@@ -377,7 +383,7 @@ Dependencies:
 * P02-T02
 
 <!-- rpi:task id=P05-T02 -->
-#### [ ] P05-T02: Show that no model request was sent
+#### [x] P05-T02: Show that no model request was sent
 
 Goals:
 * The gate report shows that authentication is absent, that the runtime saw no credential, that the usage evidence contains no model-call events, and that `AllowlistProxy.Decisions` during the gate contains no Copilot service destination.

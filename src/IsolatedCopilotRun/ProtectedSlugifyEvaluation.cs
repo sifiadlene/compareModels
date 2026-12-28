@@ -32,7 +32,7 @@ internal static class ProtectedSlugifyEvaluation
     // the Evaluation role has no host share and no network.
     internal static async Task<SlugifyCheck[]> EvaluateAsync(
         RunPaths paths, PreparedImage image, CancellationToken cancellationToken, Action? onCleanupVerified = null,
-        RunLedger? ledger = null)
+        RunLedger? ledger = null, Func<MxcExecutor, CancellationToken, Task>? inspect = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromMinutes(2));
@@ -71,6 +71,11 @@ internal static class ProtectedSlugifyEvaluation
             if (staged is not { ExitCode: 0, Output: "f root 444 ./slugify.py\n" })
             {
                 throw new InvalidOperationException($"Protected Evaluation staged unexpected content: {staged.Output.Trim()}");
+            }
+
+            if (inspect is not null)
+            {
+                await inspect(evaluator, token);
             }
 
             var ready = await RunPythonAsync(evaluator, "print('ready')", [], token);

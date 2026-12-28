@@ -9,6 +9,7 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedM
     private string? _failureKind;
     private bool _matchingModel;
     private bool _contradictedModel;
+    private int _modelCalls;
 
     public void Record(SessionEvent sessionEvent)
     {
@@ -23,6 +24,7 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedM
         {
             try
             {
+                _modelCalls += sessionEvent is AssistantUsageEvent ? 1 : 0;
                 evidence.AppendLine("usage.jsonl", sessionEvent.ToJson());
                 if (expectedModel is not null)
                 {
@@ -52,6 +54,18 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedM
             if (_failureKind is not null)
             {
                 throw new InvalidOperationException($"SDK usage evidence could not be recorded ({_failureKind}).");
+            }
+        }
+    }
+
+    /// <summary>The number of model-call usage events observed, whether or not they could be recorded.</summary>
+    internal int ModelCalls
+    {
+        get
+        {
+            using (_gate.EnterScope())
+            {
+                return _modelCalls;
             }
         }
     }

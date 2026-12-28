@@ -367,7 +367,13 @@ internal static class SdkRuntimeGate
         }
 
         report["agentCleanup"] = "Workload exited; relay listener closed";
-        report["agentProxyDecisions"] = proxy.Decisions.Count;
+        var decisions = proxy.Decisions.ToArray();
+        report["agentProxyDecisions"] = decisions.Length;
+        if (model is null && decisions.Any(decision => decision.Allowed || IsCopilotServiceHost(decision.Host)))
+        {
+            throw new InvalidOperationException(
+                $"The credential-free agent reached the proxy for {string.Join(", ", decisions.Select(d => $"{d.Host}:{d.Port}"))}.");
+        }
     }
 
 #pragma warning disable MCPSDK001 // The pinned SDK's actual initialized tool metadata is evaluation-only.
@@ -438,13 +444,26 @@ internal static class SdkRuntimeGate
                 report["stage"] = "ToolMetadata";
             }
 
-            await session.Rpc.Tools.InitializeAndValidateAsync(token);
-            var metadata = await session.Rpc.Tools.GetCurrentMetadataAsync(token);
-            var tools = metadata?.Tools?.Select(tool =>
-                (tool.Name, IsHostOwned: tool.McpServerName is null
+            (string Name, bool IsHostOwned)[]? ReadTools(ToolsGetCurrentMetadataResult? metadata) => metadata is null ? null
+                : (metadata.Tools ?? []).Select(tool => (tool.Name, IsHostOwned: tool.McpServerName is null
                     && descriptions.TryGetValue(tool.Name, out string? description) && tool.Description == description)).ToArray();
+
+            report["mcpBeforeInitialization"] = await VerifyMcpAsync(session, token);
+            report["toolsBeforeInitialization"] =
+                VerifyPreInitializationTools(ReadTools(await session.Rpc.Tools.GetCurrentMetadataAsync(token)));
+            await session.Rpc.Tools.InitializeAndValidateAsync(token);
+            var tools = ReadTools(await session.Rpc.Tools.GetCurrentMetadataAsync(token));
             report["tools"] = new JsonArray(tools?.Select(tool => (JsonNode?)tool.Name).ToArray() ?? []);
             VerifyTools(tools);
+            report["mcpAfterInitialization"] = await VerifyMcpAsync(session, token);
+            // Confirmation only: listing materialized servers may start servers on a cache miss, so it runs after the
+            // configuration reads have shown none exist.
+            var materialized = await session.Rpc.Mcp.ListAsync(token);
+            if (materialized?.Servers is not { Count: 0 })
+            {
+                throw new InvalidOperationException("MCP confirmation: the session reports materialized MCP servers.");
+            }
+            report["mcpMaterialized"] = 0;
             token.ThrowIfCancellationRequested();
             if (run is not null)
             {
@@ -453,6 +472,15 @@ internal static class SdkRuntimeGate
         }
 
         usage.ThrowIfFailed();
+        if (model is null)
+        {
+            if (usage.ModelCalls != 0)
+            {
+                throw new InvalidOperationException("The credential-free gate observed a model request.");
+            }
+            report["modelRequests"] = 0;
+            report["githubCredential"] = "Not provided";
+        }
         run?.RecordUsage(usage);
     }
 
@@ -599,6 +627,50 @@ internal static class SdkRuntimeGate
             throw new InvalidOperationException($"Initialized tool metadata must contain only: {string.Join(", ", ToolNames)}.");
         }
     }
+
+    // ListConfiguredAsync reads the effective configuration (enabled or not) without starting servers. The pinned SDK
+    // keeps GetConfigStateAsync internal, so it is not used.
+    private static async Task<string> VerifyMcpAsync(CopilotSession session, CancellationToken token)
+    {
+        var configured = await session.Rpc.Mcp.ListConfiguredAsync(token);
+        VerifyMcp(configured?.Servers?.Select(server => (server.Name, server.Enabled)).ToArray());
+        return "0 configured";
+    }
+
+    /// <summary>Fails unless the configuration read succeeded and lists no MCP server, enabled or disabled.</summary>
+    internal static void VerifyMcp((string Name, bool Enabled)[]? configured)
+    {
+        if (configured is null)
+        {
+            throw new InvalidOperationException("MCP configuration could not be read; the gate does not assume zero servers.");
+        }
+        if (configured.Length > 0)
+        {
+            throw new InvalidOperationException(
+                $"Expected no MCP servers; found {string.Join(", ", configured.Select(server => $"{server.Name} (enabled={server.Enabled})"))}.");
+        }
+    }
+
+    /// <summary>Before initialization the runtime may not have built its tools yet; anything present must be exactly the six.</summary>
+    internal static string VerifyPreInitializationTools((string Name, bool IsHostOwned)[]? metadata)
+    {
+        if (metadata is null)
+        {
+            throw new InvalidOperationException("Pre-initialization tool metadata could not be read.");
+        }
+        if (metadata.Length == 0)
+        {
+            return "Empty";
+        }
+        VerifyTools(metadata);
+        return "Exact";
+    }
+
+    internal static bool IsCopilotServiceHost(string host) =>
+        host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+        || host.EndsWith(".github.com", StringComparison.OrdinalIgnoreCase)
+        || host.Equals("githubcopilot.com", StringComparison.OrdinalIgnoreCase)
+        || host.EndsWith(".githubcopilot.com", StringComparison.OrdinalIgnoreCase);
 
     internal static bool IsHostOwnedToolName(string? name) =>
         name is not null && ToolNames.Contains(name, StringComparer.Ordinal);

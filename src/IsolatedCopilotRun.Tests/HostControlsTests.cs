@@ -64,6 +64,30 @@ public sealed class HostControlsTests : IDisposable
     }
 
     [Fact]
+    public void SdkGate_RejectsAnyConfiguredMcpServerAndUnreadableMcpState()
+    {
+        SdkRuntimeGate.VerifyMcp([]);
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyMcp(null));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyMcp([("local-stdio", true)]));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyMcp([("remote-http", true)]));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyMcp([("configured-but-disabled", false)]));
+    }
+
+    [Fact]
+    public void SdkGate_AllowsOnlyEmptyOrExactHostToolsBeforeInitialization()
+    {
+        (string Name, bool IsHostOwned)[] tools =
+            [("view", true), ("bash", true), ("edit", true), ("create", true), ("grep", true), ("glob", true)];
+
+        Assert.Equal("Empty", SdkRuntimeGate.VerifyPreInitializationTools([]));
+        Assert.Equal("Exact", SdkRuntimeGate.VerifyPreInitializationTools(tools));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyPreInitializationTools(null));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyPreInitializationTools([("web_fetch", true)]));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyPreInitializationTools([("view", false)]));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyPreInitializationTools([.. tools, ("github-mcp/search", false)]));
+    }
+
+    [Fact]
     public async Task SdkGate_BlocksBeforeStartingAnyWorkloadOrProcessWhenMxcIsUnsupported()
     {
         var original = SdkRuntimeGate.UnsupportedReason;

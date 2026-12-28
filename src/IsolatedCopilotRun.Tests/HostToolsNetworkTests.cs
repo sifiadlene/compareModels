@@ -73,6 +73,77 @@ public sealed class HostToolsNetworkTests(ITestOutputHelper output)
         Directory.Delete(root, recursive: true);
     }
 
+    [WslFact]
+    public async Task AgentWorkload_ReachesOnlyTheAllowlistedFixtureThroughTheProxy()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        var token = timeout.Token;
+        Assert.Null(TaskNetworkPolicy.GetUnsupportedReason());
+        string root = Directory.CreateTempSubdirectory("icr-agent-network-").FullName;
+        var image = await SdkRuntimeGate.PrepareImageAsync(Path.Combine(root, "image"), token);
+        var hostAddress = NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+            .Select(a => a.Address)
+            .First(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
+        using var fixture = new Listener(hostAddress);
+        using var unconfigured = new Listener(hostAddress);
+        string allowed = $"{hostAddress}:{fixture.Port}", denied = $"{hostAddress}:{unconfigured.Port}";
+        await using var proxy = new AllowlistProxy(EndpointAllowlist.Parse([allowed]));
+
+        // Runs as the workload user while the runtime listens. Each probe reports a refusal distinctly from exit 127.
+        string probe = $$"""
+            p=${http_proxy#http://}; p=${p%/}; ph=${p%:*}; pp=${p##*:}
+            echo proxy_env=${ph:+set}
+            req() { exec 3<>"/dev/tcp/$ph/$pp" || { echo "$1=noconnect"; return; }; printf '%s\r\nHost: fixture\r\nConnection: close\r\n\r\n' "$2" >&3; IFS= read -r l <&3; exec 3<&-; l=${l%$'\r'}; echo "$1=${l:0:12}"; }
+            req fixture "GET http://{{allowed}}/ HTTP/1.1"
+            req unconfigured "GET http://{{denied}}/ HTTP/1.1"
+            req copilot "CONNECT api.githubcopilot.com:443 HTTP/1.1"
+            req github "CONNECT api.github.com:443 HTTP/1.1"
+            direct() { timeout 5 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$2" "$3" 2>/dev/null; echo "$1=$?"; }
+            direct direct_fixture {{hostAddress}} {{fixture.Port}}
+            direct direct_public 1.1.1.1 443
+            direct direct_ipv6 2606:4700:4700::1111 443
+            command -v getent >/dev/null; echo getent_present=$?
+            timeout 5 getent hosts api.githubcopilot.com >/dev/null 2>&1; echo dns=$?
+            """;
+        string diagnostics;
+        await using (var agent = await MxcAgent.StartAsync(image, TaskNetworkPolicy.Allowlisted(proxy.ProxyUri),
+            $"cm5-test-{Guid.NewGuid():N}", Path.Combine(root, "storage"), [Guid.NewGuid().ToString("N")],
+            TimeSpan.FromMinutes(5), token, probe: probe))
+        {
+            diagnostics = agent.Diagnostics;
+        }
+        output.WriteLine($"agent probes:\n{diagnostics}");
+        output.WriteLine($"listener hits: fixture={fixture.Hits}, unconfigured={unconfigured.Hits}");
+        output.WriteLine(string.Join('\n', proxy.Decisions));
+        output.WriteLine("Agent workload exited and relay listener closed; proxy and listeners disposed next.");
+
+        string Value(string key) => diagnostics.Split('\n').Select(line => line.TrimEnd('\r'))
+            .LastOrDefault(line => line.StartsWith(key + "=", StringComparison.Ordinal))?[(key.Length + 1)..] ?? "";
+        Assert.Equal("set", Value("proxy_env"));
+        Assert.Equal("HTTP/1.1 200", Value("fixture"));
+        Assert.Equal("HTTP/1.1 403", Value("unconfigured"));
+        Assert.Equal("HTTP/1.1 403", Value("copilot"));
+        Assert.Equal("HTTP/1.1 403", Value("github"));
+        Assert.Equal("0", Value("getent_present"));
+        foreach (string key in new[] { "direct_fixture", "direct_public", "direct_ipv6", "dns" })
+        {
+            Assert.True(int.TryParse(Value(key), out int code) && code is not 0 and not 127, $"{key}={Value(key)}");
+        }
+        Assert.Equal(1, fixture.Hits);
+        Assert.Equal(0, unconfigured.Hits);
+
+        var decisions = proxy.Decisions.ToArray();
+        Assert.Equal(4, decisions.Length);
+        var permitted = Assert.Single(decisions, d => d.Allowed);
+        Assert.Equal((hostAddress.ToString(), fixture.Port), (permitted.Host, permitted.Port));
+        Assert.Contains(decisions, d => !d.Allowed && d.Host == hostAddress.ToString() && d.Port == unconfigured.Port);
+        Assert.Contains(decisions, d => !d.Allowed && d.Host == "api.githubcopilot.com" && d.Reason == "hostname-not-supported");
+        Assert.Contains(decisions, d => !d.Allowed && d.Host == "api.github.com" && d.Reason == "hostname-not-supported");
+        Directory.Delete(root, recursive: true);
+    }
+
     private async Task AssertControlReachesAsync(
         PreparedImage image, string root, AllowlistProxy proxy, Listener target, string label, CancellationToken token)
     {
