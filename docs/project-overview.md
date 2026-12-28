@@ -29,8 +29,8 @@ Canonical product vocabulary is in the root [glossary](../GLOSSARY.md).
 | `src/WslContainerFeasibility.Tests` | xUnit coverage that uses the native Windows WSL Containers API for fixture, boundary, forwarding, protected Evaluation, cancellation/timeout, cleanup, and non-root spike tests. These integration tests require the Windows/WSL prerequisites and may pull pinned images. |
 | `src/CopilotHeadlessFeasibility` | Separate .NET console experiment using the official Copilot SDK to connect to a headless Copilot CLI, inspect SDK/runtime compatibility, and initialize a restricted tool configuration with a non-executing MCP stub. It sends no prompt and performs no inference. |
 | `src/CopilotHeadlessFeasibility.Tests` | Tests the headless server connection-token behavior and the SDK/tool initialization experiment. The live test requires a separately supplied, verified CLI binary and is not part of the WSL test suite. |
-| `src/IsolatedCopilotRun` | SDK 2 console harness for the bounded `slugify` Run: model discovery, synthetic gate, billable confirmation, separate agent/executor WSL sessions, host-owned tools, local evidence, and protected Evaluation. |
-| `src/IsolatedCopilotRun.Tests` | Focused SDK 2 permission, host-tool, evidence, and missing-telemetry checks; WSL integration coverage exercises executor isolation and protected Evaluation. |
+| `src/IsolatedCopilotRun` | SDK 2 console harness for the bounded `slugify` Run: model discovery, synthetic gate, billable confirmation, separate MXC WSLc agent and executor workloads (allowlist proxy, stdio relay, no port mapping), host-owned tools, local evidence, and protected Evaluation. |
+| `src/IsolatedCopilotRun.Tests` | Focused SDK 2 permission, host-tool, MCP, evidence, and missing-telemetry checks; opt-in MXC WSLc integration coverage exercises executor network and credential isolation, the agent's proxy scope, and protected Evaluation. |
 | `src/NonRootSpike` | Test-only Debian image recipe and Linux probes for workload privilege dropping. It is exercised by a WSL integration test using an externally built image. The test image intentionally contains unsafe privilege-escalation controls; it is not a Task image or production base image. |
 
 The Copilot SDK experiment and the WSL interface are independent prototypes;
@@ -39,17 +39,20 @@ the interface does not launch Copilot or submit coding work to a model.
 ## Architecture
 
 The WSL executable paths share the feasibility core. The isolated Run console
-integrates the pinned SDK/CLI with separate WSL agent, executor, and Evaluation
-sessions; its flow and commands are in the
+integrates the pinned SDK/CLI with separate MXC WSLc agent, executor, and
+Evaluation workloads ([ADR 0003](adr/0003-mxc-wslc-and-copilot-sdk.md)); it
+does not use the feasibility core or the native WSL API. Its flow and commands
+are in the
 [isolated Run guide](../src/WslContainerFeasibility/README.md#isolated-copilot-run).
-The following diagram covers the original fixture and spike paths, which
-remain separate from the desktop coding workflow.
+The following diagram covers only the original native-WSL fixture and spike
+paths, which are historical evidence and remain separate from the desktop
+coding workflow.
 
 ```mermaid
 flowchart LR
     User[Developer]
 
-    subgraph WSL[Windows and WSL feasibility application]
+    subgraph WSL[Historical native WSL feasibility application]
         UI[WinUI 3 interface]
         Console[Console harness]
         Core[WslContainerFeasibility.Core]
@@ -160,7 +163,7 @@ limited to its stated configuration; an unverified check is not a pass.
 | --- | --- | --- |
 | Language/runtime | C# and .NET | .NET 10; Windows projects target `net10.0-windows10.0.26100.0`. |
 | Desktop UI | WinUI 3 and Windows App SDK | `Microsoft.WindowsAppSDK` `1.8.260921001`; Windows SDK package `10.0.26100.80`; self-contained `win-x64` app. |
-| Linux container API | Native `Microsoft.WSL.Containers` | NuGet package `3.0.5`; the feasibility app requires WSL container runtime `3.0.5` or later. This is not a Docker Desktop dependency. |
+| Linux container API | MXC WSLc (`Microsoft.Mxc.Sdk`) for the isolated Run; native `Microsoft.WSL.Containers` only in the historical feasibility projects | `Microsoft.Mxc.Sdk` `1.3.0` (ADR 0003). The feasibility projects use NuGet package `Microsoft.WSL.Containers` `3.0.5` and require WSL container runtime `3.0.5` or later. Neither is a Docker Desktop dependency. |
 | Fixture image | Alpine Linux | Image reference is pinned to manifest digest `sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f`. |
 | Copilot integration experiment | `GitHub.Copilot.SDK` and headless Copilot CLI | SDK package `1.0.34`; the experiment/test evidence targets CLI `1.0.112` and protocol `3`. This is not yet a production integration. |
 | Test framework | xUnit and Microsoft Test SDK | xUnit `2.9.3`; `Microsoft.NET.Test.Sdk` `17.14.1`; Visual Studio runner `3.1.5`. |

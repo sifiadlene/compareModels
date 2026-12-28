@@ -1,7 +1,9 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
-using Microsoft.WSL.Containers;
-using WslContainerFeasibility;
+using System.Text;
+using Microsoft.Mxc.Sdk.V1;
+using MxcTaskNetwork;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -10,90 +12,214 @@ namespace IsolatedCopilotRun.Tests;
 public sealed class HostToolsNetworkTests(ITestOutputHelper output)
 {
     [WslFact]
-    public async Task Bash_EnforcesBlockedAndUnrestrictedExecutorNetworking()
+    public async Task Bash_EnforcesDeniedExecutorNetworkingAgainstAProxiedControl()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
         var token = timeout.Token;
+        Assert.Null(MxcTaskNetwork.TaskNetworkPolicy.GetUnsupportedReason());
         output.WriteLine($"Windows: {Environment.OSVersion.Version}");
-        output.WriteLine($"WSL:\n{await WslFixtureRunner.ReadWslVersionAsync(token)}");
+        output.WriteLine($"WSL:\n{await MxcRoles.ReadWslVersionAsync(token)}");
 
         string root = Directory.CreateTempSubdirectory("icr-network-").FullName;
+        var image = await RunImages.PrepareTaskImageAsync("", "comparemodels-task-hosttools", output.WriteLine, token);
+        var hostAddress = NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+            .Select(a => a.Address)
+            .First(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
+        using var target = new Listener(hostAddress);
+        await using var proxy = new AllowlistProxy(EndpointAllowlist.Parse([$"{hostAddress}:{target.Port}"]));
+
+        // MXC 1.3.0 WSLc gives workloads no default route even with egress allowed, and lifecycle provisioning
+        // rejects the proxy runtime config, so the only reachable path is a one-shot workload under the #49 proxy.
+        await AssertControlReachesAsync(image, root, proxy, target, "control before", token);
+
+        var blocked = await MxcExecutor.ProvisionAsync(image, MxcRoles.DeniedNetwork, token);
         try
         {
-            string workspace = Path.Combine(root, "workspace");
-            Directory.CreateDirectory(workspace);
-            string images = Path.Combine(AppContext.BaseDirectory, "images");
-            var image = await RunImages.PrepareAsync("executor.Dockerfile",
-                [Path.Combine(images, "drop-workload"), Path.Combine(images, "check-state"), Path.Combine(images, "confine-workspace")],
-                "", "comparemodels-task-hosttools", output.WriteLine, token);
-            string name = $"cmt-{Guid.NewGuid():N}"[..16];
-            using var session = Wsl.StartSession(name, Path.Combine(root, "session"));
-            try
+            var tools = HostToolHandlers.ForExecutor(blocked, new EvidenceStore(Path.Combine(root, "blocked")));
+            int before = target.Hits;
+            foreach (var (label, endpoint) in new[]
             {
-                await Wsl.LoadImageAsync(session, image, token);
-                using var bridged = Wsl.CreateRoleContainer(session, image, $"{name}-bridge", ContainerNetworkingMode.Bridged,
-                    [new ContainerVolume(workspace, PermissionPolicy.Workspace, false)]);
-                using var isolated = Wsl.CreateRoleContainer(session, image, $"{name}-none", ContainerNetworkingMode.None,
-                    [new ContainerVolume(workspace, PermissionPolicy.Workspace, false)]);
-                AssertNetworkMode(bridged, "bridge");
-                AssertNetworkMode(isolated, "none");
-                var bridgedTools = HostToolHandlers.ForExecutor(bridged, new EvidenceStore(Path.Combine(root, "bridge")));
-                var isolatedTools = HostToolHandlers.ForExecutor(isolated, new EvidenceStore(Path.Combine(root, "none")));
-
-                var resolution = await bridgedTools.BashAsync(
-                    "getent hosts host.wslc.internal | awk '$1 ~ /^[0-9.]+$/ { print $1; exit }'", 10, token);
-                Assert.Equal("completed", resolution.Status);
-                Assert.True(IPAddress.TryParse(resolution.Output.Trim(), out var address)
-                    && address.AddressFamily == AddressFamily.InterNetwork, $"No host IPv4 address: {resolution.Output}");
-
-                using var permitted = new LoopbackEndpoint();
-                using var denied = new LoopbackEndpoint();
-                await AssertReachableAsync(bridgedTools, address, permitted, "bridge permitted", token);
-                await AssertReachableAsync(bridgedTools, address, denied, "bridge denied target before", token);
-
-                var request = denied.WaitForRequestAsync(TimeSpan.FromSeconds(15));
-                var blocked = await ProbeAsync(isolatedTools, address, denied.Port, "none denied", token);
-                Assert.Equal("failed", blocked.Status);
-                Assert.Equal(42, blocked.ExitCode);
-                Assert.Contains("Network is unreachable", blocked.Output, StringComparison.Ordinal);
-                Assert.False(await request, "The Windows listener accepted a connection from the None executor.");
-
-                await AssertReachableAsync(bridgedTools, address, denied, "bridge denied target after", token);
-            }
-            finally
+                ("blocked direct target", $"{target.Address}/{target.Port}"),
+                ("blocked proxy address", $"{proxy.ProxyUri.Host}/{proxy.ProxyUri.Port}"),
+                ("blocked public address", "1.1.1.1/443"),
+            })
             {
-                session.Terminate();
+                var refused = await tools.BashAsync(
+                    $"exec 3<>/dev/tcp/{endpoint} || exit 42; printf 'GET http://{target.Address}:{target.Port}/ HTTP/1.0\\r\\n\\r\\n' >&3; cat <&3", 10, token);
+                output.WriteLine($"{label} {endpoint}: {refused.Status}, exit={refused.ExitCode}, {refused.Reason}\n{refused.Output}");
+                Assert.Equal("failed", refused.Status);
+                Assert.Equal(42, refused.ExitCode);
             }
+            var interfaces = await tools.BashAsync(
+                "echo default_routes=$(awk 'NR>1 && $2==\"00000000\"' /proc/net/route | wc -l); " +
+                "echo ipv6_addresses=$(grep -v ' lo$' /proc/net/if_inet6 2>/dev/null | wc -l)", 10, token);
+            output.WriteLine($"blocked executor interfaces: {interfaces.Output}");
+            Assert.Contains("default_routes=0", interfaces.Output);
+            Assert.Contains("ipv6_addresses=0", interfaces.Output);
+            await Task.Delay(TimeSpan.FromSeconds(2), token);
+            Assert.Equal(before, target.Hits);
         }
         finally
         {
-            Directory.Delete(root, recursive: true);
+            blocked.Dispose();
+            output.WriteLine("Blocked executor stopped and deprovisioned.");
         }
+
+        await AssertControlReachesAsync(image, root, proxy, target, "control after", token);
+        output.WriteLine($"listener hits: {target.Hits}\n{string.Join('\n', proxy.Decisions)}");
+        Assert.Equal(2, target.Hits);
+        Directory.Delete(root, recursive: true);
     }
 
-    private void AssertNetworkMode(Container container, string expected)
+    [WslFact]
+    public async Task AgentWorkload_ReachesOnlyTheAllowlistedFixtureThroughTheProxy()
     {
-        string? mode = Wsl.Inspect(container).GetProperty("HostConfig").GetProperty("NetworkMode").GetString();
-        output.WriteLine($"Inspected network mode: {mode}");
-        Assert.Equal(expected, mode);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        var token = timeout.Token;
+        Assert.Null(TaskNetworkPolicy.GetUnsupportedReason());
+        string root = Directory.CreateTempSubdirectory("icr-agent-network-").FullName;
+        var image = await SdkRuntimeGate.PrepareImageAsync(Path.Combine(root, "image"), token);
+        var hostAddress = NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+            .Select(a => a.Address)
+            .First(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
+        using var fixture = new Listener(hostAddress);
+        using var unconfigured = new Listener(hostAddress);
+        string allowed = $"{hostAddress}:{fixture.Port}", denied = $"{hostAddress}:{unconfigured.Port}";
+        await using var proxy = new AllowlistProxy(EndpointAllowlist.Parse([allowed]));
+
+        // Runs as the workload user while the runtime listens. Each probe reports a refusal distinctly from exit 127.
+        string probe = $$"""
+            p=${http_proxy#http://}; p=${p%/}; ph=${p%:*}; pp=${p##*:}
+            echo proxy_env=${ph:+set}
+            req() { exec 3<>"/dev/tcp/$ph/$pp" || { echo "$1=noconnect"; return; }; printf '%s\r\nHost: fixture\r\nConnection: close\r\n\r\n' "$2" >&3; IFS= read -r l <&3; exec 3<&-; l=${l%$'\r'}; echo "$1=${l:0:12}"; }
+            req fixture "GET http://{{allowed}}/ HTTP/1.1"
+            req unconfigured "GET http://{{denied}}/ HTTP/1.1"
+            req copilot "CONNECT api.githubcopilot.com:443 HTTP/1.1"
+            req github "CONNECT api.github.com:443 HTTP/1.1"
+            direct() { timeout 5 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$2" "$3" 2>/dev/null; echo "$1=$?"; }
+            direct direct_fixture {{hostAddress}} {{fixture.Port}}
+            direct direct_public 1.1.1.1 443
+            direct direct_ipv6 2606:4700:4700::1111 443
+            command -v getent >/dev/null; echo getent_present=$?
+            timeout 5 getent hosts api.githubcopilot.com >/dev/null 2>&1; echo dns=$?
+            """;
+        string diagnostics;
+        await using (var agent = await MxcAgent.StartAsync(image, TaskNetworkPolicy.Allowlisted(proxy.ProxyUri),
+            $"cm5-test-{Guid.NewGuid():N}", Path.Combine(root, "storage"), [Guid.NewGuid().ToString("N")],
+            TimeSpan.FromMinutes(5), token, probe: probe))
+        {
+            diagnostics = agent.Diagnostics;
+        }
+        output.WriteLine($"agent probes:\n{diagnostics}");
+        output.WriteLine($"listener hits: fixture={fixture.Hits}, unconfigured={unconfigured.Hits}");
+        output.WriteLine(string.Join('\n', proxy.Decisions));
+        output.WriteLine("Agent workload exited and relay listener closed; proxy and listeners disposed next.");
+
+        string Value(string key) => diagnostics.Split('\n').Select(line => line.TrimEnd('\r'))
+            .LastOrDefault(line => line.StartsWith(key + "=", StringComparison.Ordinal))?[(key.Length + 1)..] ?? "";
+        Assert.Equal("set", Value("proxy_env"));
+        Assert.Equal("HTTP/1.1 200", Value("fixture"));
+        Assert.Equal("HTTP/1.1 403", Value("unconfigured"));
+        Assert.Equal("HTTP/1.1 403", Value("copilot"));
+        Assert.Equal("HTTP/1.1 403", Value("github"));
+        Assert.Equal("0", Value("getent_present"));
+        foreach (string key in new[] { "direct_fixture", "direct_public", "direct_ipv6", "dns" })
+        {
+            Assert.True(int.TryParse(Value(key), out int code) && code is not 0 and not 127, $"{key}={Value(key)}");
+        }
+        Assert.Equal(1, fixture.Hits);
+        Assert.Equal(0, unconfigured.Hits);
+
+        var decisions = proxy.Decisions.ToArray();
+        Assert.Equal(4, decisions.Length);
+        var permitted = Assert.Single(decisions, d => d.Allowed);
+        Assert.Equal((hostAddress.ToString(), fixture.Port), (permitted.Host, permitted.Port));
+        Assert.Contains(decisions, d => !d.Allowed && d.Host == hostAddress.ToString() && d.Port == unconfigured.Port);
+        Assert.Contains(decisions, d => !d.Allowed && d.Host == "api.githubcopilot.com" && d.Reason == "hostname-not-supported");
+        Assert.Contains(decisions, d => !d.Allowed && d.Host == "api.github.com" && d.Reason == "hostname-not-supported");
+        Directory.Delete(root, recursive: true);
     }
 
-    private async Task AssertReachableAsync(HostToolHandlers tools, IPAddress address, LoopbackEndpoint endpoint,
-        string label, CancellationToken token)
+    private async Task AssertControlReachesAsync(
+        PreparedImage image, string root, AllowlistProxy proxy, Listener target, string label, CancellationToken token)
     {
-        var request = endpoint.WaitForRequestAsync(TimeSpan.FromSeconds(15));
-        var reached = await ProbeAsync(tools, address, endpoint.Port, label, token);
-        Assert.Equal("completed", reached.Status);
-        Assert.EndsWith("\r\n\r\nOK", reached.Output, StringComparison.Ordinal);
-        Assert.True(await request, "The Windows listener did not observe the reported connection.");
+        int before = target.Hits;
+        string storage = Directory.CreateDirectory(Path.Combine(root, label.Replace(' ', '-'))).FullName;
+        var result = await MxcContainer.RunAsync(new ContainerRequest(
+            "/bin/bash -c 'p=${http_proxy#http://}; p=${p%/}; exec 3<>/dev/tcp/${p%:*}/${p##*:} || exit 42; " +
+            $"printf \"GET http://{target.Address}:{target.Port}/ HTTP/1.0\\r\\n\\r\\n\" >&3; cat <&3'")
+        {
+            Containment = new Containment.Wslc { Image = image.Tag, ImageTarPath = image.TarPath, StoragePath = storage },
+            Network = TaskNetworkPolicy.Allowlisted(proxy.ProxyUri),
+            TimeoutMs = 120_000,
+        });
+        output.WriteLine($"{label}: exit={result.ExitCode}\n{result.Stdout}\n{result.Stderr}");
+        Assert.Equal(0, result.ExitCode);
+        Assert.EndsWith("\r\n\r\nOK", result.Stdout, StringComparison.Ordinal);
+        Assert.Equal(before + 1, target.Hits);
     }
 
-    private async Task<HostToolResult> ProbeAsync(HostToolHandlers tools, IPAddress address, int port, string label, CancellationToken token)
+    /// <summary>A test-owned HTTP listener on a non-loopback host address that counts accepted connections.</summary>
+    private sealed class Listener : IDisposable
     {
-        var result = await tools.BashAsync(
-            $"export LC_ALL=C; exec 3<>/dev/tcp/{address}/{port} || exit 42; " +
-            "printf 'GET / HTTP/1.0\\r\\n\\r\\n' >&3 && cat <&3", 10, token);
-        output.WriteLine($"{label} {address}:{port}: {result.Status}, exit={result.ExitCode}, {result.Reason}\n{result.Output}");
-        return result;
+        private readonly TcpListener _listener;
+        private readonly CancellationTokenSource _stop = new();
+        private readonly Task _serve;
+        private int _hits;
+
+        public Listener(IPAddress address)
+        {
+            _listener = new TcpListener(address, 0);
+            _listener.Start();
+            Address = address;
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _serve = Task.Run(ServeAsync);
+        }
+
+        public IPAddress Address { get; }
+
+        public int Port { get; }
+
+        public int Hits => Volatile.Read(ref _hits);
+
+        private async Task ServeAsync()
+        {
+            while (!_stop.IsCancellationRequested)
+            {
+                try
+                {
+                    using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                    var stream = client.GetStream();
+                    var buffer = new byte[4096];
+                    int length = 0;
+                    while (length < buffer.Length && buffer.AsSpan(0, length).IndexOf("\r\n\r\n"u8) < 0)
+                    {
+                        int read = await stream.ReadAsync(buffer.AsMemory(length), _stop.Token);
+                        if (read == 0)
+                        {
+                            break;
+                        }
+                        length += read;
+                    }
+                    Interlocked.Increment(ref _hits);
+                    await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK"), _stop.Token);
+                }
+                catch (Exception exception) when (exception is OperationCanceledException or SocketException or IOException)
+                {
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            _stop.Cancel();
+            _listener.Stop();
+            _serve.Wait(TimeSpan.FromSeconds(5));
+            _stop.Dispose();
+        }
     }
 }

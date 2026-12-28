@@ -1,8 +1,18 @@
 using System.Text.Json;
-using Microsoft.WSL.Containers;
-using WslContainerFeasibility;
 
 namespace IsolatedCopilotRun;
+
+/// <summary>Distinguishes check results from incomplete or blocked Evaluations.</summary>
+public enum EvaluationOutcome
+{
+    Passed,
+    Failed,
+    Unrunnable,
+    Blocked,
+    InfrastructureFailure,
+    TimedOut,
+    Cancelled
+}
 
 internal sealed record SlugifyCheck(string Name, EvaluationOutcome Outcome);
 
@@ -18,9 +28,11 @@ internal static class ProtectedSlugifyEvaluation
         print(json.dumps(value))
         """;
 
-    // Call only after the Task executor has stopped. Only the fixed candidate file crosses the boundary.
+    // Call only after the Task executor has stopped. Only the fixed candidate file crosses the boundary, through stdin;
+    // the Evaluation role has no host share and no network.
     internal static async Task<SlugifyCheck[]> EvaluateAsync(
-        RunPaths paths, PreparedImage image, CancellationToken cancellationToken, Action? onCleanupVerified = null)
+        RunPaths paths, PreparedImage image, CancellationToken cancellationToken, Action? onCleanupVerified = null,
+        RunLedger? ledger = null, Func<MxcExecutor, CancellationToken, Task>? inspect = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromMinutes(2));
@@ -48,80 +60,65 @@ internal static class ProtectedSlugifyEvaluation
 
         Directory.CreateDirectory(paths.Evaluation);
         input.CopyTo(Path.Combine(paths.Evaluation, CandidateFile));
-        string name = $"cmslug-{Guid.NewGuid():N}"[..20];
         var results = new List<SlugifyCheck>(cases.Length);
-        bool containerReleased = true;
-        using var session = Wsl.StartSession(name, paths.SessionStorage("slugify-eval"));
+        var evaluator = await MxcExecutor.ProvisionAsync(image, MxcRoles.DeniedNetwork, token, workspaceOwner: "0:0",
+            ledger: ledger, role: "evaluation");
         try
         {
-            await Wsl.LoadImageAsync(session, image, token);
-            containerReleased = false;
-            using var evaluator = Wsl.CreateRoleContainer(session, image, name, ContainerNetworkingMode.None,
-                [new ContainerVolume(paths.Evaluation, PermissionPolicy.Workspace, true)]);
-            try
+            await IsolationChecks.VerifyExecutorAsync(evaluator, token);
+            await evaluator.SeedAsync(paths.Evaluation, token, asWorkload: false);
+            var staged = await evaluator.ProbeAsync("cd /workspace && find . -mindepth 1 -printf '%y %u %m %p\\n'", token);
+            if (staged is not { ExitCode: 0, Output: "f root 444 ./slugify.py\n" })
             {
-                var inspection = Wsl.Inspect(evaluator);
-                await IsolationChecks.VerifyRolePrivilegeAsync(evaluator, inspection, name, image,
-                    ContainerNetworkingMode.None, IsolationChecks.ExecutorDrop, token);
-                await Wsl.VerifyHostMountsAsync(evaluator, inspection, [$"{PermissionPolicy.Workspace} ro"], token);
-
-                var ready = await RunPythonAsync(evaluator, "print('ready')", [], token);
-                if (ready is not { Status: "completed", ExitCode: 0, Output: "ready\n" })
-                {
-                    throw new InvalidOperationException("The protected Python workload could not initialize.");
-                }
-
-                foreach (var check in cases)
-                {
-                    var result = await RunPythonAsync(evaluator, Adapter, [check.Input], token);
-                    var outcome = result.Status switch
-                    {
-                        "timeout" => EvaluationOutcome.TimedOut,
-                        "oversize" => EvaluationOutcome.Failed,
-                        "completed" => result.ExitCode == 0 && Matches(result.Output, check.Expected)
-                            ? EvaluationOutcome.Passed : EvaluationOutcome.Failed,
-                        _ => throw new InvalidOperationException("The protected workload returned an unknown status.")
-                    };
-                    results.Add(new SlugifyCheck(check.Name, outcome));
-                }
+                throw new InvalidOperationException($"Protected Evaluation staged unexpected content: {staged.Output.Trim()}");
             }
-            finally
+
+            if (inspect is not null)
             {
-                ContainerOperations.StopAndDeleteContainer(evaluator);
-                if (evaluator.State != ContainerState.Deleted)
+                await inspect(evaluator, token);
+            }
+
+            var ready = await RunPythonAsync(evaluator, "print('ready')", [], token);
+            if (ready is not { Status: "completed", ExitCode: 0, Output: "ready\n" })
+            {
+                throw new InvalidOperationException("The protected Python workload could not initialize.");
+            }
+
+            foreach (var check in cases)
+            {
+                var result = await RunPythonAsync(evaluator, Adapter, [check.Input], token);
+                var outcome = result.Status switch
                 {
-                    throw new InvalidOperationException("The Evaluation container was not deleted.");
-                }
-                containerReleased = true;
+                    "timeout" => EvaluationOutcome.TimedOut,
+                    "oversize" => EvaluationOutcome.Failed,
+                    "completed" => result.ExitCode == 0 && Matches(result.Output, check.Expected)
+                        ? EvaluationOutcome.Passed : EvaluationOutcome.Failed,
+                    _ => throw new InvalidOperationException("The protected workload returned an unknown status.")
+                };
+                results.Add(new SlugifyCheck(check.Name, outcome));
             }
         }
         finally
         {
-            session.Terminate();
-            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            await Wsl.VerifySessionTerminatedAsync(name, cleanup.Token);
-            if (containerReleased)
-            {
-                onCleanupVerified?.Invoke();
-            }
+            evaluator.Dispose();
+            onCleanupVerified?.Invoke();
         }
-
         token.ThrowIfCancellationRequested();
         return [.. results];
     }
 
     private static async Task<ExecutorProcessResult> RunPythonAsync(
-        Container evaluator, string script, string[] arguments, CancellationToken token)
+        MxcExecutor evaluator, string script, string[] arguments, CancellationToken token)
     {
         try
         {
-            return await Wsl.RunExecutorToolAsync(evaluator,
+            return await evaluator.RunToolAsync(
                 ["/opt/sandbox/confine-workspace", "bash", "/usr/bin/python3", "-I", "-B", "-c", script, .. arguments],
                 null, TimeSpan.FromSeconds(5), token);
         }
         finally
         {
-            await Wsl.KillWorkloadAsync(evaluator);
+            await evaluator.KillWorkloadAsync();
         }
     }
 
