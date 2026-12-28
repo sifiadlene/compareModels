@@ -59,17 +59,25 @@ sample text and is not itself the authoritative result.
 ## Isolated Copilot Run
 
 `src/IsolatedCopilotRun` implements the bounded `slugify` Task separately from
-the WinUI fixture. Use x64 Windows, .NET 10, Git, and WSL Containers 3.0.5 with
-`wslc` installed under `%ProgramFiles%\WSL`. Image preparation uses the pinned
-Microsoft Copilot SDK 2.0.16 runtime 1.0.129 and builds digest-pinned Debian
-images with `wslc build`; Docker Desktop is not required.
+the WinUI fixture. Use x64 Windows, .NET 10, Git, WSL 3.0.5 with `wslc`
+installed under `%ProgramFiles%\WSL`, and MXC native 1.3.0 (`Microsoft.Mxc.Sdk`).
+Every role is hosted through MXC WSLc ([ADR 0003](../../docs/adr/0003-mxc-wslc-and-copilot-sdk.md));
+the command is `Blocked` before any workload starts when MXC WSLc is
+unavailable, and there is no native WSL fallback. Image preparation uses the
+pinned Microsoft Copilot SDK 2.0.16 runtime 1.0.129 and builds digest-pinned
+Debian images with `wslc build`; Docker Desktop is not required.
 
-The agent and executor use separate WSL sessions. The agent holds the Copilot
-token and has bridged inference networking. The executor receives no token or
-agent runtime and shares only `/workspace`. SDK 2 host-owned tools dispatch
-commands and file operations to the executor as UID/GID 1000 with no workload
-capabilities and `no_new_privs`. Protected Evaluation runs in a fresh,
-token-free container with no network after Run roles have been released.
+The agent and executor are separate MXC WSLc workloads. The agent holds the
+connection token and any Copilot token, and has no direct egress: it reaches
+the network only through an app-owned allowlist proxy that accepts IPv4
+endpoints and refuses hostnames. The SDK reaches its runtime through a stdio
+relay, with no port mapping. The executor has egress, ingress, and host
+loopback denied, receives no token or agent runtime, and has no host mount:
+its `/workspace` is seeded and captured as tar. SDK 2 host-owned tools
+dispatch commands and file operations to the executor as UID/GID 1000 with no
+workload capabilities and `no_new_privs`. Protected Evaluation runs in a
+fresh, token-free, mountless MXC container with no network after Run roles
+have been released.
 
 Run the SDK 2 isolation gate without credentials or inference:
 
@@ -79,14 +87,15 @@ dotnet test .\src\IsolatedCopilotRun.Tests\IsolatedCopilotRun.Tests.csproj
 ```
 
 It verifies the `Microsoft.Copilot.SDK` 2.0.16 / standalone runtime 1.0.129
-pair (protocol 4) in a fresh WSL agent container, checks the downloaded archive
+pair (protocol 4) in a fresh MXC agent workload, checks the downloaded archive
 against its pinned SHA-256, and records the Windows and WSL versions and actual
 initialized tool names in `sdk-gate.json` at the printed evidence path. Only
 the six host-owned tool definitions are allowed in the Empty-mode session.
 The gate calls the definitions locally to check dispatch to the executor; it
 does not send a model request. It also checks privileges, mounts, process
-visibility, the loopback connection token, both executor network modes, and
-workload and container cleanup. A separately approved SDK 2 `slugify` Run
+visibility, the connection token, that no MCP server is configured before or
+after tool initialization or materialized afterward, that no model call or
+proxied destination occurred, and workload cleanup. A separately approved SDK 2 `slugify` Run
 observed runtime-originated executor dispatch and passed protected Evaluation.
 
 Build the Release project before configuring credentials. With the same
@@ -100,7 +109,9 @@ non-Auto model on the isolated SDK 2 runtime without sending a prompt:
 The preflight checks the credential source, catalog, selected session model
 and exact model restriction, tool metadata, and cleanup. Its
 `sdk-preflight.json` report does not establish
-inference, runtime-originated tool dispatch, or Evaluation.
+inference, runtime-originated tool dispatch, or Evaluation. Copilot service
+connectivity through the allowlist proxy is tracked in issue #70; until then
+`sdk-preflight` and `sdk-run` cannot reach the service and fail closed.
 
 For one explicitly approved SDK 2 Run, use the same built executable and
 process-local credential in an interactive terminal:
@@ -118,9 +129,9 @@ completion, runtime tool dispatch, protected Evaluation, and cleanup
 separately in `sdk-run.json`. It retains observed typed usage without
 claiming complete totals.
 
-The protected Evaluation copies only `slugify.py` into a fresh network-less
-WSL container after Run roles have been released. It mounts that copy read-only
-and compares values against trusted cases on the host. The opt-in test scores
+The protected Evaluation streams only `slugify.py` into a fresh network-less,
+mountless MXC container after Run roles have been released, as a root-owned
+read-only file, and compares values against trusted cases on the host. The opt-in test scores
 known correct and incorrect candidates and the Task's starting file:
 
 ```powershell

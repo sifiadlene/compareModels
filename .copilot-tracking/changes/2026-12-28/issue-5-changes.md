@@ -9,11 +9,11 @@
 
 ## Execution Status
 
-* Status: Partial
+* Status: Complete
 * Declared invocation scope: full plan
-* Completed scope markers: P01, P01-T01, P01-T02, P01-T03, P02, P02-T01, P02-T02, P03, P03-T01, P03-T02, P04, P04-T01, P05, P05-T01, P05-T02
-* All remaining active-plan markers: P06, P06-T01, P06-T02
-* Status basis: implementation in progress.
+* Completed scope markers: P01, P01-T01, P01-T02, P01-T03, P02, P02-T01, P02-T02, P03, P03-T01, P03-T02, P04, P04-T01, P05, P05-T01, P05-T02, P06, P06-T01, P06-T02
+* All remaining active-plan markers: none
+* Status basis: every plan marker has completion evidence; required checks passed with no skips on commit `0a6adec`.
 
 ## Execution Summary
 
@@ -107,6 +107,20 @@ Host: Windows 10.0.26300.0, WSL 3.0.5.0, kernel 6.18.58.1-1, .NET SDK 10.0.405, 
 * Behavior or functionality changed: before and after `InitializeAndValidateAsync`, the gate reads `Mcp.ListConfiguredAsync` and fails unless it is readable and empty (disabled servers count). Before initialization the tool metadata must be empty or exactly the six host tools; after, exactly the six. `Mcp.ListAsync` then confirms zero materialized servers. In credential-free mode the gate fails on any model-call usage event and on any proxy decision that is allowed or names a GitHub or Copilot host. New report keys: `mcpBeforeInitialization`, `toolsBeforeInitialization`, `mcpAfterInitialization`, `mcpMaterialized`, `modelRequests`, `githubCredential`.
 * Validation: Passed, unit tests (78 passed, 9 WSL-gated skipped) including the new `VerifyMcp` and pre-initialization cases; Passed, real `sdk-gate` (tools before initialization `Exact`, 0 configured MCP servers before and after, 0 materialized, 0 model requests, 0 proxy decisions).
 
+### Delivery-revision checks pass with no skips
+
+* Related phase or task: P06-T01
+* Files: [.copilot-tracking/changes/2026-12-28/issue-5-sdk-gate.json](issue-5-sdk-gate.json) (gate report)
+* Behavior or functionality changed: none; evidence only. On commit `0a6adecca8b04a3d9a5f94d0bed9330836e31f42` with `COMPAREMODELS_WSL_TESTS=1`, the TRX summaries were `IsolatedCopilotRun.Tests` total 87, passed 87, failed 0, not executed 0, and `MxcTaskNetwork.Tests` total 16, passed 16, failed 0, not executed 0. `sdk-gate` passed on the same commit. Afterward `wslc container list --all` was empty, no MXC daemon process was running, and the app role ledger was empty.
+* Validation: Passed.
+
+### ADR 0003 records the #5 evidence; native-WSL claims corrected
+
+* Related phase or task: P06-T02
+* Files: [docs/adr/0003-mxc-wslc-and-copilot-sdk.md](../../../docs/adr/0003-mxc-wslc-and-copilot-sdk.md), [docs/project-overview.md](../../../docs/project-overview.md), [src/WslContainerFeasibility/README.md](../../../src/WslContainerFeasibility/README.md)
+* Behavior or functionality changed: ADR 0003 gains "Enforcement evidence (issue #5)" (versions, role policies, P01 decisions, redacted positive and denied observations, cleanup) and its Consequences bullet now assigns service connectivity and provider-hosted web to #70. The overview's `IsolatedCopilotRun` rows, architecture prose, diagram title, and Linux container API row, and the isolated Run guide, now describe MXC WSLc roles and mark native WSL as historical feasibility evidence.
+* Validation: documentation only; no docs tests exist.
+
 ## Implementation-Time Plan Updates
 
 ### Executor kill is in-guest and execs are serialized
@@ -167,13 +181,16 @@ Host: Windows 10.0.26300.0, WSL 3.0.5.0, kernel 6.18.58.1-1, .NET SDK 10.0.405, 
 | `AgentWorkload_ReachesOnlyTheAllowlistedFixtureThroughTheProxy` (WSL tests on) | P04-T01 | Passed | 1 m 8 s |
 | `dotnet test src\IsolatedCopilotRun.Tests` | P05 | Passed | 78 passed, 9 WSL-gated skipped |
 | `sdk-gate` | P05 | Passed | MCP, tools, usage and proxy keys recorded |
+| `dotnet test` both projects, WSL tests on, TRX | P06-T01 | Passed | 87/87 and 16/16, 0 not executed, commit `0a6adec` |
+| `sdk-gate` | P06-T01 | Passed | report kept as `issue-5-sdk-gate.json` |
+| Leftover check | P06-T01 | Passed | no WSLc containers, MXC daemon process, or ledger markers |
 
 ## Pre-Review Reconciliation
 
-* Plan markers and task-local context: in progress
-* Completed-work entries and handoff prose: in progress
-* Validation, blockers, remaining work, and follow-up items: in progress
-* Review readiness: not ready, implementation in progress
+* Plan markers and task-local context: reconciled; all markers checked, implementation notes added to P02-T02, P03-T01, P03-T02, P05-T01, P06-T01
+* Completed-work entries and handoff prose: reconciled
+* Validation, blockers, remaining work, and follow-up items: reconciled
+* Review readiness: ready for review
 
 ## Blockers
 
@@ -181,7 +198,7 @@ Host: Windows 10.0.26300.0, WSL 3.0.5.0, kernel 6.18.58.1-1, .NET SDK 10.0.405, 
 
 ## Remaining Work
 
-* P06-T01 and P06-T02.
+* None in plan scope. Publishing (push and pull request) awaits user approval.
 
 ## Follow-Up Items
 
@@ -190,13 +207,13 @@ Host: Windows 10.0.26300.0, WSL 3.0.5.0, kernel 6.18.58.1-1, .NET SDK 10.0.405, 
 
 ## Return-to-Caller State
 
-* Implementation execution status: Partial
-* Declared scope and markers: full plan; P01 to P05 complete
+* Implementation execution status: Complete
+* Declared scope and markers: full plan; P01 to P06 complete
 * Validation coverage: see Validation Record
 * Blockers: none
 * Current plan updates: executor kill is in-guest; proxied network control; Evaluation and agent adaptations; MCP read via `ListConfiguredAsync`
 * Business alignment entries: none
 * Planning and critique state: Ready
 * Follow-up items: none
-* Review readiness or no-handoff reason: implementation in progress
+* Review readiness or no-handoff reason: ready for `/rpi-review`
 * Continuation owner: user

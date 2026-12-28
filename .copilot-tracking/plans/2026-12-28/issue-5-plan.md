@@ -401,7 +401,7 @@ Dependencies:
 * P05-T01
 
 <!-- rpi:phase id=P06 -->
-### [ ] P06: Record delivery-revision evidence and update docs
+### [x] P06: Record delivery-revision evidence and update docs
 
 Goals:
 * Satisfy AC4: the required Windows/WSLc checks pass on the delivery revision with zero required skips, and the platform, policies, redacted observations, and cleanup are recorded where ADR 0003 keeps its evidence.
@@ -412,7 +412,7 @@ Dependencies:
 Changes in the map: none (docs and evidence)
 
 <!-- rpi:task id=P06-T01 -->
-#### [ ] P06-T01: Run the required checks with no skips
+#### [x] P06-T01: Run the required checks with no skips
 
 Goals:
 * On one Windows host and one commit, `dotnet test` for `src/IsolatedCopilotRun.Tests` and `src/MxcTaskNetwork.Tests` with `COMPAREMODELS_WSL_TESTS=1` reports zero skipped tests and zero failures, and `IsolatedCopilotRun sdk-gate` reports `Passed`. The TRX summary and the redacted gate report are kept with the changes record.
@@ -425,6 +425,9 @@ Details:
 * An unset variable turns the WSLc tests into skips. Record the variable and the TRX skip count explicitly.
 * After the run, `wslc system session list` (used only to verify) shows no resource with the `cm5-` prefix, and no runtime port is listening (PC-006).
 
+Implementation note:
+* `wslc` 3.0.5 has no `session` command. Leftovers were verified with `wslc container list --all` (empty), no running MXC daemon process, and an empty app role ledger. The isolated Run guide in `src/WslContainerFeasibility/README.md` described the same stale native-WSL roles and was updated with the overview.
+
 References:
 * [src/IsolatedCopilotRun.Tests/HostToolsExecutorTests.cs](../../../src/IsolatedCopilotRun.Tests/HostToolsExecutorTests.cs): `WslFactAttribute` gating.
 
@@ -432,7 +435,7 @@ Dependencies:
 * P03-T01, P03-T02, P04-T01, P05-T02
 
 <!-- rpi:task id=P06-T02 -->
-#### [ ] P06-T02: Add the #5 evidence to ADR 0003 and fix stale native-WSL claims
+#### [x] P06-T02: Add the #5 evidence to ADR 0003 and fix stale native-WSL claims
 
 Goals:
 * ADR 0003 gains an "Enforcement evidence (issue #5)" section with Windows, WSL, MXC native, SDK, runtime, and protocol versions; each role's effective policy; the P01 decisions; redacted positive and denied observations; and cleanup.
