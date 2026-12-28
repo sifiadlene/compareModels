@@ -150,7 +150,7 @@ internal static class SdkRuntimeGate
         return report["outcome"]!.GetValue<string>() == "Passed" ? 0 : 1;
     }
 
-    private static async Task<PreparedImage> PrepareImageAsync(string directory, CancellationToken cancellationToken)
+    internal static async Task<PreparedImage> PrepareImageAsync(string directory, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(directory);
         string archivePath = Path.Combine(directory, ArchiveName);

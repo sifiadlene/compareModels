@@ -12,6 +12,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Copilot.SDK" Version="[2.0.16]" />
     <ProjectReference Include="../WslContainerFeasibility.Core/WslContainerFeasibility.Core.csproj" />
+    <ProjectReference Include="../MxcTaskNetwork/MxcTaskNetwork.csproj" />
     <None Include="images/**" CopyToOutputDirectory="PreserveNewest" LinkBase="images" />
     <None Include="tasks/**" CopyToOutputDirectory="PreserveNewest" LinkBase="tasks" />
   </ItemGroup>
