@@ -107,12 +107,36 @@ non-Auto model on the isolated SDK 2 runtime without sending a prompt:
 ```
 
 The preflight checks the credential source, catalog, selected session model
-and exact model restriction, tool metadata, and cleanup. Its
-`sdk-preflight.json` report does not establish
-inference, runtime-originated tool dispatch, or Evaluation. Copilot service
-connectivity through the allowlist proxy is tracked in issue #70; until then
-`sdk-preflight` and `sdk-run` cannot reach the service and fail closed.
+and exact model restriction, tool metadata, and cleanup. It sends no model
+request and fails if one is observed. Its `sdk-preflight.json` report does not
+establish inference, runtime-originated tool dispatch, or Evaluation.
 
+The agent reaches only the hosts pinned in `SdkRuntimeGate.ServiceHosts`
+(`api.github.com`), through the app-owned proxy by `CONNECT` on port 443. The
+proxy resolves them on Windows and refuses non-public answers. The account's
+Copilot API host (`SdkRuntimeGate.InferenceHost`) is refused to the agent, so
+remote MCP served from it is unreachable. Every other destination is denied,
+and `serviceDestinations` in the report lists each allowed and denied
+destination, including when authentication fails. Before the session starts,
+probes record that each pinned host tunnels; the API host, another port, an
+unknown name, and an IPv4 literal are refused; and direct IPv4, IPv6 and DNS
+fail from both the agent and the executor (`serviceNetwork`, `taskNetwork`).
+
+Model-layer requests (catalog and inference) are routed through the SDK to a
+host-side inference guard. It forwards a request only to the API host over
+HTTPS on 443, and only when every tool it offers is one of the six host-owned
+function tools. A request offering provider-hosted web search, MCP, or any
+other tool, and any WebSocket request, is refused and fails the attempt.
+`inferenceRequests` lists each request by method, host, path, interaction type,
+offered tool names and decision; headers and bodies are not recorded.
+
+Preflight and Run are blocked (`policyBlock`) unless the account has an
+`enterprise` Copilot plan whose API host is the pinned inference host. The
+account MCP entitlement (`accountPolicy`), the session's third-party MCP policy
+and the `NATIVE_WEB_SEARCH` flag (`sessionPolicy`) are recorded as evidence but
+do not gate, because the tool set, absent MCP configuration, agent network and
+inference guard exclude them. A Run also fails if any provider-hosted server
+tool or non-host-owned tool request is observed.
 For one explicitly approved SDK 2 Run, use the same built executable and
 process-local credential in an interactive terminal:
 

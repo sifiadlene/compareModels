@@ -40,6 +40,21 @@ host isolation, network enforcement, or hard billing limits.
   relayed to an app-owned custom proxy. The proxy permits only declared
   destinations and records denied connection metadata without request
   contents or credentials.
+* Amended by issue #70: the authenticated agent alone may also `CONNECT` on
+  TCP 443 to a pinned list of exact Copilot service hostnames
+  (`api.github.com`). The proxy resolves each name on the host and connects
+  only to a public IPv4 answer, so the workload still has no DNS. Task
+  endpoints stay IPv4 CIDR and port only, and the executor and Evaluation stay
+  network-denied.
+* Amended by issue #70: the runtime's model-layer requests are routed through
+  the SDK request handler to a host-side inference guard, the only path to the
+  account's Copilot API host. The guard forwards a request only to that pinned
+  host over HTTPS and only when it offers nothing but the host-owned function
+  tools. Provider-hosted web search and MCP are therefore unavailable whatever
+  the account policy, which the project can't change. The account MCP
+  entitlement and the web-search flag are recorded as evidence, not gates.
+  Inference egress moves from the agent proxy to the host process; the runtime
+  and executor stay isolated.
 * Import validated image archives or use pre-warmed images so a cache miss
   cannot pull outside sandbox policy.
 * Use the .NET Microsoft Copilot SDK 2.x in Empty mode. Host the Copilot
@@ -140,3 +155,43 @@ unavailable.
 
 Evidence records versions, policies, decisions, and outcomes only, never
 tokens, request bodies, or headers.
+
+## Authenticated Run evidence (issue #70)
+
+On 2026-12-29, on the same Windows, WSL, MXC 1.3.0, SDK 2.0.16, and runtime
+1.0.129 (protocol 4, archive SHA-256 `1024a7b2…f9e03`), the user ran
+`IsolatedCopilotRun sdk-preflight` and then one separately approved
+`sdk-run`, both with `--model gpt-6.1-terra`, against a Copilot Enterprise
+account (`copilotPlan: enterprise`, API host
+`api.enterprise.githubcopilot.com`). The account's MCP entitlement and
+third-party MCP were Enabled, and reading `NATIVE_WEB_SEARCH` failed with
+RPC -32603. These settings were recorded only; nothing depended on them.
+
+* Preflight: Passed with no model request. The only guarded request was
+  `GET /meta`.
+* Run: Passed with Evaluation passing all 5 protected checks. The exact
+  model was used (`turnModelMismatch` false, matching usage observed),
+  automatic continuation was disabled, and tool calls ran in the executor.
+* Inference guard: 7 `POST /responses` each offered only `bash,create,edit,glob,grep,view`
+  and were forwarded; 2 `GET /meta` were forwarded; 3 WebSocket attempts on
+  `/responses` were refused, and the runtime fell back to HTTPS.
+  `providerHostedToolEvents` and `nonHostToolRequests` were 0.
+* MCP and tools: 0 MCP servers configured before and after initialization
+  and 0 materialized; exactly the six host tools.
+* Agent network: the proxy tunneled only `api.github.com:443`, resolved on
+  the host. It refused the agent's own `api.enterprise.githubcopilot.com:443`
+  CONNECTs and the probes for port 80, `example.com`, and an IPv4 literal.
+  Direct IPv4, IPv6, and DNS failed.
+* Task network: no proxy variables, default route, or IPv6 address; direct
+  connections to the service address, a public address, and IPv6 failed; DNS
+  failed.
+* Cleanup: the agent, executor, and Evaluation roles were released and the
+  work directory was removed; no app role marker remained.
+
+Earlier attempts: preflight 1 was blocked by the former MCP policy gate,
+which this design replaced. Preflight 2 was blocked by the unreadable
+web-search flag, which is now recorded only. Run attempt 1 failed during
+executor setup before any model request; the cause was likely an MXC daemon
+restart, and it was not reproduced. Run attempt 2 reached the model but was
+marked Failed by the guard's expected WebSocket refusal, which no longer fails
+a Run.

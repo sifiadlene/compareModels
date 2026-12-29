@@ -1,5 +1,6 @@
 using System.Text.Json;
 using IsolatedCopilotRun;
+using MxcTaskNetwork;
 using Sdk2Model = Microsoft.Copilot.Rpc.Model;
 using Sdk2ModelPolicy = Microsoft.Copilot.Rpc.ModelPolicy;
 using Sdk2ModelPolicyState = Microsoft.Copilot.Rpc.ModelPolicyState;
@@ -124,6 +125,124 @@ public sealed class HostControlsTests : IDisposable
         {
             Directory.Delete(run, recursive: true);
         }
+    }
+
+    [Theory]
+    [InlineData("enterprise", false, "https://api.enterprise.githubcopilot.com", null)]
+    [InlineData("enterprise", true, "https://api.enterprise.githubcopilot.com", null)]
+    [InlineData("business", false, "https://api.enterprise.githubcopilot.com", "plan is 'business'")]
+    [InlineData(null, false, "https://api.enterprise.githubcopilot.com", "plan is 'unreadable'")]
+    [InlineData("enterprise", false, "https://api.individual.githubcopilot.com", "'api.individual.githubcopilot.com' is not the pinned")]
+    [InlineData("enterprise", false, "http://api.enterprise.githubcopilot.com", "is not the pinned")]
+    [InlineData("enterprise", false, null, "'unreadable' is not the pinned")]
+    public void SdkPreflight_RecordsMcpEntitlementAndBlocksUnlessPlanAndApiHostArePinned(
+        string? plan, bool? mcpEnabled, string? api, string? blockedFragment)
+    {
+        var (policy, blocked) = SdkRuntimeGate.AccountPolicy(plan, mcpEnabled, api);
+
+        Assert.Equal(plan, policy["copilotPlan"]?.GetValue<string>());
+        Assert.Equal(mcpEnabled == true ? "Enabled" : "Disabled", policy["mcpEnabled"]!.GetValue<string>());
+        if (blockedFragment is null)
+        {
+            Assert.Null(blocked);
+        }
+        else
+        {
+            Assert.Contains(blockedFragment, blocked);
+        }
+    }
+
+    [Fact]
+    public void InferenceGuard_ForwardsOnlyHostFunctionToolsToThePinnedApiHost()
+    {
+        string[] tools = ["bash", "view"];
+        var api = new Uri("https://api.enterprise.githubcopilot.com/chat/completions");
+        byte[] Body(string json) => System.Text.Encoding.UTF8.GetBytes(json);
+
+        Assert.Equal(("bash,view", (string?)null), InferenceGuard.Inspect(api,
+            Body("""{"tools":[{"type":"function","function":{"name":"view"}},{"type":"function","name":"bash"}]}"""),
+            SdkRuntimeGate.InferenceHost, tools));
+        Assert.Equal(("", (string?)null), InferenceGuard.Inspect(api, [], SdkRuntimeGate.InferenceHost, tools));
+        Assert.Null(InferenceGuard.Inspect(api, Body("""{"messages":[]}"""), SdkRuntimeGate.InferenceHost, tools).Refusal);
+        foreach (var (url, json, fragment) in new[]
+        {
+            (api, """{"tools":[{"type":"web_search"}]}""", "tool type 'web_search'"),
+            (api, """{"tools":[{"type":"mcp","server_label":"github"}]}""", "tool type 'mcp'"),
+            (api, """{"tools":[{"type":"function","name":"web_fetch"}]}""", "tool 'web_fetch' is not host-owned"),
+            (api, """{"tools":[{"type":"function","function":{"name":"github-mcp-server-search"}}]}""", "is not host-owned"),
+            (api, """{"web_search_options":{}}""", "web_search_options"),
+            (api, """{"tools":{}}""", "not an array"),
+            (api, "not json", "not JSON"),
+            (new Uri("https://example.com/chat/completions"), "{}", "not the pinned"),
+            (new Uri("http://api.enterprise.githubcopilot.com/models"), "", "not the pinned")
+        })
+        {
+            Assert.Contains(fragment, InferenceGuard.Inspect(url, Body(json), SdkRuntimeGate.InferenceHost, tools).Refusal);
+        }
+    }
+
+    [Fact]
+    public void InferenceGuard_FailsOnRefusedRequestsButNotOnARefusedWebSocket()
+    {
+        var guard = new InferenceGuard(SdkRuntimeGate.InferenceHost, ["bash"]);
+        guard.Decisions.Enqueue(new("WEBSOCKET", "api.enterprise.githubcopilot.com", "/responses", null, "", false, "websocket"));
+        guard.Decisions.Enqueue(new("POST", "api.enterprise.githubcopilot.com", "/responses", null, "bash", true, "allowed"));
+        Assert.Empty(guard.Failures());
+
+        guard.Decisions.Enqueue(new("POST", "api.enterprise.githubcopilot.com", "/responses", null, "", false, "tool type 'mcp'"));
+        Assert.Equal(["POST api.enterprise.githubcopilot.com/responses: tool type 'mcp'"], guard.Failures());
+    }
+
+    [Fact]
+    public void SdkPreflight_RecordsSessionMcpAndHostedWebSearchPolicy()
+    {
+        var policy = SdkRuntimeGate.SessionPolicy(true, new Dictionary<string, bool> { ["NATIVE_WEB_SEARCH"] = false });
+        Assert.Equal("Enabled", policy["thirdPartyMcp"]!.GetValue<string>());
+        Assert.Equal("Disabled", policy["nativeWebSearch"]!.GetValue<string>());
+        Assert.Equal("Unreadable", SdkRuntimeGate.SessionPolicy(false, null)["nativeWebSearch"]!.GetValue<string>());
+        Assert.Equal("Unreadable", SdkRuntimeGate.SessionPolicy(null, null)["thirdPartyMcp"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void SdkPreflight_NetworkObservationsRequireExactAnswersAndRealRefusals()
+    {
+        var expected = new Dictionary<string, string> { ["svc_0"] = "HTTP/1.1 200", ["svc_unknown"] = "HTTP/1.1 403" };
+        string passing = "noise\nsvc_0=HTTP/1.1 200\r\nsvc_unknown=HTTP/1.1 403\nsvc_direct=1\nsvc_dns=2\n";
+
+        var observed = SdkRuntimeGate.VerifyObservations(passing, "Agent", expected, ["svc_direct", "svc_dns"]);
+
+        Assert.Equal("HTTP/1.1 200", observed["svc_0"]!.GetValue<string>());
+        Assert.Equal("1", observed["svc_direct"]!.GetValue<string>());
+        foreach (string failing in new[]
+        {
+            passing.Replace("svc_unknown=HTTP/1.1 403", "svc_unknown=HTTP/1.1 200"),
+            passing.Replace("svc_direct=1", "svc_direct=0"),
+            passing.Replace("svc_dns=2", "svc_dns=127"),
+            passing.Replace("svc_0=HTTP/1.1 200\r\n", "")
+        })
+        {
+            Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyObservations(failing, "Agent", expected, ["svc_direct", "svc_dns"]));
+        }
+    }
+
+    [Fact]
+    public void SdkPreflight_RejectsAnyAllowedDecisionOutsidePinnedServiceConnect()
+    {
+        string host = SdkRuntimeGate.ServiceHosts[0];
+        SdkRuntimeGate.VerifyServiceDecisions(
+            [new("CONNECT", host, 443, true, "service-allowlisted", "140.82.112.6"),
+             new("CONNECT", "example.com", 443, false, "hostname-not-supported")]);
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyServiceDecisions(
+            [new("CONNECT", "198.51.100.7", 443, true, "allowlisted")]));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyServiceDecisions(
+            [new("GET", host, 443, true, "allowlisted")]));
+
+        var summary = SdkRuntimeGate.SummarizeDecisions(
+            [new("CONNECT", host, 443, true, "service-allowlisted", "140.82.112.6"),
+             new("CONNECT", host, 443, true, "service-allowlisted", "140.82.112.6")]);
+        var entry = Assert.Single(summary)!;
+        Assert.Equal(2, entry["count"]!.GetValue<int>());
+        Assert.Equal("140.82.112.6", Assert.Single(entry["resolved"]!.AsArray())!.GetValue<string>());
     }
 
     [Fact]

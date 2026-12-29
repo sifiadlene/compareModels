@@ -5,12 +5,16 @@ using System.Text;
 
 namespace MxcTaskNetwork;
 
-/// <summary>Proxy decision record. It never includes headers, bodies, or credentials.</summary>
-public sealed record ProxyDecision(string Method, string Host, int Port, bool Allowed, string Reason);
+/// <summary>
+/// Proxy decision record. It never includes headers, bodies, or credentials. <paramref name="ResolvedAddress"/>
+/// is the host-side answer used for a service hostname, when one was resolved.
+/// </summary>
+public sealed record ProxyDecision(string Method, string Host, int Port, bool Allowed, string Reason, string? ResolvedAddress = null);
 
 /// <summary>
 /// App-owned HTTP forward proxy on host loopback. MXC relays the denied-egress WSLc workload only to
-/// this proxy, which connects to IPv4 endpoints on the allowlist and refuses everything else.
+/// this proxy, which connects to IPv4 endpoints on the allowlist, tunnels <c>CONNECT</c> to optional
+/// service hostnames resolved on the host, and refuses everything else.
 /// </summary>
 public sealed class AllowlistProxy : IAsyncDisposable
 {
@@ -19,13 +23,15 @@ public sealed class AllowlistProxy : IAsyncDisposable
     private static readonly TimeSpan HeaderTimeout = TimeSpan.FromSeconds(10);
     private readonly ConcurrentDictionary<Task, byte> _handlers = new();
     private readonly EndpointAllowlist _allowlist;
+    private readonly ServiceAllowlist? _services;
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _acceptLoop;
 
-    public AllowlistProxy(EndpointAllowlist allowlist)
+    public AllowlistProxy(EndpointAllowlist allowlist, ServiceAllowlist? services = null)
     {
         _allowlist = allowlist;
+        _services = services;
         _listener.Start();
         _acceptLoop = AcceptLoopAsync();
     }
@@ -73,16 +79,29 @@ public sealed class AllowlistProxy : IAsyncDisposable
                 return;
             }
 
-            var decision = _allowlist.Evaluate(host, port);
-            Decisions.Enqueue(new(parts[0], host, port, decision.Allowed, decision.Reason));
-            if (!decision.Allowed)
+            IPAddress? target = null;
+            string reason;
+            if (parts[0] == "CONNECT" && _services?.Contains(host, port) == true)
+            {
+                (target, reason) = await _services.ResolveAsync(host, _stop.Token);
+                Decisions.Enqueue(new(parts[0], host, port, target is not null, reason, target?.ToString()));
+            }
+            else
+            {
+                var decision = _allowlist.Evaluate(host, port);
+                reason = decision.Reason;
+                if (decision.Allowed)
+                    target = IPAddress.Parse(host);
+                Decisions.Enqueue(new(parts[0], host, port, decision.Allowed, reason));
+            }
+            if (target is null)
             {
                 await RespondAsync(downstream, "403 Forbidden");
                 return;
             }
 
             using var upstreamClient = new TcpClient(AddressFamily.InterNetwork);
-            await upstreamClient.ConnectAsync(IPAddress.Parse(host), port, _stop.Token);
+            await upstreamClient.ConnectAsync(target, port, _stop.Token);
             var upstream = upstreamClient.GetStream();
             if (parts[0] == "CONNECT")
             {

@@ -127,18 +127,37 @@ public sealed class SdkSlugifyRunTests
     }
 
     [Theory]
-    [InlineData("Passed", "MatchingModelObserved", "Complete", "Passed")]
-    [InlineData("Failed", "MatchingModelObserved", "Complete", "Failed")]
-    [InlineData("Passed", "Incomplete", "Complete", "Failed")]
-    [InlineData("Passed", "ModelMismatch", "Complete", "Failed")]
-    [InlineData("Passed", "MatchingModelObserved", "RunRolesReleased", "Failed")]
-    public void ACompletedAgentAloneCannotMakeTheRunPass(string evaluation, string usage, string cleanup, string outcome)
+    [InlineData("Passed", "MatchingModelObserved", "Complete", 0, 0, "Passed")]
+    [InlineData("Failed", "MatchingModelObserved", "Complete", 0, 0, "Failed")]
+    [InlineData("Passed", "Incomplete", "Complete", 0, 0, "Failed")]
+    [InlineData("Passed", "ModelMismatch", "Complete", 0, 0, "Failed")]
+    [InlineData("Passed", "MatchingModelObserved", "RunRolesReleased", 0, 0, "Failed")]
+    [InlineData("Passed", "MatchingModelObserved", "Complete", 1, 0, "Failed")]
+    [InlineData("Passed", "MatchingModelObserved", "Complete", 0, 1, "Failed")]
+    public void ACompletedAgentAloneCannotMakeTheRunPass(
+        string evaluation, string usage, string cleanup, int hostedTools, int nonHostTools, string outcome)
     {
         Assert.Equal(outcome, SdkSlugifyRun.Outcome(new()
         {
             ["agent"] = "Finished", ["inference"] = "Attempted", ["evaluation"] = evaluation,
-            ["usage"] = usage, ["cleanup"] = cleanup
+            ["usage"] = usage, ["cleanup"] = cleanup,
+            ["providerHostedToolEvents"] = hostedTools, ["nonHostToolRequests"] = nonHostTools
         }));
+    }
+
+    [Fact]
+    public void RunAudit_CountsProviderHostedAndNonHostToolUse()
+    {
+        SessionEvent[] events =
+        [
+            Event("assistant.message", """{"messageId":"m1","content":"","toolRequests":[{"toolCallId":"c1","name":"bash","arguments":{}}]}"""),
+            Event("assistant.server_tool_progress", """{"kind":"web_search","status":"searching","outputIndex":0}"""),
+            Event("assistant.message", """{"messageId":"m2","content":"","serverTools":{"provider":"openai-responses","items":[{}]},"toolRequests":[{"toolCallId":"c2","name":"web_fetch","arguments":{}}]}"""),
+        ];
+
+        Assert.Equal(2, SdkSlugifyRun.CountProviderHostedTools(events));
+        Assert.Equal(1, SdkSlugifyRun.CountNonHostToolRequests(events, ["bash", "view"]));
+        Assert.Equal(0, SdkSlugifyRun.CountProviderHostedTools(events[..1]));
     }
 
     private static SessionEvent Event(string type, string data) => SessionEvent.FromJson($$"""

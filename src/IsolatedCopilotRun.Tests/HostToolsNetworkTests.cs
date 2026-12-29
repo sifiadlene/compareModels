@@ -144,6 +144,54 @@ public sealed class HostToolsNetworkTests(ITestOutputHelper output)
         Directory.Delete(root, recursive: true);
     }
 
+    [WslFact]
+    public async Task AgentWorkload_TunnelsOnlyToPinnedServiceHostsAndExecutorHasNoServiceRoute()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        var token = timeout.Token;
+        Assert.Null(TaskNetworkPolicy.GetUnsupportedReason());
+        string root = Directory.CreateTempSubdirectory("icr-service-network-").FullName;
+        var image = await SdkRuntimeGate.PrepareImageAsync(Path.Combine(root, "image"), token);
+        var (address, _) = await new ServiceAllowlist([SdkRuntimeGate.InferenceHost])
+            .ResolveAsync(SdkRuntimeGate.InferenceHost, token);
+        Assert.NotNull(address);
+        await using var proxy = new AllowlistProxy(EndpointAllowlist.Parse(["192.0.2.1:443"]),
+            new ServiceAllowlist(SdkRuntimeGate.ServiceHosts));
+
+        // No credential is given; the probe only opens and closes tunnels, so no Copilot request is made.
+        string diagnostics;
+        await using (var agent = await MxcAgent.StartAsync(image, TaskNetworkPolicy.Allowlisted(proxy.ProxyUri),
+            $"cm70-test-{Guid.NewGuid():N}", Path.Combine(root, "storage"), [Guid.NewGuid().ToString("N")],
+            TimeSpan.FromMinutes(5), token, probe: SdkRuntimeGate.ServiceNetworkProbe(address.ToString())))
+        {
+            diagnostics = agent.Diagnostics;
+        }
+        var observed = SdkRuntimeGate.VerifyObservations(diagnostics, "Agent service",
+            SdkRuntimeGate.ServiceExpectations(), SdkRuntimeGate.ServiceRefusals);
+        output.WriteLine($"agent observations: {observed}");
+        output.WriteLine(SdkRuntimeGate.SummarizeDecisions(proxy.Decisions).ToJsonString());
+        SdkRuntimeGate.VerifyServiceDecisions(proxy.Decisions);
+        Assert.All(SdkRuntimeGate.ServiceHosts, host => Assert.Contains(proxy.Decisions,
+            d => d.Allowed && d.Host == host && d.ResolvedAddress is not null));
+        Assert.Contains(proxy.Decisions, d => !d.Allowed && d.Host == SdkRuntimeGate.InferenceHost);
+
+        var executorImage = await RunImages.PrepareTaskImageAsync("", "comparemodels-task-hosttools", output.WriteLine, token);
+        var executor = await MxcExecutor.ProvisionAsync(executorImage, MxcRoles.DeniedNetwork, token);
+        try
+        {
+            var probe = await executor.WorkloadProbeAsync(SdkRuntimeGate.TaskNetworkProbe(address.ToString()), token);
+            var task = SdkRuntimeGate.VerifyObservations(probe.Output, "Task executor",
+                new Dictionary<string, string> { ["task_proxy_env"] = "", ["task_default_routes"] = "0", ["task_ipv6_addresses"] = "0" },
+                ["task_direct_service", "task_direct_public", "task_direct_ipv6", "task_dns"]);
+            output.WriteLine($"executor observations: {task}");
+        }
+        finally
+        {
+            executor.Dispose();
+        }
+        Directory.Delete(root, recursive: true);
+    }
+
     private async Task AssertControlReachesAsync(
         PreparedImage image, string root, AllowlistProxy proxy, Listener target, string label, CancellationToken token)
     {
