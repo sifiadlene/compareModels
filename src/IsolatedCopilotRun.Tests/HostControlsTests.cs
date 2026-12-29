@@ -335,6 +335,24 @@ public sealed class HostControlsTests : IDisposable
         Assert.Contains("Not enabled", strategies.Single(strategy => strategy.Strategy.Kind == ComparisonCore.ModelStrategyKind.Fusion).Reason);
         Assert.All(SdkRuntimeGate.Strategies(new(), SdkRuntimeGate.Endpoints(new())), strategy =>
             Assert.Equal("Not offered to this account by the runtime.", strategy.Reason));
+
+        string root = Path.Combine(Path.GetTempPath(), $"catalog-secret-{Guid.NewGuid():N}");
+        var evidence = new EvidenceStore(root);
+        evidence.AddSecret("synthetic-registered-secret");
+        SdkRuntimeGate.RefuseSecretCatalog(strategies, evidence);
+        foreach (var leaked in new[]
+        {
+            selectable with { Name = "Model synthetic-registered-secret" },
+            selectable with { Strategy = selectable.Strategy with { ModelId = "synthetic-registered-secret" } },
+            selectable with { Reason = "status synthetic-registered-secret" }
+        })
+        {
+            Assert.Throws<SecretLeakException>(() => SdkRuntimeGate.RefuseSecretCatalog([.. strategies, leaked], evidence));
+        }
+        if (Directory.Exists(root))
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
 #pragma warning restore MCPSDK001

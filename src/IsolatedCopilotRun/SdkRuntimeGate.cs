@@ -540,18 +540,22 @@ internal static class SdkRuntimeGate
             var list = await client.Rpc.Models.ListAsync(token);
             // The client catalog omits each model's endpoints; a session's catalog keeps them.
             var discovery = new SdkUsageEvidence(evidence, null, retainRaw: true);
+            ImmutableArray<StrategyAvailability> strategies;
             await using (var session = await client.CreateSessionAsync(CreateSessionOptions(evidence, discovery, definitions), token))
             {
                 report["stage"] = "ModelRoutes";
-                await catalog(Strategies(list, Endpoints(await session.Rpc.Model.ListAsync(new SessionModelListRequest(), token))));
+                strategies = Strategies(list, Endpoints(await session.Rpc.Model.ListAsync(new SessionModelListRequest(), token)));
             }
             discovery.ThrowIfFailed();
-            if (discovery.ModelCalls != 0)
+            // Usage events are not request attempts: any refused request (other than the WebSocket fallback) also fails.
+            if (discovery.ModelCalls != 0 || guard.Failures().Length != 0)
             {
                 throw new InvalidOperationException("Strategy discovery observed an unexpected request.");
             }
+            RefuseSecretCatalog(strategies, evidence);
             report["modelRequests"] = 0;
             report["stage"] = "CatalogRead";
+            await catalog(strategies);
             return;
         }
         if (model is not null)
@@ -803,6 +807,16 @@ internal static class SdkRuntimeGate
         : model.Utility == true ? "A utility model for background work, not a coding agent."
         : model.Capabilities?.Supports?.ToolCalls != true ? "The catalog does not state that it supports tool calls."
         : null;
+
+    /// <summary>Catalog text is runtime-supplied and shown to the user, so it must not carry a registered secret.</summary>
+    internal static void RefuseSecretCatalog(ImmutableArray<StrategyAvailability> strategies, EvidenceStore evidence)
+    {
+        if (strategies.Any(strategy => new[] { strategy.Strategy.ModelId, strategy.Name, strategy.Reason }
+                .Any(value => value is not null && evidence.ContainsSecret(value))))
+        {
+            throw new SecretLeakException("catalog");
+        }
+    }
 
     internal static Model SelectModel(IEnumerable<Model> catalog, string id)
     {
