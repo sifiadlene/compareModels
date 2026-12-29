@@ -109,6 +109,21 @@ Research: `.copilot-tracking/research/2026-12-28/issue-70-research.md`.
     Unreadable (RPC -32603).
   * Account: plan `enterprise`, MCP Enabled; recorded only.
 
+## Approved Run attempt 1 (user, 2026-12-29)
+
+* Blocked at `Isolation` with no inference, before the agent started. The
+  executor's release threw from `finally` and masked the original error, and
+  the ledger kept the executor role.
+* Diagnosis: a credential-free WSLc repro of the same image, the executor
+  checks, workload seeding and release passed twice. No containers remained
+  in any WSLc session. The MXC daemon process had started at 14:56:26, during
+  the Run, so a daemon restart is the likely cause, but this is unproven.
+  After checking, I removed the stale ledger marker.
+* Fix: the executor now records `executorFailure`, with its message only
+  before the agent is set up. A release failure that follows another failure
+  goes to `executorRelease` and no longer masks it. `sdk-gate` passed and
+  unit tests passed (92).
+
 ## Pending (requires the user's credential)
 
 * A separately approved `sdk-run --model gpt-6.1-terra` and protected

@@ -280,11 +280,26 @@ internal static class SdkRuntimeGate
 
             report["executorTimeoutCleanup"] = "Detached workload started; no surviving workload process";
         }
+        catch (Exception exception)
+        {
+            // Before the agent is set up no credential is in use, so the executor's own message is safe to keep.
+            report["executorFailure"] = !report.ContainsKey("agentNetwork") && !evidence.ContainsSecret(exception.Message)
+                    ? $"{exception.GetType().Name}: {exception.Message}" : exception.GetType().Name;
+            throw;
+        }
         finally
         {
-            executor.Dispose();
-            report["executorContainerDeleted"] = true;
-            report["executorSessionReleased"] = true;
+            try
+            {
+                executor.Dispose();
+                report["executorContainerDeleted"] = true;
+                report["executorSessionReleased"] = true;
+            }
+            catch (InvalidOperationException release) when (report["executorFailure"] is not null)
+            {
+                // Keep the original failure; the run ledger still reports the unverified release.
+                report["executorRelease"] = release.Message;
+            }
         }
     }
 
