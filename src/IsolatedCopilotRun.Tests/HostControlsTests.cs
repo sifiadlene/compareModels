@@ -273,6 +273,55 @@ public sealed class HostControlsTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.SelectModel([eligible, eligible], "eligible"));
     }
 
+#pragma warning disable MCPSDK001 // The pinned SDK's catalogs are evaluation-only.
+    [Fact]
+    public void StrategyDiscovery_SelectsOnlyEnabledToolModelsOnTheGuardedRoute()
+    {
+        var sessionCatalog = new Microsoft.Copilot.Rpc.SessionModelList
+        {
+            List = [.. new[]
+            {
+                """{"id":"served","supported_endpoints":["/responses","ws:/responses"]}""",
+                """{"id":"messages","supported_endpoints":["/v1/messages"]}""",
+                """{"id":"denied","supported_endpoints":["/responses"]}""",
+                """{"id":"utility","supported_endpoints":["/responses"]}""",
+                """{"id":"no-tools","supported_endpoints":["/responses"]}""",
+                """{"id":"malformed","supported_endpoints":"/responses"}"""
+            }.Select(entry => JsonDocument.Parse(entry).RootElement)]
+        };
+        Microsoft.Copilot.Rpc.AutoTierDescriptor Tier(string type, bool enabled) =>
+            new() { Type = type, Status = new() { Enabled = enabled } };
+        var catalog = new Microsoft.Copilot.Rpc.ModelList
+        {
+            Models =
+            [
+                new Sdk2Model { Id = "served", Name = "Served" },
+                new Sdk2Model { Id = "messages" },
+                new Sdk2Model { Id = "unlisted" },
+                new Sdk2Model { Id = "malformed" },
+                new Sdk2Model { Id = "denied", Policy = new Sdk2ModelPolicy { State = Sdk2ModelPolicyState.Disabled } },
+                new Sdk2Model { Id = "utility", Utility = true },
+                new Sdk2Model { Id = "no-tools", Capabilities = new() { Supports = new() { ToolCalls = false } } },
+                new Sdk2Model { Id = "has space" }
+            ],
+            Auto = new() { Tiers = [Tier("auto", true), Tier("fusion", false)] }
+        };
+
+        var strategies = SdkRuntimeGate.Strategies(catalog, SdkRuntimeGate.Endpoints(sessionCatalog));
+
+        var selectable = Assert.Single(strategies, strategy => strategy.Available);
+        Assert.Equal(new ComparisonCore.ModelStrategy(ComparisonCore.ModelStrategyKind.Fixed, "served"), selectable.Strategy);
+        Assert.Equal("Served", selectable.Name);
+        Assert.Equal(["denied", "malformed", "messages", "no-tools", "unlisted", "utility", null, null],
+            strategies.Where(strategy => !strategy.Available).Select(strategy => strategy.Strategy.ModelId));
+        Assert.Contains("Offered to this account", strategies.Single(strategy => strategy.Strategy.Kind == ComparisonCore.ModelStrategyKind.Auto).Reason);
+        Assert.Contains("Not enabled", strategies.Single(strategy => strategy.Strategy.Kind == ComparisonCore.ModelStrategyKind.Fusion).Reason);
+        Assert.All(SdkRuntimeGate.Strategies(new(), SdkRuntimeGate.Endpoints(new())), strategy =>
+            Assert.Equal("Not offered to this account by the runtime.", strategy.Reason));
+    }
+
+#pragma warning restore MCPSDK001
+
 #pragma warning disable MCPSDK001 // These direct tests exercise the pinned SDK 2 evaluation-only permission contract.
     [Theory]
     [InlineData("bash")]

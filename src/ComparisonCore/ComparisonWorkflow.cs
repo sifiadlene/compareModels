@@ -3,7 +3,7 @@ using System.Collections.Immutable;
 namespace ComparisonCore;
 
 public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor executor, IRunEvaluator evaluator,
-    ISingleRunPreflight? preflight = null) : IDisposable
+    IComparisonPreflight? preflight = null) : IDisposable
 {
     private readonly ComparisonHistory _history = new(historyDirectory);
     private readonly SemaphoreSlim _execution = new(1, 1);
@@ -16,23 +16,97 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (preflight is not null)
         {
-            throw new ComparisonBlockedException("Prepare and review a single Run before starting a Comparison.");
+            throw new ComparisonBlockedException("Prepare and review the Comparison before starting it.");
         }
         return SaveComparison(new(Guid.NewGuid(), [.. tasks], [.. configurations], repetitions));
     }
 
+    /// <summary>Lists the Model strategies the runtime offers the signed-in account. No model request is sent.</summary>
+    public async Task<ImmutableArray<StrategyAvailability>> DiscoverStrategiesAsync(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (preflight is null)
+        {
+            throw new ComparisonBlockedException("Model strategy discovery is not configured.");
+        }
+        await _execution.WaitAsync(cancellationToken);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return await preflight.DiscoverStrategiesAsync(cancellationToken);
+        }
+        finally
+        {
+            _execution.Release();
+        }
+    }
+
+    /// <summary>Saves a named Configuration choice. Pass <paramref name="id"/> to replace a saved Configuration.</summary>
+    public SavedConfiguration SaveConfiguration(ConfigurationDraft draft, Guid? id = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateConfiguration(draft);
+        string name = draft.Name.Trim();
+        var saved = new SavedConfiguration(id ?? Guid.NewGuid(), draft with { Name = name }, DateTimeOffset.UtcNow);
+        if (id is { } existing && _history.ReadConfigurations().All(configuration => configuration.Id != existing))
+        {
+            throw new KeyNotFoundException($"No saved Configuration with ID {existing}.");
+        }
+        if (_history.ReadConfigurations().Any(configuration => configuration.Id != saved.Id
+            && string.Equals(configuration.Draft.Name, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new ArgumentException($"A Configuration named '{name}' is already saved.", nameof(draft));
+        }
+        _history.Save(saved);
+        return saved;
+    }
+
+    public ImmutableArray<SavedConfiguration> GetSavedConfigurations()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _history.ReadConfigurations();
+    }
+
+    private static void ValidateConfiguration(ConfigurationDraft draft)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(draft.Name);
+        if (draft.Name.Trim().Length > 64 || draft.Name.Any(char.IsControl) || !Enum.IsDefined(draft.Strategy.Kind)
+            || (draft.Strategy.Kind == ModelStrategyKind.Fixed
+                ? draft.Strategy.ModelId is not { Length: > 0 and <= 128 } model || model.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))
+                : draft.Strategy.ModelId is not null))
+        {
+            throw new ArgumentException("A Configuration needs a name of at most 64 characters and a fixed model ID, or Auto or "
+                + "Fusion without one.", nameof(draft));
+        }
+    }
+
     /// <summary>
-    /// Prepares the Task and reviews one Run. The Task and its preparation result are saved even when the Run is
-    /// refused. Pass <paramref name="savedTaskId"/> to prepare a reopened Task again; its retained image digest is kept.
+    /// Prepares the Task once and reviews one Run per Configuration from the same prepared starting state. The Task and
+    /// its preparation result are saved even when the Comparison is refused. Pass <paramref name="savedTaskId"/> to
+    /// prepare a reopened Task again; its retained image digest is kept.
     /// </summary>
-    public async Task<Comparison> PrepareSingleRunAsync(SingleRunDraft draft, Guid? savedTaskId = null,
+    public async Task<Comparison> PrepareComparisonAsync(ComparisonDraft draft, Guid? savedTaskId = null,
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (preflight is null)
         {
-            throw new ComparisonBlockedException("Single-Run preflight is not configured.");
+            throw new ComparisonBlockedException("Comparison preflight is not configured.");
         }
+        if (draft.Configurations.IsDefaultOrEmpty)
+        {
+            throw new ComparisonBlockedException("Select at least one Configuration.");
+        }
+        foreach (var configuration in draft.Configurations)
+        {
+            ValidateConfiguration(configuration);
+        }
+        if (draft.Configurations.Select(configuration => configuration.Name.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count()
+            != draft.Configurations.Length)
+        {
+            throw new ComparisonBlockedException("Each selected Configuration needs a distinct name.");
+        }
+        draft = draft with { Configurations = [.. draft.Configurations.Select(configuration => configuration with { Name = configuration.Name.Trim() })] };
 
         await _execution.WaitAsync(cancellationToken);
         try
@@ -47,7 +121,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                 && Recipe(retained.Draft.Packages) == Recipe(draft.Task.Packages)
                 && retained.Draft.SetupCommand == draft.Task.SetupCommand;
             draft = draft with { RetainedState = unchanged ? retained!.Preparation.PreparedState : null };
-            PreparedRun prepared;
+            PreparedComparison prepared;
             try
             {
                 prepared = await preflight.PrepareAsync(draft, cancellationToken);
@@ -68,14 +142,17 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             }
             cancellationToken.ThrowIfCancellationRequested();
             var preparation = prepared.Preparation ?? new(PreparationStatus.Blocked);
+            var configurations = prepared.Configurations.IsDefault ? [] : prepared.Configurations;
             string? refusal = prepared.Task.RunTimeout != TimeSpan.FromMinutes(10) || prepared.Task.Checks.IsDefaultOrEmpty
                 || prepared.Task.Checks.Length != 1
                 || string.IsNullOrWhiteSpace(prepared.Task.RepositoryPath)
                 || string.IsNullOrWhiteSpace(prepared.Task.BaselineIdentity)
                 || string.IsNullOrWhiteSpace(prepared.Task.Prompt)
                 || string.IsNullOrWhiteSpace(prepared.Task.Checks[0].Command)
-                || prepared.Configuration.Strategy is not { Kind: ModelStrategyKind.Fixed, ModelId: { Length: > 0 } }
-                    ? "Preflight did not produce one pinned, fixed-strategy Run with a protected check."
+                    ? "Preflight did not produce a pinned Task with a protected check."
+                : configurations.Length != draft.Configurations.Length || configurations.Zip(draft.Configurations)
+                    .Any(pair => pair.First.Id != pair.Second.Name || pair.First.Strategy != pair.Second.Strategy)
+                    ? "Preflight did not keep every requested Model strategy, so none was substituted. Review the Configurations."
                 : draft.Task.Limits.CpuCount is not null || draft.Task.Limits.MemoryMiB is not null
                     || draft.Task.Limits.RunTimeout != prepared.Task.RunTimeout
                     ? "The Run cannot carry the requested CPU, memory, or execution limits. Clear them or match the supported limit."
@@ -96,8 +173,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             }
             SaveTask(taskId, draft, preparation, retained);
 
-            var comparison = SaveComparison(new(Guid.NewGuid(), [prepared.Task], [prepared.Configuration], 1,
-                RequiresPreflight: true));
+            var comparison = SaveComparison(new(Guid.NewGuid(), [prepared.Task], configurations, 1, RequiresPreflight: true));
             if (!ReferenceEquals(Interlocked.CompareExchange(ref _pendingReview, new(comparison.Id), preparing), preparing))
             {
                 throw new ComparisonBlockedException("The draft changed during preflight. Review the new inputs.");
@@ -110,7 +186,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         }
     }
 
-    public void DiscardSingleRunReview() => Interlocked.Exchange(ref _pendingReview, null);
+    public void DiscardReview() => Interlocked.Exchange(ref _pendingReview, null);
 
     public ImmutableArray<SavedTask> GetSavedTasks()
     {
@@ -124,7 +200,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         return _history.ReadTask(taskId) ?? throw new KeyNotFoundException($"No saved Task with ID {taskId}.");
     }
 
-    private void SaveTask(Guid id, SingleRunDraft review, TaskPreparation preparation, SavedTask? retained)
+    private void SaveTask(Guid id, ComparisonDraft review, TaskPreparation preparation, SavedTask? retained)
     {
         var draft = review.Task;
         // A recipe is mutable upstream (package archives change); a saved Task keeps the digest it first resolved to,
@@ -236,11 +312,11 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                 var reviewed = Volatile.Read(ref _pendingReview);
                 if (preflight is null || reviewed?.ComparisonId != comparison.Id)
                 {
-                    throw new ComparisonBlockedException("This Run has no current approval. Prepare and review it again.");
+                    throw new ComparisonBlockedException("This Comparison has no current approval. Prepare and review it again.");
                 }
                 try
                 {
-                    await preflight.RevalidateAsync(new(comparison.Tasks.Single(), comparison.Configurations.Single()), cancellationToken);
+                    await preflight.RevalidateAsync(new(comparison.Tasks.Single(), comparison.Configurations), cancellationToken);
                     cancellationToken.ThrowIfCancellationRequested();
                 }
                 catch
@@ -256,6 +332,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             _history.StartComparison(comparisonId);
 
             int sequence = 0;
+            string? stopped = null;
             foreach (var task in comparison.Tasks)
             {
                 for (int repetition = 0; repetition < comparison.Repetitions; repetition++)
@@ -265,8 +342,21 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         int index = (int)(((long)start + offset) % comparison.Configurations.Length);
-                        await ExecuteRunAsync(comparisonId, sequence++, repetition, task, comparison.Configurations[index],
+                        var configuration = comparison.Configurations[index];
+                        if (stopped is not null)
+                        {
+                            // Never dispatched: the previous workload's release is unverified, so no new workload may start.
+                            _history.Add(new Run(Guid.NewGuid(), comparisonId, sequence++, repetition, task.Id, configuration.Id,
+                                RunOutcome.Error, RequestedStrategy: configuration.Strategy, Models: ModelAttribution.From(null),
+                                Diagnostic: stopped));
+                            continue;
+                        }
+                        var cleanup = await ExecuteRunAsync(comparisonId, sequence++, repetition, task, configuration,
                             comparison.RequiresPreflight, cancellationToken);
+                        if (comparison.RequiresPreflight && cleanup != CleanupStatus.Verified)
+                        {
+                            stopped = "Not started: a previous Run's cleanup was not verified. Resolve it before running again.";
+                        }
                     }
                 }
             }
@@ -292,10 +382,12 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         _execution.Release();
     }
 
-    private async Task ExecuteRunAsync(Guid comparisonId, int sequence, int repetition, TaskDefinition task,
+    /// <summary>Runs one attempt and returns the cleanup status it recorded.</summary>
+    private async Task<CleanupStatus?> ExecuteRunAsync(Guid comparisonId, int sequence, int repetition, TaskDefinition task,
         Configuration configuration, bool prepared, CancellationToken token)
     {
-        Run run = new(Guid.NewGuid(), comparisonId, sequence, repetition, task.Id, configuration.Id, RunOutcome.InProgress);
+        Run run = new(Guid.NewGuid(), comparisonId, sequence, repetition, task.Id, configuration.Id, RunOutcome.InProgress,
+            RequestedStrategy: configuration.Strategy);
         _history.Add(run);
         try
         {
@@ -309,7 +401,8 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             bool canRetainArtifacts = !prepared || execution.Cleanup == CleanupStatus.Verified;
             run = run with
             {
-                AgentOutcome = execution.Outcome, Usage = execution.Usage, Timing = execution.Timing,
+                AgentOutcome = execution.Outcome, Usage = execution.Usage, Models = ModelAttribution.From(execution.Usage),
+                Timing = execution.Timing,
                 RuntimeUsage = execution.RuntimeUsage, Cleanup = execution.Cleanup ?? (prepared ? CleanupStatus.Unverified : null),
                 Diagnostic = execution.Diagnostic,
                 CandidateIdentity = canRetainArtifacts ? execution.CandidateIdentity : null
@@ -353,6 +446,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                 Diagnostic = missingRequiredEvidence && run.Diagnostic is null
                     ? "The Run ended without a verified candidate and code diff." : run.Diagnostic
             });
+            return run.Cleanup;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -363,9 +457,10 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         {
             _history.Save(run with
             {
-                Outcome = RunOutcome.Error, Diagnostic = exception.Message,
+                Outcome = RunOutcome.Error, Diagnostic = exception.Message, Models = run.Models ?? ModelAttribution.From(null),
                 Cleanup = exception.Cleanup ?? (prepared ? CleanupStatus.Unverified : null)
             });
+            return exception.Cleanup ?? (prepared ? CleanupStatus.Unverified : null);
         }
     }
 

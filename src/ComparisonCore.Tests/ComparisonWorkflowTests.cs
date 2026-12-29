@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Xunit;
 
 namespace ComparisonCore.Tests;
@@ -68,7 +69,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation,
             new Preflight(_ => throw new ComparisonBlockedException(reason)));
 
-        var failure = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareSingleRunAsync(Draft));
+        var failure = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareComparisonAsync(Draft));
         Assert.Equal(reason, failure.Message);
         Assert.Empty(workflow.GetComparisons());
     }
@@ -79,14 +80,14 @@ public sealed class ComparisonWorkflowTests : IDisposable
     public async Task DiscardedOrReplacedReviewNeverDispatches(bool replace)
     {
         using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(Prepare));
-        var first = await workflow.PrepareSingleRunAsync(Draft);
+        var first = await workflow.PrepareComparisonAsync(Draft);
         if (replace)
         {
-            await workflow.PrepareSingleRunAsync(Draft with { Task = Draft.Task with { Prompt = "Edited after review" } });
+            await workflow.PrepareComparisonAsync(Draft with { Task = Draft.Task with { Prompt = "Edited after review" } });
         }
         else
         {
-            workflow.DiscardSingleRunReview();
+            workflow.DiscardReview();
         }
 
         await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.ExecuteAsync(first.Id, 1));
@@ -105,7 +106,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
                     throw new ComparisonBlockedException("The prepared image identity changed.");
                 }
             }));
-        var comparison = await workflow.PrepareSingleRunAsync(Draft);
+        var comparison = await workflow.PrepareComparisonAsync(Draft);
         await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.ExecuteAsync(comparison.Id, 1));
         ready = true;
         await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.ExecuteAsync(comparison.Id, 1));
@@ -124,7 +125,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
                 return Task.FromResult(new ExecutionResult(RunOutcome.Error, Cleanup: CleanupStatus.Verified));
             }), NoEvaluation, new Preflight(Prepare)))
         {
-            comparisonId = (await workflow.PrepareSingleRunAsync(draft)).Id;
+            comparisonId = (await workflow.PrepareComparisonAsync(draft)).Id;
             await workflow.ExecuteAsync(comparisonId, 1);
         }
 
@@ -152,16 +153,16 @@ public sealed class ComparisonWorkflowTests : IDisposable
         using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation,
             new Preflight(draft => Prepare(draft, Ready(environment))));
 
-        var tagged = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareSingleRunAsync(Draft));
+        var tagged = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareComparisonAsync(Draft));
         Assert.Contains("immutable digest", tagged.Message);
         Assert.Empty(workflow.GetComparisons());
         Assert.Equal(PreparationStatus.Blocked, Assert.Single(workflow.GetSavedTasks()).Preparation.Status);
 
         environment = PinnedImage;
-        await workflow.PrepareSingleRunAsync(Draft);
+        await workflow.PrepareComparisonAsync(Draft);
         var saved = workflow.GetSavedTasks()[0];
         environment = rebuilt;
-        var changed = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareSingleRunAsync(Draft, saved.Id));
+        var changed = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareComparisonAsync(Draft, saved.Id));
         Assert.Contains("retained image", changed.Message);
         Assert.Equal(PinnedImage, workflow.GetSavedTask(saved.Id).Preparation.Environment);
         Assert.Single(workflow.GetComparisons());
@@ -173,7 +174,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation,
             new Preflight(_ => throw new UnsafeDraftException("The draft contains the configured Copilot credential.")));
 
-        await Assert.ThrowsAsync<UnsafeDraftException>(() => workflow.PrepareSingleRunAsync(Draft));
+        await Assert.ThrowsAsync<UnsafeDraftException>(() => workflow.PrepareComparisonAsync(Draft));
         Assert.Empty(workflow.GetSavedTasks());
     }
 
@@ -182,30 +183,30 @@ public sealed class ComparisonWorkflowTests : IDisposable
     {
         const string rebuilt = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
             + "@sha256:4444444444444444444444444444444444444444444444444444444444444444";
-        var reviews = new List<SingleRunDraft>();
-        Func<SingleRunDraft, PreparedRun> next = Prepare;
+        var reviews = new List<ComparisonDraft>();
+        Func<ComparisonDraft, PreparedComparison> next = Prepare;
         using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(draft =>
         {
             reviews.Add(draft);
             return next(draft);
         }));
-        await workflow.PrepareSingleRunAsync(Draft);
+        await workflow.PrepareComparisonAsync(Draft);
         var saved = Assert.Single(workflow.GetSavedTasks());
         Assert.Equal("pinned-commit", saved.Draft.Commit);
         Assert.Null(reviews[0].RetainedState);
 
         next = _ => throw new ComparisonBlockedException("The repository is temporarily unavailable.");
         var reopened = Draft with { Task = saved.Draft with { Packages = " python3  " } };
-        await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareSingleRunAsync(reopened, saved.Id));
+        await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareComparisonAsync(reopened, saved.Id));
         Assert.Equal("prepared-state", reviews[1].RetainedState);
         var blocked = workflow.GetSavedTask(saved.Id).Preparation;
         Assert.Equal((PreparationStatus.Blocked, PinnedImage, "prepared-state"), (blocked.Status, blocked.Environment, blocked.PreparedState));
 
         next = draft => Prepare(draft, Ready(rebuilt));
-        var changed = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareSingleRunAsync(reopened, saved.Id));
+        var changed = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareComparisonAsync(reopened, saved.Id));
         Assert.Contains("retained image", changed.Message);
         next = draft => Prepare(draft, Ready() with { PreparedState = "regenerated-state" });
-        var regenerated = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareSingleRunAsync(reopened, saved.Id));
+        var regenerated = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareComparisonAsync(reopened, saved.Id));
         Assert.Contains("retained starting state", regenerated.Message);
         Assert.Equal(PreparationStatus.Blocked, workflow.GetSavedTask(saved.Id).Preparation.Status);
         Assert.Single(workflow.GetComparisons());
@@ -219,7 +220,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation,
             new Preflight(_ => throw new TaskPreparationException(failed)));
 
-        var refusal = await Assert.ThrowsAsync<TaskPreparationException>(() => workflow.PrepareSingleRunAsync(Draft));
+        var refusal = await Assert.ThrowsAsync<TaskPreparationException>(() => workflow.PrepareComparisonAsync(Draft));
         Assert.Equal("Setup exited with status 2.", refusal.Message);
         Assert.Empty(workflow.GetComparisons());
         Assert.Equal(failed, Assert.Single(workflow.GetSavedTasks()).Preparation);
@@ -236,7 +237,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(draft => thrown
             ? throw new TaskPreparationException(unrunnable) : Prepare(draft, unrunnable)));
 
-        var refusal = await Assert.ThrowsAnyAsync<ComparisonBlockedException>(() => workflow.PrepareSingleRunAsync(Draft));
+        var refusal = await Assert.ThrowsAnyAsync<ComparisonBlockedException>(() => workflow.PrepareComparisonAsync(Draft));
         Assert.Contains(thrown ? "Add python3" : "baseline Evaluation did not complete", refusal.Message);
         Assert.Empty(workflow.GetComparisons());
         var saved = Assert.Single(workflow.GetSavedTasks());
@@ -245,7 +246,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
 
         using var failing = new ComparisonWorkflow(Path.Combine(_history, "failing"), NoExecution, NoEvaluation,
             new Preflight(draft => Prepare(draft, Ready(baselineExitCode: 1))));
-        Assert.Equal(1, (await failing.PrepareSingleRunAsync(Draft)).PlannedRunCount);
+        Assert.Equal(1, (await failing.PrepareComparisonAsync(Draft)).PlannedRunCount);
         Assert.Equal(1, Assert.Single(failing.GetSavedTasks()).Preparation.BaselineExitCode);
     }
 
@@ -258,7 +259,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         var draft = Draft with { Task = Draft.Task with { Limits = new(TimeSpan.FromMinutes(minutes), cpu, memory) } };
         using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(Prepare));
 
-        var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareSingleRunAsync(draft));
+        var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareComparisonAsync(draft));
         Assert.Contains("limits", refusal.Message);
         Assert.Empty(workflow.GetComparisons());
         Assert.Equal(draft.Task.Limits, Assert.Single(workflow.GetSavedTasks()).Draft.Limits);
@@ -294,7 +295,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
             return [new("acceptance", 1)];
         }), new Preflight(Prepare)))
         {
-            var comparison = await workflow.PrepareSingleRunAsync(Draft);
+            var comparison = await workflow.PrepareComparisonAsync(Draft);
             id = comparison.Id;
             Assert.Equal(1, comparison.PlannedRunCount);
             Assert.Equal(0, dispatches);
@@ -324,7 +325,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         using var workflow = new ComparisonWorkflow(_history, Returns(new(RunOutcome.Cancelled,
             Artifacts: new("partial diff"), Cleanup: CleanupStatus.Verified, CandidateIdentity: "partial")),
             NoEvaluation, new Preflight(Prepare));
-        var comparison = await workflow.PrepareSingleRunAsync(Draft);
+        var comparison = await workflow.PrepareComparisonAsync(Draft);
         await workflow.ExecuteAsync(comparison.Id, 1);
 
         var recorded = Assert.Single(workflow.GetRuns(comparison.Id));
@@ -343,7 +344,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
             Diagnostic: hasArchive ? "Release was not verified." : null,
             CandidateIdentity: "candidate", CandidateArchive: hasArchive ? "archive"u8.ToArray() : (ReadOnlyMemory<byte>?)null)),
             NoEvaluation, new Preflight(Prepare));
-        var comparison = await workflow.PrepareSingleRunAsync(Draft);
+        var comparison = await workflow.PrepareComparisonAsync(Draft);
         await workflow.ExecuteAsync(comparison.Id, 1);
 
         var run = Assert.Single(workflow.GetRuns(comparison.Id));
@@ -411,7 +412,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
                 throw new IOException("Simulate a host failure before Evaluation completes.");
             }), new Preflight(Prepare)))
         {
-            var comparison = await workflow.PrepareSingleRunAsync(Draft);
+            var comparison = await workflow.PrepareComparisonAsync(Draft);
             id = comparison.Id;
             await Assert.ThrowsAsync<IOException>(() => workflow.ExecuteAsync(id, comparison.PlannedRunCount));
             Assert.Equal(RunOutcome.InProgress, Assert.Single(workflow.GetRuns(id)).Outcome);
@@ -447,7 +448,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
             duringEvaluation ? Evaluate(_ => throw new RunInfrastructureException(diagnostic, reported)) : NoEvaluation,
             new Preflight(Prepare)))
         {
-            id = (await workflow.PrepareSingleRunAsync(Draft)).Id;
+            id = (await workflow.PrepareComparisonAsync(Draft)).Id;
             await workflow.ExecuteAsync(id, 1);
         }
 
@@ -711,22 +712,188 @@ public sealed class ComparisonWorkflowTests : IDisposable
 
     private static Configuration Config(string id) => new(id, new(ModelStrategyKind.Fixed, "fake-model"), ["edit"], [], []);
 
+    private static ComparisonDraft Strategies(params ConfigurationDraft[] configurations) =>
+        Draft with { Configurations = [.. configurations] };
+
+    private static ConfigurationDraft Fixed(string name, string model) => new(name, new(ModelStrategyKind.Fixed, model));
+
+    [Fact]
+    public async Task SavedConfigurationsRunOnceEachFromTheSameStartingStateWithTheirOwnEvidence()
+    {
+        using (var setup = new ComparisonWorkflow(_history, NoExecution, NoEvaluation))
+        {
+            setup.SaveConfiguration(Fixed("Terra", "model-a"));
+            var second = setup.SaveConfiguration(Fixed("Other", "model-x"));
+            setup.SaveConfiguration(Fixed("Other", "model-b"), second.Id);
+            Assert.Throws<ArgumentException>(() => setup.SaveConfiguration(Fixed(" terra ", "model-c")));
+            Assert.Throws<ArgumentException>(() => setup.SaveConfiguration(new("No model", new(ModelStrategyKind.Fixed, null))));
+            Assert.Throws<ArgumentException>(() => setup.SaveConfiguration(new("Auto", new(ModelStrategyKind.Auto, "model-a"))));
+        }
+
+        var requests = new List<ExecutionRequest>();
+        int active = 0;
+        var executor = new Executor(async (request, _) =>
+        {
+            Assert.Equal(1, Interlocked.Increment(ref active));
+            await Task.Yield();
+            requests.Add(request);
+            Interlocked.Decrement(ref active);
+            string model = request.Configuration.Strategy.ModelId!;
+            return new(requests.Count == 1 ? RunOutcome.Finished : RunOutcome.TimedOut,
+                new(10, 2, Attribution: [new(ModelId: model, InputTokens: 10, OutputTokens: 2)]),
+                new($"diff from {model}"), Cleanup: CleanupStatus.Verified, CandidateIdentity: $"candidate-{model}",
+                CandidateArchive: "archive"u8.ToArray());
+        });
+        Guid id;
+        using (var workflow = new ComparisonWorkflow(_history, executor, Evaluate(request => [new("acceptance", 0)]), new Preflight(Prepare)))
+        {
+            var saved = workflow.GetSavedConfigurations();
+            Assert.Equal([Fixed("Terra", "model-a"), Fixed("Other", "model-b")], saved.Select(configuration => configuration.Draft));
+            var comparison = await workflow.PrepareComparisonAsync(Strategies([.. saved.Select(configuration => configuration.Draft)]));
+            id = comparison.Id;
+            Assert.Equal(2, comparison.PlannedRunCount);
+            Assert.Equal(["Terra", "Other"], comparison.Configurations.Select(configuration => configuration.Id));
+            Assert.Empty(requests);
+            await workflow.ExecuteAsync(id, confirmedRunCount: 2);
+        }
+
+        Assert.Equal(["model-a", "model-b"], requests.Select(request => request.Configuration.Strategy.ModelId));
+        Assert.Single(requests.Select(request => (request.StartingCommit, request.PreparedEnvironment, request.PreparedState)).Distinct());
+        Assert.Equal("prepared-state", requests[0].PreparedState);
+        Assert.Equal(2, requests.Select(request => request.RunId).Distinct().Count());
+        using var reopened = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
+        var runs = reopened.GetRuns(id);
+        Assert.Equal(requests.Select(request => request.RunId), runs.Select(run => run.Id));
+        Assert.Equal([RunOutcome.Finished, RunOutcome.TimedOut], runs.Select(run => run.Outcome));
+        Assert.Equal([Correctness.Passed, Correctness.Passed], runs.Select(run => run.Evaluation?.Correctness));
+        Assert.Equal([new ModelStrategy(ModelStrategyKind.Fixed, "model-a"), new(ModelStrategyKind.Fixed, "model-b")],
+            runs.Select(run => run.RequestedStrategy));
+        Assert.Equal(["model-a", "model-b"], runs.Select(run => Assert.Single(run.Models!.ModelIds)));
+        Assert.All(runs, run => Assert.Equal(UsageCompleteness.Complete, run.Models!.Completeness));
+        Assert.Equal(["diff from model-a", "diff from model-b"], runs.Select(run => reopened.GetArtifacts(run.Id).CodePatch));
+    }
+
+    [Theory]
+    [InlineData("unavailable")]
+    [InlineData("substituted")]
+    [InlineData("revoked")]
+    public async Task UnavailableOrSubstitutedStrategyNeverStartsARun(string failure)
+    {
+        StrategyAvailability[] offered =
+        [
+            new(new(ModelStrategyKind.Fixed, "model-a"), "Model A", true),
+            new(new(ModelStrategyKind.Fusion, null), "Fusion", false, "Not verified for protected Runs.")
+        ];
+        var requested = Strategies(Fixed("A", "model-a"), Fixed("B", "model-b"));
+        int dispatches = 0;
+        var preflight = new Preflight(draft => failure switch
+        {
+            "unavailable" => throw new ComparisonBlockedException("Model strategy 'model-b' is not available to this account."),
+            "substituted" => Prepare(draft) with
+            {
+                Configurations = [.. Prepare(draft).Configurations.Select(configuration => configuration.Id == "B"
+                    ? configuration with { Strategy = new(ModelStrategyKind.Fixed, "model-a") } : configuration)]
+            },
+            _ => Prepare(draft)
+        }, comparison =>
+        {
+            if (comparison.Configurations.Any(configuration => configuration.Strategy.ModelId == "model-b"))
+            {
+                throw new ComparisonBlockedException("Model strategy 'model-b' is no longer available to this account.");
+            }
+        }, [.. offered]);
+        using var workflow = new ComparisonWorkflow(_history, new Executor((_, _) =>
+        {
+            dispatches++;
+            return Task.FromResult(new ExecutionResult(RunOutcome.Finished));
+        }), NoEvaluation, preflight);
+
+        Assert.Equal(offered, await workflow.DiscoverStrategiesAsync());
+        if (failure == "revoked")
+        {
+            var comparison = await workflow.PrepareComparisonAsync(requested);
+            var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.ExecuteAsync(comparison.Id, 2));
+            Assert.Contains("model-b", refusal.Message);
+            Assert.Empty(workflow.GetRuns(comparison.Id));
+        }
+        else
+        {
+            var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareComparisonAsync(requested));
+            Assert.Contains(failure == "unavailable" ? "model-b" : "substituted", refusal.Message);
+            Assert.Empty(workflow.GetComparisons());
+            Assert.Equal(PreparationStatus.Blocked, Assert.Single(workflow.GetSavedTasks()).Preparation.Status);
+        }
+        Assert.Equal(0, dispatches);
+    }
+
+    [Fact]
+    public async Task AutomaticAndCompositeRoutingKeepUndisclosedModelsUnknown()
+    {
+        var executor = new Executor((request, _) => Task.FromResult(new ExecutionResult(RunOutcome.Finished,
+            request.Configuration.Strategy.Kind == ModelStrategyKind.Auto
+                ? new(InputTokens: 30, IsPartial: true, Attribution:
+                    [new(ModelId: "routed-model", InputTokens: 20), new(AgentId: "delegate", InputTokens: 10)])
+                : new(InputTokens: 15, OutputTokens: 4),
+            new("diff"), Cleanup: CleanupStatus.Verified, CandidateIdentity: "candidate", CandidateArchive: "archive"u8.ToArray())));
+        Guid id;
+        using (var workflow = new ComparisonWorkflow(_history, executor, Evaluate(_ => [new("acceptance", 1)]), new Preflight(Prepare)))
+        {
+            var comparison = await workflow.PrepareComparisonAsync(Strategies(
+                new("Auto", new(ModelStrategyKind.Auto, null)), new("Fusion", new(ModelStrategyKind.Fusion, null))));
+            id = comparison.Id;
+            await workflow.ExecuteAsync(id, 2);
+        }
+
+        using var reopened = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
+        var runs = reopened.GetRuns(id);
+        Assert.Equal([ModelStrategyKind.Auto, ModelStrategyKind.Fusion], runs.Select(run => run.RequestedStrategy?.Kind));
+        Assert.All(runs, run => Assert.Null(run.RequestedStrategy?.ModelId));
+        var routed = runs[0].Models!;
+        Assert.Equal(["routed-model"], routed.ModelIds.AsEnumerable());
+        Assert.Equal(UsageCompleteness.Partial, routed.Completeness);
+        var composite = runs[1].Models!;
+        Assert.Empty(composite.ModelIds);
+        Assert.Equal(UsageCompleteness.Unavailable, composite.Completeness);
+        Assert.Equal(UsageCompleteness.Complete, runs[1].Usage?.Completeness);
+    }
+
+    [Fact]
+    public async Task UnverifiedCleanupStopsLaterRunsFromStarting()
+    {
+        int dispatches = 0;
+        using var workflow = new ComparisonWorkflow(_history, new Executor((_, _) =>
+        {
+            dispatches++;
+            return Task.FromResult(new ExecutionResult(RunOutcome.Error, Cleanup: CleanupStatus.Unverified,
+                Diagnostic: "Role release was not verified."));
+        }), NoEvaluation, new Preflight(Prepare));
+        var comparison = await workflow.PrepareComparisonAsync(Strategies(Fixed("A", "model-a"), Fixed("B", "model-b")));
+        await workflow.ExecuteAsync(comparison.Id, 2);
+
+        Assert.Equal(1, dispatches);
+        var runs = workflow.GetRuns(comparison.Id);
+        Assert.Equal(("Role release was not verified.", CleanupStatus.Unverified), (runs[0].Diagnostic, runs[0].Cleanup));
+        Assert.Equal((RunOutcome.Error, (RunOutcome?)null, "B"), (runs[1].Outcome, runs[1].AgentOutcome, runs[1].ConfigurationId));
+        Assert.Contains("Not started", runs[1].Diagnostic);
+    }
+
     private const string PinnedImage = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
         + "@sha256:2222222222222222222222222222222222222222222222222222222222222222";
 
-    private static SingleRunDraft Draft => new(new("fixture-path", "fixture-ref", "Implement the sample", "python3",
-        "python3 -m compileall -q .", "trusted-check", ["sample.py", "expected"], new(TimeSpan.FromMinutes(10))), "fixture-model");
+    private static ComparisonDraft Draft => new(new("fixture-path", "fixture-ref", "Implement the sample", "python3",
+        "python3 -m compileall -q .", "trusted-check", ["sample.py", "expected"], new(TimeSpan.FromMinutes(10))), [new("fixture", new(ModelStrategyKind.Fixed, "fixture-model"))]);
 
     private static TaskPreparation Ready(string environment = PinnedImage, int baselineExitCode = 1) =>
         new(PreparationStatus.Ready, null, "pinned-commit", environment, "prepared-state", 0, baselineExitCode);
 
-    private static PreparedRun Prepare(SingleRunDraft draft) => Prepare(draft, Ready());
+    private static PreparedComparison Prepare(ComparisonDraft draft) => Prepare(draft, Ready());
 
-    private static PreparedRun Prepare(SingleRunDraft draft, TaskPreparation preparation) => new(
+    private static PreparedComparison Prepare(ComparisonDraft draft, TaskPreparation preparation) => new(
         new("one-task", "pinned-commit", draft.Task.Prompt, preparation.Environment ?? PinnedImage, TimeSpan.FromMinutes(10),
             TimeSpan.FromMinutes(2), [new("acceptance", draft.Task.AcceptanceCommand, Arguments: draft.Task.AcceptanceArguments)],
             draft.Task.RepositoryPath, "pinned-baseline", SetupCommand: draft.Task.SetupCommand, PreparedState: preparation.PreparedState),
-        new("one-configuration", new(ModelStrategyKind.Fixed, draft.ModelId), ["edit"], ["blocked"], []), preparation);
+        [.. draft.Configurations.Select(configuration => new Configuration(configuration.Name, configuration.Strategy, ["edit"], ["blocked"], []))],
+        preparation);
 
     private static TaskDefinition NewTask(string id, params AcceptanceCheck[] checks) =>
         new(id, $"commit-{id}", "Controlled prompt", "fixture", TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(1), [.. checks]);
@@ -750,12 +917,16 @@ public sealed class ComparisonWorkflowTests : IDisposable
             Task.FromResult(Run(request));
     }
 
-    private sealed record Preflight(Func<SingleRunDraft, PreparedRun> Prepare, Action<PreparedRun>? Revalidate = null) : ISingleRunPreflight
+    private sealed record Preflight(Func<ComparisonDraft, PreparedComparison> Prepare, Action<PreparedComparison>? Revalidate = null,
+        ImmutableArray<StrategyAvailability> Strategies = default) : IComparisonPreflight
     {
-        public Task<PreparedRun> PrepareAsync(SingleRunDraft draft, CancellationToken cancellationToken) =>
+        public Task<ImmutableArray<StrategyAvailability>> DiscoverStrategiesAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(Strategies);
+
+        public Task<PreparedComparison> PrepareAsync(ComparisonDraft draft, CancellationToken cancellationToken) =>
             Task.FromResult(Prepare(draft));
 
-        public Task RevalidateAsync(PreparedRun run, CancellationToken cancellationToken)
+        public Task RevalidateAsync(PreparedComparison run, CancellationToken cancellationToken)
         {
             Revalidate?.Invoke(run);
             return Task.CompletedTask;

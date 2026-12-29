@@ -23,7 +23,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
             }
             var inputs = await preflight.RecheckAsync(request.RepositoryPath, request.StartingCommit, request.BaselineIdentity,
                 request.PreparedEnvironment, request.AgentEnvironment, request.PreparedState, request.Configuration, cancellationToken);
-            await preflight.WithVerifiedSessionAsync(request.RunId, inputs.TaskImage, inputs.AgentImage, inputs.WslVersion, inputs.Snapshot,
+            await preflight.WithVerifiedSessionAsync(request.RunId, request.Configuration.Strategy.ModelId!, inputs.TaskImage, inputs.AgentImage, inputs.WslVersion, inputs.Snapshot,
                 async (session, collected, guard) =>
                 {
                     usage = collected;
@@ -150,7 +150,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
             var events = await session.GetEventsAsync(audit.Token);
             var tools = SdkRuntimeGate.ToolNames;
             if (guard.AdmittedInference && reply is not null
-                && SdkSlugifyRun.ObserveTurn(events, reply, request.Prompt, ComparisonPreflight.ModelId, tools, [])
+                && SdkSlugifyRun.ObserveTurn(events, reply, request.Prompt, request.Configuration.Strategy.ModelId!, tools, [])
                     is { Terminal: true, ModelMismatch: false }
                 && SdkSlugifyRun.CountProviderHostedTools(events) == 0 && SdkSlugifyRun.CountNonHostToolRequests(events, tools) == 0)
             {

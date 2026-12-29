@@ -18,6 +18,19 @@ public sealed class WslFactAttribute : FactAttribute
     }
 }
 
+/// <summary>Needs WSLc and the user's Copilot credential; it reads the account catalog but sends no model request.</summary>
+public sealed class SignedInFactAttribute : FactAttribute
+{
+    public SignedInFactAttribute()
+    {
+        if (Environment.GetEnvironmentVariable("COMPAREMODELS_WSL_TESTS") != "1"
+            || string.IsNullOrEmpty(Environment.GetEnvironmentVariable(SdkRuntimeGate.GitHubTokenVariable)))
+        {
+            Skip = $"Set COMPAREMODELS_WSL_TESTS=1 and {SdkRuntimeGate.GitHubTokenVariable} to read the signed-in account's catalog.";
+        }
+    }
+}
+
 /// <summary>Calls the host-owned tool entry points against a real token-free executor, without inference.</summary>
 public sealed class HostToolsExecutorTests(ITestOutputHelper output)
 {

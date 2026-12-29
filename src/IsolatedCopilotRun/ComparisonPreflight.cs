@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using ComparisonCore;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -8,10 +9,9 @@ using MxcTaskNetwork;
 
 namespace IsolatedCopilotRun;
 
-public sealed partial class ComparisonPreflight : ISingleRunPreflight
+public sealed partial class ComparisonPreflight : IComparisonPreflight
 {
     private const string ImageRepository = "comparemodels-comparison-python";
-    public const string ModelId = "gpt-6.1-terra";
     private readonly string? _credential;
 
     internal ComparisonPreflight(string? credential = null) => _credential = credential;
@@ -41,7 +41,62 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
         }
     }
 
-    public async Task<PreparedRun> PrepareAsync(SingleRunDraft draft, CancellationToken cancellationToken)
+    /// <summary>Reads the signed-in account's catalog through a verified agent workload. No session or model request is made.</summary>
+    public async Task<ImmutableArray<StrategyAvailability>> DiscoverStrategiesAsync(CancellationToken cancellationToken)
+    {
+        if (!SdkRuntimeGate.IsConfiguredCredential(_credential))
+        {
+            throw new ComparisonBlockedException($"Set {SdkRuntimeGate.GitHubTokenVariable} for the app process before starting it "
+                + "to discover the account's Model strategies. No model request was sent.");
+        }
+        try
+        {
+            var wslVersion = await VerifyPlatformAsync(cancellationToken);
+            var image = await PrepareImageAsync(_ => { }, cancellationToken);
+            var agent = await ReadPreparedAgentAsync(cancellationToken);
+            ImmutableArray<StrategyAvailability>? catalog = null;
+            await WithVerifiedSessionAsync(Guid.NewGuid(), "", image, agent, wslVersion, null, null, cancellationToken,
+                catalog: list =>
+                {
+                    catalog = list;
+                    return Task.CompletedTask;
+                });
+            return catalog ?? throw new ComparisonBlockedException("The runtime returned no model catalog. No model request was sent.");
+        }
+        catch (RunInfrastructureException exception)
+        {
+            throw new ComparisonBlockedException($"{exception.Message} No model request was sent.");
+        }
+        catch (Exception exception) when (IsInfrastructure(exception))
+        {
+            throw new ComparisonBlockedException(
+                $"Model strategy discovery could not be verified ({exception.GetType().Name}). No model request was sent.");
+        }
+    }
+
+    /// <summary>Refuses any strategy the protected Run path cannot enforce. Nothing is substituted.</summary>
+    internal static void ValidateStrategies(ImmutableArray<ConfigurationDraft> configurations)
+    {
+        if (configurations.IsDefaultOrEmpty)
+        {
+            throw new ComparisonBlockedException("Select at least one Configuration.");
+        }
+        foreach (var configuration in configurations)
+        {
+            if (configuration.Strategy.Kind != ModelStrategyKind.Fixed)
+            {
+                throw new ComparisonBlockedException($"Configuration '{configuration.Name}' requests {configuration.Strategy.Kind}, "
+                    + "which is not verified for protected Runs on this runtime: the host inference guard admits only exact fixed-model "
+                    + "requests. It was not substituted. No model request was sent.");
+            }
+            if (!SdkRuntimeGate.IsModelId(configuration.Strategy.ModelId))
+            {
+                throw new ComparisonBlockedException($"Configuration '{configuration.Name}' needs an exact model ID.");
+            }
+        }
+    }
+
+    public async Task<PreparedComparison> PrepareAsync(ComparisonDraft draft, CancellationToken cancellationToken)
     {
         var task = draft.Task;
         if (SdkRuntimeGate.IsConfiguredCredential(_credential) &&
@@ -51,10 +106,11 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
         {
             throw new UnsafeDraftException("The draft contains the configured Copilot credential, so it was not saved.");
         }
-        if (string.IsNullOrWhiteSpace(task.Prompt) || draft.ModelId != ModelId)
+        if (string.IsNullOrWhiteSpace(task.Prompt))
         {
-            throw new ComparisonBlockedException($"Supply a coding prompt. Only {ModelId} is verified.");
+            throw new ComparisonBlockedException("Supply a coding prompt.");
         }
+        ValidateStrategies(draft.Configurations);
         if (task.Limits.CpuCount is not null || task.Limits.MemoryMiB is not null)
         {
             throw new ComparisonBlockedException("The stable MXC 1.3.0 WSLc backend cannot enforce CPU or memory limits, so the Task "
@@ -131,26 +187,23 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
             try
             {
                 agent = await ReadPreparedAgentAsync(cancellationToken);
-                await WithVerifiedSessionAsync(Guid.NewGuid(), image, agent, wslVersion, null, null, cancellationToken);
             }
             catch (ComparisonBlockedException exception) when (exception is not TaskPreparationException)
             {
                 throw Admission(preparation, exception.Message);
             }
-            catch (RunInfrastructureException exception)
+            foreach (var configuration in draft.Configurations)
             {
-                throw Admission(preparation, exception.Message);
-            }
-            catch (Exception exception) when (IsInfrastructure(exception))
-            {
-                throw Admission(preparation,
-                    $"Protected preflight could not be verified ({exception.GetType().Name}). No model request was sent.");
+                string? refusal = await VerifyAdmissionAsync(image, agent, wslVersion, configuration.Name,
+                    configuration.Strategy.ModelId!, cancellationToken);
+                if (refusal is not null)
+                {
+                    throw Admission(preparation, refusal);
+                }
             }
             return new(new("task", commit, task.Prompt, environment, RunTimeout, ProtectedLineEvaluation.Timeout, [check],
                     Path.GetFullPath(task.RepositoryPath), identity, ImageIdentity(agent), task.SetupCommand, prepared),
-                new("fixed-enterprise", new(ModelStrategyKind.Fixed, ModelId), [.. SdkRuntimeGate.ToolNames],
-                    ["Task networking blocked", "Agent GitHub sign-in only; guarded Enterprise inference",
-                     "No web, MCP, or auto-continuation", "No host mounts, host tools, or publication"], []),
+                [.. draft.Configurations.Select(configuration => Effective(configuration.Name, configuration.Strategy))],
                 preparation);
         }
         catch (RunInfrastructureException exception)
@@ -160,6 +213,40 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
         catch (Exception exception) when (IsInfrastructure(exception))
         {
             throw new ComparisonBlockedException($"Protected preflight could not be verified ({exception.GetType().Name}). No model request was sent.");
+        }
+    }
+
+    /// <summary>The settings every protected Run uses; only the Model strategy is chosen by the user.</summary>
+    internal static Configuration Effective(string name, ModelStrategy strategy) =>
+        new(name, strategy, [.. SdkRuntimeGate.ToolNames],
+            ["Task networking blocked", "Agent GitHub sign-in only; guarded Enterprise inference",
+             "Exact model allowlist; no Auto or Fusion routing", "No web, MCP, or auto-continuation",
+             "No host mounts, host tools, or publication"], []);
+
+    /// <summary>
+    /// Opens a verified session for one exact model: the account catalog must enable it and the runtime must enforce it as
+    /// the only allowed model. Returns the refusal, or null when admitted. No model request is sent.
+    /// </summary>
+    private async Task<string?> VerifyAdmissionAsync(PreparedImage image, PreparedImage agent, Version wslVersion, string name,
+        string model, CancellationToken cancellationToken)
+    {
+        string prefix = $"Configuration '{name}' ({model}) was not admitted for this account and runtime";
+        try
+        {
+            await WithVerifiedSessionAsync(Guid.NewGuid(), model, image, agent, wslVersion, null, null, cancellationToken);
+            return null;
+        }
+        catch (ComparisonBlockedException exception) when (exception is not TaskPreparationException)
+        {
+            return $"{prefix}: {exception.Message} It was not substituted.";
+        }
+        catch (RunInfrastructureException exception)
+        {
+            return $"{prefix}: {exception.Message} It was not substituted. No model request was sent.";
+        }
+        catch (Exception exception) when (IsInfrastructure(exception))
+        {
+            return $"{prefix} ({exception.GetType().Name}). It was not substituted. No model request was sent.";
         }
     }
 
@@ -317,14 +404,31 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
         return state;
     }
 
-    public async Task RevalidateAsync(PreparedRun run, CancellationToken cancellationToken)
+    public async Task RevalidateAsync(PreparedComparison comparison, CancellationToken cancellationToken)
     {
         try
         {
-            var task = run.Task;
+            var task = comparison.Task;
             ProtectedLineEvaluation.Validate(task.Checks.Single());
-            await RecheckAsync(task.RepositoryPath, task.StartingCommit, task.BaselineIdentity, task.PreparedEnvironment,
-                task.AgentEnvironment, task.PreparedState, run.Configuration, cancellationToken);
+            if (comparison.Configurations.IsDefaultOrEmpty)
+            {
+                throw new ComparisonBlockedException("The approved Comparison has no Configuration.");
+            }
+            foreach (var configuration in comparison.Configurations)
+            {
+                VerifyConfiguration(configuration);
+            }
+            var inputs = await RecheckAsync(task.RepositoryPath, task.StartingCommit, task.BaselineIdentity, task.PreparedEnvironment,
+                task.AgentEnvironment, task.PreparedState, comparison.Configurations[0], cancellationToken);
+            // Every strategy is admitted again before the first Run, so a later strategy cannot fail after billable work began.
+            foreach (var configuration in comparison.Configurations)
+            {
+                if (await VerifyAdmissionAsync(inputs.TaskImage, inputs.AgentImage, inputs.WslVersion, configuration.Id,
+                    configuration.Strategy.ModelId!, cancellationToken) is { } refusal)
+                {
+                    throw new ComparisonBlockedException(refusal);
+                }
+            }
         }
         catch (Exception exception) when (IsInfrastructure(exception) || exception is InvalidDataException)
         {
@@ -337,12 +441,11 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
         string? path, string commit, string? baseline, string taskImage, string? agentImage, string? preparedState,
         Configuration configuration, CancellationToken token)
     {
-        if (configuration.Strategy != new ModelStrategy(ModelStrategyKind.Fixed, ModelId)
-            || !configuration.Tools.SequenceEqual(SdkRuntimeGate.ToolNames)
-            || !SdkRuntimeGate.IsConfiguredCredential(_credential)
+        VerifyConfiguration(configuration);
+        if (!SdkRuntimeGate.IsConfiguredCredential(_credential)
             || path is null || baseline is null || agentImage is null || preparedState is null)
         {
-            throw new ComparisonBlockedException("The fixed strategy or pinned Run prerequisites are no longer available.");
+            throw new ComparisonBlockedException("The pinned Run prerequisites are no longer available.");
         }
         var wslVersion = await VerifyPlatformAsync(token);
         var resolved = await ComparisonGitSource.ReadAsync(path, commit, token);
@@ -358,6 +461,18 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
             throw new ComparisonBlockedException("The prepared agent image no longer matches the approved identity.");
         }
         return (state, task, agent, wslVersion);
+    }
+
+    private static void VerifyConfiguration(Configuration configuration)
+    {
+        var expected = Effective(configuration.Id, configuration.Strategy);
+        if (configuration.Strategy.Kind != ModelStrategyKind.Fixed || !SdkRuntimeGate.IsModelId(configuration.Strategy.ModelId)
+            || configuration.Tools.IsDefault || !configuration.Tools.SequenceEqual(expected.Tools)
+            || configuration.Permissions.IsDefault || !configuration.Permissions.SequenceEqual(expected.Permissions)
+            || !configuration.InitialContext.IsDefaultOrEmpty)
+        {
+            throw new ComparisonBlockedException($"Configuration '{configuration.Id}' no longer matches a verified fixed-model setup.");
+        }
     }
 
     /// <summary>Loads a cached Task image by its retained digest identity; the recipe is never resolved again.</summary>
@@ -422,10 +537,11 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
         or System.ComponentModel.Win32Exception or UnauthorizedAccessException or RemoteRpcException or SecretLeakException
         || exception is InvalidOperationException and not ComparisonBlockedException;
 
-    internal async Task WithVerifiedSessionAsync(Guid id, PreparedImage task, PreparedImage agent, Version wslVersion,
+    /// <summary>Runs a verified session for <paramref name="model"/>, or only reads the catalog when <paramref name="catalog"/> is set.</summary>
+    internal async Task WithVerifiedSessionAsync(Guid id, string model, PreparedImage task, PreparedImage agent, Version wslVersion,
         ComparisonSnapshot? baseline,
         Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit, CancellationToken token,
-        Func<MxcExecutor, EvidenceStore, CancellationToken, Task>? capture = null)
+        Func<MxcExecutor, EvidenceStore, CancellationToken, Task>? capture = null, Func<ImmutableArray<StrategyAvailability>, Task>? catalog = null)
     {
         if (_credential is not { } credential || !SdkRuntimeGate.IsConfiguredCredential(credential))
         {
@@ -455,8 +571,8 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
             {
                 await executor.SeedArchiveAsync(baseline.ToArchive(), setup.Token, asWorkload: true);
             }
-            await SdkRuntimeGate.VerifyComparisonSessionAsync(paths, agent, executor, credential, ModelId, evidence,
-                report, ledger, setup.Token, submit);
+            await SdkRuntimeGate.VerifyComparisonSessionAsync(paths, agent, executor, credential, model, evidence,
+                report, ledger, setup.Token, submit, catalog);
             if (capture is not null)
             {
                 await capture(executor, evidence, token);
