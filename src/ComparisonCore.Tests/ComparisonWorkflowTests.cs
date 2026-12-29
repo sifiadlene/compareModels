@@ -131,7 +131,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         using var reopened = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
         var saved = Assert.Single(reopened.GetSavedTasks());
         Assert.Equal(saved.Preparation, reopened.GetSavedTask(saved.Id).Preparation);
-        Assert.Equal((draft.Task.RepositoryPath, draft.Task.Commit, draft.Task.Prompt, draft.Task.Packages, draft.Task.SetupCommand,
+        Assert.Equal((draft.Task.RepositoryPath, "pinned-commit", draft.Task.Prompt, draft.Task.Packages, draft.Task.SetupCommand,
             draft.Task.AcceptanceCommand, draft.Task.Limits), (saved.Draft.RepositoryPath, saved.Draft.Commit, saved.Draft.Prompt,
             saved.Draft.Packages, saved.Draft.SetupCommand, saved.Draft.AcceptanceCommand, saved.Draft.Limits));
         Assert.Equal(draft.Task.AcceptanceArguments, saved.Draft.AcceptanceArguments, StringComparer.Ordinal);
@@ -164,6 +164,50 @@ public sealed class ComparisonWorkflowTests : IDisposable
         var changed = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareSingleRunAsync(Draft, saved.Id));
         Assert.Contains("retained image", changed.Message);
         Assert.Equal(PinnedImage, workflow.GetSavedTask(saved.Id).Preparation.Environment);
+        Assert.Single(workflow.GetComparisons());
+    }
+
+    [Fact]
+    public async Task CredentialBearingDraftIsNeverSaved()
+    {
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation,
+            new Preflight(_ => throw new UnsafeDraftException("The draft contains the configured Copilot credential.")));
+
+        await Assert.ThrowsAsync<UnsafeDraftException>(() => workflow.PrepareSingleRunAsync(Draft));
+        Assert.Empty(workflow.GetSavedTasks());
+    }
+
+    [Fact]
+    public async Task ReopenedTaskReusesItsResolvedCommitImageAndPreparedState()
+    {
+        const string rebuilt = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+            + "@sha256:4444444444444444444444444444444444444444444444444444444444444444";
+        var reviews = new List<SingleRunDraft>();
+        Func<SingleRunDraft, PreparedRun> next = Prepare;
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(draft =>
+        {
+            reviews.Add(draft);
+            return next(draft);
+        }));
+        await workflow.PrepareSingleRunAsync(Draft);
+        var saved = Assert.Single(workflow.GetSavedTasks());
+        Assert.Equal("pinned-commit", saved.Draft.Commit);
+        Assert.Null(reviews[0].RetainedState);
+
+        next = _ => throw new ComparisonBlockedException("The repository is temporarily unavailable.");
+        var reopened = Draft with { Task = saved.Draft with { Packages = " python3  " } };
+        await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareSingleRunAsync(reopened, saved.Id));
+        Assert.Equal("prepared-state", reviews[1].RetainedState);
+        var blocked = workflow.GetSavedTask(saved.Id).Preparation;
+        Assert.Equal((PreparationStatus.Blocked, PinnedImage, "prepared-state"), (blocked.Status, blocked.Environment, blocked.PreparedState));
+
+        next = draft => Prepare(draft, Ready(rebuilt));
+        var changed = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareSingleRunAsync(reopened, saved.Id));
+        Assert.Contains("retained image", changed.Message);
+        next = draft => Prepare(draft, Ready() with { PreparedState = "regenerated-state" });
+        var regenerated = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareSingleRunAsync(reopened, saved.Id));
+        Assert.Contains("retained starting state", regenerated.Message);
+        Assert.Equal(PreparationStatus.Blocked, workflow.GetSavedTask(saved.Id).Preparation.Status);
         Assert.Single(workflow.GetComparisons());
     }
 

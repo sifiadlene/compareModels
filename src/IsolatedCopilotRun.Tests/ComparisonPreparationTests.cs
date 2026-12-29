@@ -264,12 +264,18 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
             Assert.Contains("cannot enforce CPU or memory", refusal.Message);
         }
         Assert.Equal("python3 git=1:2.39", ComparisonPreflight.NormalizePackages("  python3\n git=1:2.39 "));
+
+        const string syntheticCredential = "fixture-secret-not-a-credential";
+        var unsafeDraft = await Assert.ThrowsAsync<UnsafeDraftException>(() => new ComparisonPreflight(syntheticCredential)
+            .PrepareAsync(new(task with { Packages = "python:3.12", SetupCommand = $"echo {syntheticCredential}" },
+                ComparisonPreflight.ModelId), CancellationToken.None));
+        Assert.DoesNotContain(syntheticCredential, unsafeDraft.Message);
     }
 
     [WslFact]
     public async Task SetupRunsBeforeTimingAndEveryRunGetsTheSameRetainedStartingState()
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(12));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(25));
         using var fixture = new GitFixture();
         File.WriteAllText(Path.Combine(fixture.Root, "sample.py"), "from generated import message\nprint(message)\n");
         var commit = fixture.Commit();
@@ -298,6 +304,21 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         Assert.Equal((PreparationStatus.SetupFailed, 3, (int?)null), (failed.Status, failed.SetupExitCode, failed.BaselineExitCode));
         Assert.Contains("setup-diagnostic", failed.Diagnostic);
         Assert.Equal(first.Environment, failed.Environment);
+
+        var reused = (await Assert.ThrowsAsync<TaskPreparationException>(() => new ComparisonPreflight()
+            .PrepareAsync(new(task with { SetupCommand = "exit 9" }, ComparisonPreflight.ModelId, first.PreparedState),
+                deadline.Token))).Preparation;
+        Assert.Equal((PreparationStatus.Ready, first.PreparedState), (reused.Status, reused.PreparedState));
+
+        var removed = (await Assert.ThrowsAsync<TaskPreparationException>(() => new ComparisonPreflight()
+            .PrepareAsync(new(task with { SetupCommand = "rm sample.py" }, ComparisonPreflight.ModelId), deadline.Token))).Preparation;
+        Assert.Equal((PreparationStatus.EvaluatorUnavailable, (int?)null), (removed.Status, removed.BaselineExitCode));
+        Assert.Contains("removed the checked script", removed.Diagnostic);
+
+        var emptyDirectory = (await Assert.ThrowsAsync<TaskPreparationException>(() => new ComparisonPreflight()
+            .PrepareAsync(new(task with { SetupCommand = "mkdir build" }, ComparisonPreflight.ModelId), deadline.Token))).Preparation;
+        Assert.Equal(PreparationStatus.SetupFailed, emptyDirectory.Status);
+        Assert.Contains("empty directory", emptyDirectory.Diagnostic);
     }
 
     private static ComparisonSnapshot Candidate(string source)

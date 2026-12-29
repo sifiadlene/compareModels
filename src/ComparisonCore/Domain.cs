@@ -37,7 +37,11 @@ public sealed record TaskLimits(TimeSpan RunTimeout, int? CpuCount = null, int? 
 public sealed record TaskDraft(string RepositoryPath, string Commit, string Prompt, string Packages, string SetupCommand,
     string AcceptanceCommand, ImmutableArray<string> AcceptanceArguments, TaskLimits Limits);
 
-public sealed record SingleRunDraft(TaskDraft Task, string ModelId);
+/// <summary>
+/// One Run review. <paramref name="RetainedState"/> is set by the workflow when a saved Task is prepared again with
+/// unchanged inputs, so preflight reuses that prepared starting state instead of running setup again.
+/// </summary>
+public sealed record SingleRunDraft(TaskDraft Task, string ModelId, string? RetainedState = null);
 
 public enum PreparationStatus { Ready, SetupFailed, EvaluatorUnavailable, Blocked }
 
@@ -60,6 +64,9 @@ public interface ISingleRunPreflight
 }
 
 public class ComparisonBlockedException(string message) : InvalidOperationException(message);
+
+/// <summary>Refuses a draft that must not be persisted, such as one containing the configured credential.</summary>
+public sealed class UnsafeDraftException(string message) : ComparisonBlockedException(message);
 
 /// <summary>Refuses a Run review while retaining what Task preparation established.</summary>
 public sealed class TaskPreparationException(TaskPreparation preparation, string? message = null)

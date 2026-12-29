@@ -44,6 +44,13 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
     public async Task<PreparedRun> PrepareAsync(SingleRunDraft draft, CancellationToken cancellationToken)
     {
         var task = draft.Task;
+        if (SdkRuntimeGate.IsConfiguredCredential(_credential) &&
+            new[] { task.RepositoryPath, task.Commit, task.Prompt, task.Packages, task.SetupCommand, task.AcceptanceCommand }
+                .Concat(task.AcceptanceArguments.IsDefault ? [] : task.AcceptanceArguments)
+                .Any(value => value?.Contains(_credential!, StringComparison.Ordinal) == true))
+        {
+            throw new UnsafeDraftException("The draft contains the configured Copilot credential, so it was not saved.");
+        }
         if (string.IsNullOrWhiteSpace(task.Prompt) || draft.ModelId != ModelId)
         {
             throw new ComparisonBlockedException($"Supply a coding prompt. Only {ModelId} is verified.");
@@ -62,12 +69,6 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
 
         var check = new AcceptanceCheck("acceptance", task.AcceptanceCommand, Arguments: task.AcceptanceArguments);
         ProtectedLineEvaluation.Validate(check);
-        if (SdkRuntimeGate.IsConfiguredCredential(_credential) &&
-            new[] { task.RepositoryPath, task.Commit, task.Prompt, task.Packages, task.SetupCommand }
-                .Concat(check.Arguments).Any(value => value.Contains(_credential!, StringComparison.Ordinal)))
-        {
-            throw new ComparisonBlockedException("The draft contains the configured Copilot credential.");
-        }
         var (commit, baseline) = await ComparisonGitSource.ReadAsync(task.RepositoryPath, task.Commit, cancellationToken);
         if (!baseline.Contains(check.Arguments[0]))
         {
@@ -95,7 +96,10 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
             string environment = ImageIdentity(image);
             var wslVersion = await VerifyPlatformAsync(cancellationToken);
             string identity = baseline.GetIdentity();
-            var (state, setupExit, setupFailure) = await RunSetupAsync(image, baseline, task.SetupCommand, cancellationToken);
+            var (state, setupExit, setupFailure) = draft.RetainedState is { } retained
+                && await TryLoadPreparedStateAsync(retained, cancellationToken) is { } reused
+                    ? (reused, string.IsNullOrWhiteSpace(task.SetupCommand) ? null : 0, null)
+                    : await RunSetupAsync(image, baseline, task.SetupCommand, cancellationToken);
             if (state is null)
             {
                 throw new TaskPreparationException(new(PreparationStatus.SetupFailed, setupFailure, commit, environment,
@@ -106,7 +110,9 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
             {
                 await RetainPreparedStateAsync(state, prepared, cancellationToken);
             }
-            var report = await ProtectedLineEvaluation.EvaluateAsync(image, state, prepared, check, cancellationToken, baseline: true);
+            var report = state.Contains(check.Arguments[0])
+                ? await ProtectedLineEvaluation.EvaluateAsync(image, state, prepared, check, cancellationToken, baseline: true)
+                : new(check.Id, null, Diagnostic: "Setup removed the checked script.");
             if (report.ExitCode is null)
             {
                 throw new TaskPreparationException(new(PreparationStatus.EvaluatorUnavailable,
@@ -118,11 +124,28 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
                 setupExit, report.ExitCode);
             if (!SdkRuntimeGate.IsConfiguredCredential(_credential))
             {
-                throw new TaskPreparationException(preparation, "Local prerequisites and baseline check verified. "
+                throw Admission(preparation, "Local prerequisites and baseline check verified. "
                     + $"Set {SdkRuntimeGate.GitHubTokenVariable} for the app process before starting it. No model request was sent.");
             }
-            var agent = await ReadPreparedAgentAsync(cancellationToken);
-            await WithVerifiedSessionAsync(Guid.NewGuid(), image, agent, wslVersion, null, null, cancellationToken);
+            PreparedImage agent;
+            try
+            {
+                agent = await ReadPreparedAgentAsync(cancellationToken);
+                await WithVerifiedSessionAsync(Guid.NewGuid(), image, agent, wslVersion, null, null, cancellationToken);
+            }
+            catch (ComparisonBlockedException exception) when (exception is not TaskPreparationException)
+            {
+                throw Admission(preparation, exception.Message);
+            }
+            catch (RunInfrastructureException exception)
+            {
+                throw Admission(preparation, exception.Message);
+            }
+            catch (Exception exception) when (IsInfrastructure(exception))
+            {
+                throw Admission(preparation,
+                    $"Protected preflight could not be verified ({exception.GetType().Name}). No model request was sent.");
+            }
             return new(new("task", commit, task.Prompt, environment, RunTimeout, ProtectedLineEvaluation.Timeout, [check],
                     Path.GetFullPath(task.RepositoryPath), identity, ImageIdentity(agent), task.SetupCommand, prepared),
                 new("fixed-enterprise", new(ModelStrategyKind.Fixed, ModelId), [.. SdkRuntimeGate.ToolNames],
@@ -139,6 +162,10 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
             throw new ComparisonBlockedException($"Protected preflight could not be verified ({exception.GetType().Name}). No model request was sent.");
         }
     }
+
+    // The Task is prepared; only Run admission was refused, so its preparation evidence is kept with the reason.
+    private static TaskPreparationException Admission(TaskPreparation preparation, string message) =>
+        new(preparation with { Diagnostic = message }, message);
 
     internal static readonly TimeSpan RunTimeout = TimeSpan.FromMinutes(10);
     internal static readonly TimeSpan SetupTimeout = TimeSpan.FromMinutes(5);
@@ -181,6 +208,10 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
             using var role = await MxcExecutor.ProvisionAsync(image, MxcRoles.DeniedNetwork, cancellationToken,
                 ledger: ledger, role: "task-setup");
             await IsolationChecks.VerifyExecutorAsync(role, cancellationToken);
+            if (!await ProtectedLineEvaluation.VerifyDeniedNetworkAsync(role, cancellationToken))
+            {
+                throw new InvalidOperationException("The setup network boundary could not be verified.");
+            }
             await role.SeedArchiveAsync(baseline.ToArchive(), cancellationToken, asWorkload: true);
             ExecutorProcessResult result;
             try
@@ -206,6 +237,12 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
                 string tail = result.Output.Length > 2000 ? result.Output[^2000..] : result.Output;
                 return (null, result.ExitCode, $"Setup exited with status {result.ExitCode}. Setup runs without network access "
                     + $"as the workload user; install tools through the Task packages.\n{tail.TrimEnd()}");
+            }
+            var empty = await role.WorkloadProbeAsync("find /workspace -mindepth 1 -type d -empty | head -n 1", cancellationToken);
+            if (empty.ExitCode != 0 || empty.Output.Trim().Length != 0)
+            {
+                return (null, 0, "Setup left an empty directory, which the prepared state cannot retain. "
+                    + "Add a placeholder file to directories that later steps need.");
             }
             try
             {
@@ -235,7 +272,7 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
     private static async Task RetainPreparedStateAsync(ComparisonSnapshot state, string identity, CancellationToken token)
     {
         string path = PreparedStatePath(identity);
-        if (File.Exists(path))
+        if (await TryLoadPreparedStateAsync(identity, token) is not null)
         {
             return;
         }
@@ -245,8 +282,24 @@ public sealed partial class ComparisonPreflight : ISingleRunPreflight
         File.Move(partial, path, overwrite: true);
     }
 
+    private static async Task<ComparisonSnapshot?> TryLoadPreparedStateAsync(string identity, CancellationToken token)
+    {
+        try
+        {
+            return await LoadPreparedStateAsync(identity, token);
+        }
+        catch (Exception exception) when (exception is ComparisonBlockedException or InvalidDataException)
+        {
+            return null;
+        }
+    }
+
     internal static async Task<ComparisonSnapshot> LoadPreparedStateAsync(string identity, CancellationToken token)
     {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(identity, @"\A[0-9a-f]{64}\z"))
+        {
+            throw new ComparisonBlockedException("The Task's prepared starting state identity is invalid. Prepare the Task again.");
+        }
         byte[] archive;
         try
         {

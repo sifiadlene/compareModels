@@ -43,19 +43,27 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             Guid taskId = savedTaskId ?? Guid.NewGuid();
             var preparing = new PendingReview();
             Interlocked.Exchange(ref _pendingReview, preparing);
+            bool unchanged = retained?.Preparation.PreparedState is not null && retained.Draft.Commit == draft.Task.Commit
+                && Recipe(retained.Draft.Packages) == Recipe(draft.Task.Packages)
+                && retained.Draft.SetupCommand == draft.Task.SetupCommand;
+            draft = draft with { RetainedState = unchanged ? retained!.Preparation.PreparedState : null };
             PreparedRun prepared;
             try
             {
                 prepared = await preflight.PrepareAsync(draft, cancellationToken);
             }
+            catch (UnsafeDraftException)
+            {
+                throw;
+            }
             catch (TaskPreparationException exception)
             {
-                SaveTask(taskId, draft.Task, exception.Preparation, retained);
+                SaveTask(taskId, draft, exception.Preparation, retained);
                 throw;
             }
             catch (ComparisonBlockedException exception) when (!cancellationToken.IsCancellationRequested)
             {
-                SaveTask(taskId, draft.Task, new(PreparationStatus.Blocked, exception.Message), retained);
+                SaveTask(taskId, draft, new(PreparationStatus.Blocked, exception.Message), retained);
                 throw;
             }
             cancellationToken.ThrowIfCancellationRequested();
@@ -83,10 +91,10 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                 : null;
             if (refusal is not null)
             {
-                SaveTask(taskId, draft.Task, preparation with { Status = PreparationStatus.Blocked, Diagnostic = refusal }, retained);
+                SaveTask(taskId, draft, preparation with { Status = PreparationStatus.Blocked, Diagnostic = refusal }, retained);
                 throw new ComparisonBlockedException(refusal);
             }
-            SaveTask(taskId, draft.Task, preparation, retained);
+            SaveTask(taskId, draft, preparation, retained);
 
             var comparison = SaveComparison(new(Guid.NewGuid(), [prepared.Task], [prepared.Configuration], 1,
                 RequiresPreflight: true));
@@ -116,17 +124,36 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         return _history.ReadTask(taskId) ?? throw new KeyNotFoundException($"No saved Task with ID {taskId}.");
     }
 
-    private void SaveTask(Guid id, TaskDraft draft, TaskPreparation preparation, SavedTask? retained)
+    private void SaveTask(Guid id, SingleRunDraft review, TaskPreparation preparation, SavedTask? retained)
     {
-        // A recipe is mutable upstream (package archives change); a saved Task keeps the digest it first resolved to.
-        if (retained?.Preparation.Environment is { } pinned && preparation.Environment is { } resolved
-            && retained.Draft.Packages == draft.Packages && pinned != resolved)
+        var draft = review.Task;
+        // A recipe is mutable upstream (package archives change); a saved Task keeps the digest it first resolved to,
+        // and setup is not rerun for unchanged inputs, so its prepared starting state is kept too.
+        if (retained?.Preparation.Environment is { } pinned && Recipe(retained.Draft.Packages) == Recipe(draft.Packages))
         {
-            throw new ComparisonBlockedException($"The Task's package recipe now resolves to {resolved}, not its retained image "
-                + $"{pinned}. The saved Task was not changed and no Run was prepared. Save it as a new Task to adopt the new image.");
+            if (preparation.Environment is { } resolved && pinned != resolved)
+            {
+                throw new ComparisonBlockedException($"The Task's package recipe now resolves to {resolved}, not its retained "
+                    + $"image {pinned}. The saved Task was not changed and no Run was prepared. Save it as a new Task to adopt the new image.");
+            }
+            preparation = preparation with { Environment = pinned };
         }
-        _history.Save(new SavedTask(id, draft, preparation, DateTimeOffset.UtcNow));
+        if (review.RetainedState is { } state)
+        {
+            if (preparation.PreparedState is { } prepared && prepared != state)
+            {
+                throw new ComparisonBlockedException("Preparation did not reuse the Task's retained starting state, which may be "
+                    + "missing from the app cache. The saved Task was not changed and no Run was prepared. Save it as a new Task "
+                    + "to prepare a new starting state.");
+            }
+            preparation = preparation with { PreparedState = state };
+        }
+        _history.Save(new SavedTask(id, draft with { Commit = preparation.StartingCommit ?? draft.Commit }, preparation,
+            DateTimeOffset.UtcNow));
     }
+
+    private static string Recipe(string packages) =>
+        string.Join(' ', packages.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     private static bool IsImmutableEnvironment(string identity) =>
         System.Text.RegularExpressions.Regex.IsMatch(identity, @"\Asha256:[0-9a-f]{64}@sha256:[0-9a-f]{64}\z");

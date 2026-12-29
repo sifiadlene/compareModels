@@ -13,6 +13,7 @@ public sealed partial class MainWindow : Window
     private ContentDialog? _confirmation;
     private bool _closeRequested;
     private Guid? _savedTaskId;
+    private bool _refreshingTasks;
 
     internal MainWindow(Func<ComparisonWorkflow> openWorkflow)
     {
@@ -33,7 +34,7 @@ public sealed partial class MainWindow : Window
         {
             _workflow = openWorkflow();
             RefreshHistory();
-            RefreshTasks(null);
+            RefreshTasks(null, load: false);
         }
         catch (Exception exception)
         {
@@ -60,9 +61,10 @@ public sealed partial class MainWindow : Window
         }
 
         var draft = new SingleRunDraft(new(Repository.Text.Trim(), Commit.Text.Trim(), Prompt.Text, Packages.Text.Trim(),
-            Setup.Text.Trim(), CheckCommand.Text.Trim(), ReadArguments(CheckArguments.Text),
+            Setup.Text.ReplaceLineEndings("\n").Trim(), CheckCommand.Text.Trim(), ReadArguments(CheckArguments.Text),
             new(TimeSpan.FromMinutes(minutes), cpu, memory)), Model.Text.Trim());
         Guid? taskId = _savedTaskId;
+        var before = workflow.GetSavedTasks().ToDictionary(task => task.Id, task => task.PreparedAt);
         using var operation = new CancellationTokenSource();
         _operation = operation;
         SetDraftEnabled(false);
@@ -131,7 +133,10 @@ public sealed partial class MainWindow : Window
                 try
                 {
                     RefreshHistory(selected);
-                    RefreshTasks(taskId);
+                    // Reload the editor only from a Task this attempt saved; a refused or cancelled attempt keeps edits.
+                    var saved = workflow.GetSavedTasks().FirstOrDefault(task =>
+                        !before.TryGetValue(task.Id, out var preparedAt) || preparedAt != task.PreparedAt);
+                    RefreshTasks(saved?.Id ?? taskId, load: saved is not null);
                 }
                 catch (Exception exception)
                 {
@@ -152,19 +157,35 @@ public sealed partial class MainWindow : Window
         NewTaskButton.IsEnabled = enabled;
     }
 
-    private void RefreshTasks(Guid? selected)
+    private void RefreshTasks(Guid? selected, bool load)
     {
         var items = _workflow!.GetSavedTasks().Select(task => new TaskItem(task)).ToArray();
-        SavedTasks.ItemsSource = items;
-        SavedTasks.SelectedItem = items.FirstOrDefault(item => item.Task.Id == selected) ?? items.FirstOrDefault();
+        _refreshingTasks = true;
+        try
+        {
+            SavedTasks.ItemsSource = items;
+            SavedTasks.SelectedItem = items.FirstOrDefault(item => item.Task.Id == selected);
+        }
+        finally
+        {
+            _refreshingTasks = false;
+        }
+        if (load && SavedTasks.SelectedItem is TaskItem item)
+        {
+            LoadTask(item.Task);
+        }
     }
 
     private void SavedTaskChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (SavedTasks.SelectedItem is not TaskItem { Task: var task })
+        if (!_refreshingTasks && SavedTasks.SelectedItem is TaskItem item)
         {
-            return;
+            LoadTask(item.Task);
         }
+    }
+
+    private void LoadTask(SavedTask task)
+    {
         _savedTaskId = task.Id;
         var draft = task.Draft;
         Repository.Text = draft.RepositoryPath;

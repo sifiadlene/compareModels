@@ -62,7 +62,9 @@ preparation is refused and the user must save a new Task.
 An optional setup command runs once in bash as the unprivileged workload,
 without network access, confined to the project workspace, within five
 minutes. The resulting workspace is retained by content identity, and every
-Run is seeded from it before the agent timer starts. A failed setup is
+Run is seeded from it before the agent timer starts; preparing an unchanged
+saved Task again reuses that state rather than rerunning setup. Setup may
+not leave empty directories, which the retained state cannot carry. A failed setup is
 saved on the Task and cannot launch. CPU and memory limits can be recorded,
 but the stable MXC 1.3.0 WSLc backend cannot enforce them, so preparation
 refuses launch while either is set. The execution limit is ten minutes.
