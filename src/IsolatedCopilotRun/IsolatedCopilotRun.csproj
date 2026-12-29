@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Copilot.SDK" Version="[2.0.16]" />
+    <ProjectReference Include="..\ComparisonCore\ComparisonCore.csproj" />
     <ProjectReference Include="../MxcTaskNetwork/MxcTaskNetwork.csproj" />
     <None Include="images/**" CopyToOutputDirectory="PreserveNewest" LinkBase="images" />
     <None Include="tasks/**" CopyToOutputDirectory="PreserveNewest" LinkBase="tasks" />

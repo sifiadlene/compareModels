@@ -16,14 +16,26 @@ internal sealed record InferenceDecision(
 /// tools. Provider-hosted tools (web search, MCP, any non-function type) can only run when a request offers them, so
 /// refusing such requests makes them unavailable regardless of account policy. Headers and bodies are never recorded.
 /// </summary>
-internal sealed class InferenceGuard(string apiHost, IReadOnlyCollection<string> toolNames) : CopilotRequestHandler
+internal sealed class InferenceGuard(string apiHost, IReadOnlyCollection<string> toolNames, bool comparison = false)
+    : CopilotRequestHandler(comparison ? ComparisonTransport : null)
 {
+    private static readonly HttpClient ComparisonTransport = new(new HttpClientHandler { AllowAutoRedirect = false });
+    private volatile bool _inferenceEnabled;
     public ConcurrentQueue<InferenceDecision> Decisions { get; } = new();
+
+    internal void AllowInference(bool enabled) => _inferenceEnabled = enabled;
+
+    internal static bool ComparisonRouteAllowed(HttpMethod method, Uri? url, int bodyLength, bool inferenceEnabled) =>
+        url is { IsAbsoluteUri: true, Query.Length: 0 }
+        && ((method == HttpMethod.Get && url.AbsolutePath == "/meta" && bodyLength == 0)
+            || (inferenceEnabled && method == HttpMethod.Post && url.AbsolutePath == "/responses" && bodyLength > 0));
 
     protected override async Task<HttpResponseMessage> SendRequestAsync(HttpRequestMessage request, CopilotRequestContext ctx)
     {
         byte[] body = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(ctx.CancellationToken);
-        var (tools, refusal) = Inspect(request.RequestUri, body, apiHost, toolNames);
+        var (tools, refusal) = comparison && !ComparisonRouteAllowed(request.Method, request.RequestUri, body.Length, _inferenceEnabled)
+            ? ("", "request is outside the verified Comparison routes or the Run has not started")
+            : Inspect(request.RequestUri, body, apiHost, toolNames);
         Decisions.Enqueue(new(request.Method.Method, request.RequestUri?.Host ?? "", request.RequestUri?.AbsolutePath ?? "",
             ctx.InteractionType, tools, refusal is null, refusal ?? "allowed"));
         if (refusal is not null)
@@ -62,6 +74,8 @@ internal sealed class InferenceGuard(string apiHost, IReadOnlyCollection<string>
     /// </summary>
     public string[] Failures() => Decisions.Where(d => !d.Allowed && d.Method != WebSocket)
         .Select(d => $"{d.Method} {d.Host}{d.Path}: {d.Reason}").Distinct().ToArray();
+
+    internal bool AdmittedInference => Decisions.Any(d => d is { Allowed: true, Method: "POST", Path: "/responses" });
 
     /// <summary>Returns the offered tool names and a refusal reason, or null when the request may be forwarded.</summary>
     internal static (string Tools, string? Refusal) Inspect(

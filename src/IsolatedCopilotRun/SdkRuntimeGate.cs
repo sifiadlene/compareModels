@@ -19,9 +19,9 @@ internal static class SdkRuntimeGate
     private const int Protocol = 4;
     private const string ArchiveName = $"github-copilot-{RuntimeVersion}-linux-x64.tgz";
     private const string ArchiveSha256 = "1024a7b2e52576173bb07773a19078d38500110f46d72ec6b167de18020f9e03";
-    private const string GitHubTokenVariable = "COPILOT_GITHUB_TOKEN";
+    internal const string GitHubTokenVariable = "COPILOT_GITHUB_TOKEN";
     private const int InvalidConnectionToken = -32002;
-    private static readonly string[] ToolNames = ["bash", "create", "edit", "glob", "grep", "view"];
+    internal static readonly string[] ToolNames = ["bash", "create", "edit", "glob", "grep", "view"];
 
     /// <summary>
     /// Exact Copilot service hostnames the authenticated agent may reach through the proxy (CONNECT on 443, resolved on
@@ -49,6 +49,9 @@ internal static class SdkRuntimeGate
     private static string NewSecret(string prefix) =>
         prefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(24));
 
+    internal static bool IsConfiguredCredential(string? value) =>
+        value is { Length: >= 8 } && !value.Any(char.IsWhiteSpace) && !value.Any(char.IsControl);
+
     private static async Task<int> RunCoreAsync(CancellationToken cancellationToken, string? model, bool live)
     {
         string? githubToken = model is null ? null : Environment.GetEnvironmentVariable(GitHubTokenVariable);
@@ -62,7 +65,7 @@ internal static class SdkRuntimeGate
                 return 2;
             }
 
-            if (string.IsNullOrWhiteSpace(githubToken) || githubToken.Length < 8 || githubToken.Any(char.IsWhiteSpace))
+            if (!IsConfiguredCredential(githubToken))
             {
                 Console.Error.WriteLine($"Blocked: configure a valid {GitHubTokenVariable} for this process.");
                 return 2;
@@ -176,15 +179,23 @@ internal static class SdkRuntimeGate
         return report["outcome"]!.GetValue<string>() == "Passed" ? 0 : 1;
     }
 
-    internal static async Task<PreparedImage> PrepareImageAsync(string directory, CancellationToken cancellationToken)
+    internal static async Task<PreparedImage> PrepareImageAsync(string directory, CancellationToken cancellationToken,
+        bool comparison = false, bool cacheOnly = false)
     {
         Directory.CreateDirectory(directory);
-        string archivePath = Path.Combine(directory, ArchiveName);
-        using (var http = new HttpClient())
-        await using (var source = await http.GetStreamAsync(
-            $"https://github.com/github/copilot-cli/releases/download/v{RuntimeVersion}/{ArchiveName}", cancellationToken))
-        await using (var target = File.Create(archivePath))
+        string bundled = Path.Combine(RunImages.CacheDirectory, ArchiveName);
+        bool cached = comparison && File.Exists(bundled);
+        string archivePath = cached ? bundled : Path.Combine(directory, ArchiveName);
+        if (!cached)
         {
+            if (cacheOnly)
+            {
+                throw new FileNotFoundException("The pinned Comparison agent archive is not prepared.");
+            }
+            using var http = new HttpClient();
+            await using var source = await http.GetStreamAsync(
+                $"https://github.com/github/copilot-cli/releases/download/v{RuntimeVersion}/{ArchiveName}", cancellationToken);
+            await using var target = File.Create(archivePath);
             await source.CopyToAsync(target, cancellationToken);
         }
 
@@ -221,9 +232,43 @@ internal static class SdkRuntimeGate
         }
 
         string images = Path.Combine(AppContext.BaseDirectory, "images");
-        return await RunImages.PrepareAsync("sdk-agent.Dockerfile",
+        var prepared = await RunImages.PrepareAsync("sdk-agent.Dockerfile",
             [runtime, library, Path.Combine(images, "start-runtime"), Path.Combine(images, "drop-workload"), Path.Combine(images, "check-state")],
-            "", "comparemodels-sdk-agent", Console.WriteLine, cancellationToken, runImageDirectory: directory);
+            "", "comparemodels-sdk-agent", comparison ? _ => { } : Console.WriteLine, cancellationToken,
+            runImageDirectory: comparison ? null : directory, cacheOnly: cacheOnly);
+        if (comparison && !cached)
+        {
+            File.Move(archivePath, bundled);
+        }
+        return prepared;
+    }
+
+    internal static async Task VerifyComparisonSessionAsync(RunPaths paths, PreparedImage agentImage, MxcExecutor executor,
+        string credential, string model, EvidenceStore evidence, JsonObject report, RunLedger ledger,
+        CancellationToken cancellationToken, Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit = null)
+    {
+        string sdk = typeof(CopilotClient).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "";
+        report["sdk"] = sdk;
+        string connectionToken = NewSecret("conn");
+        evidence.AddSecret(connectionToken);
+        report["executorPrivilege"] = await IsolationChecks.VerifyExecutorAsync(executor, cancellationToken);
+        report["taskNetwork"] = await VerifyTaskNetworkAsync(executor, cancellationToken);
+        var definitions = CreateToolDefinitions(HostToolHandlers.ForExecutor(executor, evidence));
+        await VerifyInAgentAsync(paths, agentImage, executor, sdk, connectionToken, evidence, report, definitions,
+            cancellationToken, model, credential, null, ledger, comparison: true, submit: submit);
+    }
+
+    private static async Task<JsonObject> VerifyTaskNetworkAsync(MxcExecutor executor, CancellationToken token)
+    {
+        var probe = await executor.WorkloadProbeAsync(TaskNetworkProbe(await ResolveServiceAddressAsync(token)), token);
+        if (probe.ExitCode != 0)
+        {
+            throw new InvalidOperationException("The Task network probe did not complete.");
+        }
+        return VerifyObservations(probe.Output, "Task executor",
+            new Dictionary<string, string> { ["task_proxy_env"] = "", ["task_default_routes"] = "0", ["task_ipv6_addresses"] = "0" },
+            ["task_direct_service", "task_direct_public", "task_direct_ipv6", "task_dns"]);
     }
 
     private static async Task VerifyInContainersAsync(
@@ -245,11 +290,7 @@ internal static class SdkRuntimeGate
             }
             if (model is not null)
             {
-                var probe = await executor.WorkloadProbeAsync(
-                    TaskNetworkProbe(await ResolveServiceAddressAsync(cancellationToken)), cancellationToken);
-                report["taskNetwork"] = VerifyObservations(probe.Output, "Task executor",
-                    new Dictionary<string, string> { ["task_proxy_env"] = "", ["task_default_routes"] = "0", ["task_ipv6_addresses"] = "0" },
-                    ["task_direct_service", "task_direct_public", "task_direct_ipv6", "task_dns"]);
+                report["taskNetwork"] = await VerifyTaskNetworkAsync(executor, cancellationToken);
             }
             var handlers = HostToolHandlers.ForExecutor(executor, evidence);
             var definitions = CreateToolDefinitions(handlers);
@@ -361,7 +402,8 @@ internal static class SdkRuntimeGate
     private static async Task VerifyInAgentAsync(
         RunPaths paths, PreparedImage image, MxcExecutor executor, string? sdk, string connectionToken, EvidenceStore evidence,
         JsonObject report, AIFunction[] definitions, CancellationToken cancellationToken, string? model, string? githubToken,
-        SdkSlugifyRun? run, RunLedger ledger)
+        SdkSlugifyRun? run, RunLedger ledger, bool comparison = false,
+        Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit = null)
     {
         // The credential-free agent needs no endpoint; TEST-NET-1 is unroutable, so the proxy permits nothing reachable.
         // With a credential, the agent may also CONNECT to the pinned Copilot service hosts, resolved on the host.
@@ -374,7 +416,7 @@ internal static class SdkRuntimeGate
               "service hosts; model requests leave only from the host inference guard";
         report["agentTransport"] = "stdio relay to a single-accept loopback listener; no port mapping";
         string storage = paths.SessionStorage("agent");
-        TimeSpan lifetime = TimeSpan.FromMinutes(run is null ? 10 : run.RunTimeoutMinutes + 10);
+        TimeSpan lifetime = TimeSpan.FromMinutes(submit is not null ? 15 : run is null ? 10 : run.RunTimeoutMinutes + 10);
         string probe = services is null ? "" : ServiceNetworkProbe(await ResolveServiceAddressAsync(cancellationToken));
         try
         {
@@ -389,9 +431,14 @@ internal static class SdkRuntimeGate
                 {
                     report["serviceNetwork"] = VerifyObservations(agent.Diagnostics, "Agent service",
                         ServiceExpectations(), ServiceRefusals);
+                    if (comparison)
+                    {
+                        VerifyServiceDecisions(proxy.Decisions);
+                    }
                 }
                 report["runtimeProcessVisibility"] = await IsolationChecks.VerifyProcessVisibilityAsync(executor, cancellationToken);
-                await VerifySessionAsync(agent.Port, sdk, connectionToken, evidence, report, definitions, cancellationToken, model, run);
+                await VerifySessionAsync(agent.Port, sdk, connectionToken, evidence, report, definitions, cancellationToken,
+                    model, run, comparison, submit);
                 if (model is not null)
                 {
                     report["stage"] = "AgentCleanup";
@@ -443,15 +490,16 @@ internal static class SdkRuntimeGate
 #pragma warning disable MCPSDK001 // The pinned SDK's actual initialized tool metadata is evaluation-only.
     private static async Task VerifySessionAsync(
         int port, string? sdk, string connectionToken, EvidenceStore evidence, JsonObject report,
-        AIFunction[] definitions, CancellationToken cancellationToken, string? model, SdkSlugifyRun? run)
+        AIFunction[] definitions, CancellationToken cancellationToken, string? model, SdkSlugifyRun? run,
+        bool comparison, Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
         var token = timeout.Token;
-        var guard = new InferenceGuard(InferenceHost, ToolNames);
+        var guard = new InferenceGuard(InferenceHost, ToolNames, comparison);
         try
         {
-            await VerifyClientAsync(port, sdk, connectionToken, evidence, report, definitions, token, model, run, guard);
+            await VerifyClientAsync(port, sdk, connectionToken, evidence, report, definitions, token, model, run, guard, submit);
         }
         finally
         {
@@ -466,7 +514,8 @@ internal static class SdkRuntimeGate
 
     private static async Task VerifyClientAsync(
         int port, string? sdk, string connectionToken, EvidenceStore evidence, JsonObject report,
-        AIFunction[] definitions, CancellationToken token, string? model, SdkSlugifyRun? run, InferenceGuard guard)
+        AIFunction[] definitions, CancellationToken token, string? model, SdkSlugifyRun? run, InferenceGuard guard,
+        Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit)
     {
         await using var client = new CopilotClient(new()
         {
@@ -493,7 +542,7 @@ internal static class SdkRuntimeGate
             report["authentication"] = "Absent";
         }
 
-        var usage = new SdkUsageEvidence(evidence, run is null ? null : model);
+        var usage = new SdkUsageEvidence(evidence, run is null && submit is null ? null : model, retainRaw: submit is null);
         var descriptions = definitions.ToDictionary(tool => tool.Name, tool => tool.Description, StringComparer.Ordinal);
         await using (var session = await client.CreateSessionAsync(CreateSessionOptions(evidence, usage, definitions, model), token))
         {
@@ -581,14 +630,28 @@ internal static class SdkRuntimeGate
                 report["sessionPolicy"] = sessionPolicy;
             }
             token.ThrowIfCancellationRequested();
-            if (run is not null)
+            if (submit is not null)
+            {
+                usage.ThrowIfFailed();
+                if (usage.ModelCalls != 0 || guard.Failures().Length != 0)
+                {
+                    throw new InvalidOperationException("The Comparison session attempted an unexpected request before submission.");
+                }
+                report["stage"] = "Run";
+                await submit(session, usage, guard);
+            }
+            else if (run is not null)
             {
                 await run.ExecuteAsync(session, model!, descriptions.Keys);
             }
         }
 
         usage.ThrowIfFailed();
-        if (run is null)
+        if (submit is not null && usage.ModelObservation().Contradicted)
+        {
+            throw new InvalidOperationException("The observed model does not match the fixed Comparison strategy.");
+        }
+        if (run is null && submit is null)
         {
             if (usage.ModelCalls != 0)
             {

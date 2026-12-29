@@ -1,0 +1,185 @@
+using System.Diagnostics;
+using System.Text;
+using ComparisonCore;
+using Microsoft.Copilot;
+
+namespace IsolatedCopilotRun;
+
+public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunExecutor, IRunEvaluator
+{
+    public async Task<ExecutionResult> ExecuteAsync(ExecutionRequest request, CancellationToken cancellationToken)
+    {
+        ExecutionResult? agent = null;
+        SdkUsageEvidence? usage = null;
+        RunArtifacts? artifacts = null;
+        byte[]? archive = null;
+        string? candidateIdentity = null;
+        string? captureFailure = null;
+        try
+        {
+            if (request.Timeout != TimeSpan.FromMinutes(10))
+            {
+                throw new ComparisonBlockedException("The verified Run requires a ten-minute limit.");
+            }
+            var inputs = await preflight.RecheckAsync(request.RepositoryPath, request.StartingCommit, request.BaselineIdentity,
+                request.PreparedEnvironment, request.AgentEnvironment, request.Configuration, cancellationToken);
+            await preflight.WithVerifiedSessionAsync(request.RunId, inputs.TaskImage, inputs.AgentImage, inputs.WslVersion, inputs.Snapshot,
+                async (session, collected, guard) =>
+                {
+                    usage = collected;
+                    agent = await SubmitAsync(session, guard, request, cancellationToken);
+                },
+                cancellationToken, async (executor, evidence, token) =>
+                {
+                    if (token.IsCancellationRequested || agent is null or { Outcome: RunOutcome.Cancelled })
+                    {
+                        return;
+                    }
+                    try
+                    {
+                        await executor.KillWorkloadAsync();
+                        var candidate = await ComparisonSnapshot.FromArchiveAsync(
+                            await executor.CaptureAsync(token, ComparisonSnapshot.MaxTarSize), token, inputs.Snapshot);
+                        if (candidate.Files.Values.Any(
+                            file => evidence.ContainsSecret(Encoding.UTF8.GetString(file.Content))))
+                        {
+                            throw new SecretLeakException("candidate");
+                        }
+                        string patch = await ComparisonPatch.CreateAsync(inputs.Snapshot, candidate, token);
+                        if (evidence.ContainsSecret(patch))
+                        {
+                            throw new SecretLeakException("candidate");
+                        }
+                        archive = candidate.ToArchive();
+                        candidateIdentity = candidate.GetIdentity();
+                        artifacts = new(patch);
+                    }
+                    catch (Exception exception) when (ComparisonPreflight.IsInfrastructure(exception)
+                        || exception is InvalidDataException or DecoderFallbackException)
+                    {
+                        captureFailure = $"Candidate capture or diff is unavailable ({exception.GetType().Name}).";
+                    }
+                });
+            if (agent is null)
+            {
+                throw new RunInfrastructureException("The approved Run did not reach submission.", CleanupStatus.Verified);
+            }
+            return agent with
+            {
+                Usage = usage?.ReportedCounts(),
+                RuntimeUsage = usage?.ReportedUnits(),
+                Cleanup = CleanupStatus.Verified,
+                Artifacts = artifacts,
+                CandidateIdentity = candidateIdentity,
+                CandidateArchive = archive,
+                Diagnostic = Join(agent.Diagnostic, captureFailure)
+            };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return new(RunOutcome.Cancelled, Usage: usage?.ReportedCounts(), Timing: agent?.Timing,
+                RuntimeUsage: usage?.ReportedUnits(), Cleanup: CleanupStatus.Verified);
+        }
+        catch (RunInfrastructureException exception)
+        {
+            return new(agent?.Outcome ?? (cancellationToken.IsCancellationRequested ? RunOutcome.Cancelled : RunOutcome.Error),
+                Usage: usage?.ReportedCounts(), Timing: agent?.Timing, RuntimeUsage: usage?.ReportedUnits(),
+                Cleanup: exception.Cleanup, Diagnostic: Join(agent?.Diagnostic, exception.Message));
+        }
+        catch (Exception exception) when (exception is ComparisonBlockedException || ComparisonPreflight.IsInfrastructure(exception))
+        {
+            return new(RunOutcome.Error, Timing: agent?.Timing, Cleanup: CleanupStatus.Verified,
+                Diagnostic: $"The approved Run could not start ({exception.GetType().Name}).");
+        }
+    }
+
+    public async Task<IReadOnlyList<CommandReport>> EvaluateAsync(EvaluationRequest request, CancellationToken cancellationToken)
+    {
+        if (request.CandidateIdentity is not { } identity || request.CandidateArchive is not { } archive)
+        {
+            throw new RunInfrastructureException("The protected Evaluation has no verified candidate snapshot.");
+        }
+        try
+        {
+            var candidate = await ComparisonSnapshot.FromArchiveAsync(archive.ToArray(), cancellationToken);
+            var image = await ComparisonPreflight.LoadTaskImageAsync(request.Task.PreparedEnvironment, cancellationToken);
+            return [await ProtectedLineEvaluation.EvaluateAsync(image, candidate, identity, request.Task.Checks.Single(), cancellationToken)];
+        }
+        catch (RunInfrastructureException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (ComparisonPreflight.IsInfrastructure(exception) || exception is ComparisonBlockedException
+            or InvalidDataException)
+        {
+            throw new RunInfrastructureException($"The protected Evaluation could not run ({exception.GetType().Name}).");
+        }
+    }
+
+    private static async Task<ExecutionResult> SubmitAsync(CopilotSession session, InferenceGuard guard,
+        ExecutionRequest request, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(request.Timeout);
+        deadline.Token.ThrowIfCancellationRequested();
+        long started = Stopwatch.GetTimestamp();
+        AssistantMessageEvent? reply;
+        try
+        {
+            guard.AllowInference(true);
+            reply = await session.SendAndWaitAsync(request.Prompt, request.Timeout, deadline.Token).WaitAsync(deadline.Token);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException || ComparisonPreflight.IsInfrastructure(exception))
+        {
+            var timing = new RunTiming(AgentElapsed: Stopwatch.GetElapsedTime(started));
+            guard.AllowInference(false);
+            string abort = await AbortAsync(session);
+            var outcome = cancellationToken.IsCancellationRequested ? RunOutcome.Cancelled
+                : deadline.IsCancellationRequested || exception is TimeoutException ? RunOutcome.TimedOut : RunOutcome.Error;
+            return new(outcome, Timing: timing, Diagnostic: $"Agent attempt ended ({exception.GetType().Name}); abort {abort}.");
+        }
+        finally
+        {
+            guard.AllowInference(false);
+        }
+        var elapsed = new RunTiming(AgentElapsed: Stopwatch.GetElapsedTime(started));
+        using var audit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        audit.CancelAfter(TimeSpan.FromSeconds(20));
+        try
+        {
+            var events = await session.GetEventsAsync(audit.Token);
+            var tools = SdkRuntimeGate.ToolNames;
+            if (guard.AdmittedInference && reply is not null
+                && SdkSlugifyRun.ObserveTurn(events, reply, request.Prompt, ComparisonPreflight.ModelId, tools, [])
+                    is { Terminal: true, ModelMismatch: false }
+                && SdkSlugifyRun.CountProviderHostedTools(events) == 0 && SdkSlugifyRun.CountNonHostToolRequests(events, tools) == 0)
+            {
+                return new(RunOutcome.Finished, Timing: elapsed);
+            }
+            return new(RunOutcome.Error, Timing: elapsed, Diagnostic: "The terminal response or tool and model restrictions were not verified.");
+        }
+        catch (Exception exception) when (exception is OperationCanceledException || ComparisonPreflight.IsInfrastructure(exception))
+        {
+            return new(cancellationToken.IsCancellationRequested ? RunOutcome.Cancelled : RunOutcome.Error,
+                Timing: elapsed, Diagnostic: "The agent turn could not be audited.");
+        }
+    }
+
+    private static async Task<string> AbortAsync(CopilotSession session)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try
+        {
+#pragma warning disable MCPSDK001
+            return (await session.Rpc.AbortAsync(cancellationToken: timeout.Token).WaitAsync(timeout.Token)).Success
+                ? "acknowledged" : "rejected";
+#pragma warning restore MCPSDK001
+        }
+        catch (Exception exception) when (exception is OperationCanceledException || ComparisonPreflight.IsInfrastructure(exception))
+        {
+            return "unverified";
+        }
+    }
+
+    private static string? Join(string? first, string? second) => first is null ? second : second is null ? first : $"{first} {second}";
+}

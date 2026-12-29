@@ -11,9 +11,12 @@ approved version-one product scope is described in
 Comparison core and controlled experiments for Windows/WSL container behavior,
 Copilot SDK connectivity, Linux workload privilege dropping, and a bounded
 isolated Copilot coding Run with protected Evaluation. The core schedules and
-persists repeated Runs but is not connected to a production runtime. The
-controlled proofs do not establish that arbitrary untrusted coding work is
-safely isolated.
+persists repeated Runs. A separate one-Run WinUI app checks pinned inputs,
+runs a protected baseline, and uses the guarded Enterprise profile from
+[#70](https://github.com/sifiadlene/compareModels/issues/70). One separately
+approved WinUI smoke passed protected Evaluation and reopened the same saved
+result after cleanup. The controlled proofs do not establish that arbitrary
+untrusted coding work is safely isolated.
 
 Canonical product vocabulary is in the root [glossary](../GLOSSARY.md).
 
@@ -23,13 +26,14 @@ Canonical product vocabulary is in the root [glossary](../GLOSSARY.md).
 | --- | --- |
 | `src/ComparisonCore` | Platform-neutral public workflow for declaring a Comparison, scheduling Runs through injected adapters, and inspecting retained outcomes and artifacts. SQLite stores snapshots and results; reopening the history marks unfinished Runs interrupted without retrying them. |
 | `src/ComparisonCore.Tests` | Tests the public workflow with controlled adapters and temporary SQLite and artifact storage. No live SDK, WSL, or WinUI dependency. |
+| `src/CompareModels.WinUI` | One-Run setup and local history. Preflight verifies a pinned Git commit, a protected Python check, and the fixed Enterprise strategy without submitting a prompt. |
 | `src/WslContainerFeasibility.WinUI` | WinUI 3 desktop interface for checking WSL container prerequisites, running the controlled fixture, viewing progress and JSON evidence location, cancelling, and waiting for cleanup when closing. |
 | `src/WslContainerFeasibility.Core` | Shared Windows-targeted implementation. `WslFixtureRunner` checks the container setup and synthetic boundaries; `WslPortForwardingRunner` probes Windows forwarding. `WslProtectedEvaluationRunner` separately evaluates fixed synthetic changes with a protected check and retains local evidence. |
 | `src/WslContainerFeasibility` | Console feasibility harness. The default path runs additional boundary and cleanup checks. `--fixture` runs the UI fixture, `--port-forwarding` runs the forwarding probe, and `--protected-evaluation` runs one fixed Evaluation sample. |
 | `src/WslContainerFeasibility.Tests` | xUnit coverage that uses the native Windows WSL Containers API for fixture, boundary, forwarding, protected Evaluation, cancellation/timeout, cleanup, and non-root spike tests. These integration tests require the Windows/WSL prerequisites and may pull pinned images. |
 | `src/CopilotHeadlessFeasibility` | Separate .NET console experiment using the official Copilot SDK to connect to a headless Copilot CLI, inspect SDK/runtime compatibility, and initialize a restricted tool configuration with a non-executing MCP stub. It sends no prompt and performs no inference. |
 | `src/CopilotHeadlessFeasibility.Tests` | Tests the headless server connection-token behavior and the SDK/tool initialization experiment. The live test requires a separately supplied, verified CLI binary and is not part of the WSL test suite. |
-| `src/IsolatedCopilotRun` | SDK 2 console harness for the bounded `slugify` Run: model discovery, synthetic gate, billable confirmation, separate MXC WSLc agent and executor workloads (allowlist proxy, stdio relay, no port mapping), host-owned tools, local evidence, and protected Evaluation. |
+| `src/IsolatedCopilotRun` | SDK 2 console harness for the bounded `slugify` Run and shared WSLc primitives for WinUI preflight, guarded execution, candidate capture, and protected Evaluation. The desktop does not launch the console fixture or use it as an execution fallback. |
 | `src/IsolatedCopilotRun.Tests` | Focused SDK 2 permission, host-tool, MCP, evidence, and missing-telemetry checks; opt-in MXC WSLc integration coverage exercises executor network and credential isolation, the agent's proxy scope, and protected Evaluation. |
 | `src/NonRootSpike` | Test-only Debian image recipe and Linux probes for workload privilege dropping. It is exercised by a WSL integration test using an externally built image. The test image intentionally contains unsafe privilege-escalation controls; it is not a Task image or production base image. |
 

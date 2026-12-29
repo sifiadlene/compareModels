@@ -17,12 +17,12 @@ public static class RunImages
 
     internal static Task<PreparedImage> PrepareTaskImageAsync(
         string packages, string repository, Action<string> log, CancellationToken cancellationToken,
-        string? runImageDirectory = null)
+        string? runImageDirectory = null, bool cacheOnly = false)
     {
         string images = Path.Combine(AppContext.BaseDirectory, "images");
         return PrepareAsync("executor.Dockerfile",
             [.. new[] { "drop-workload", "check-state", "confine-workspace" }.Select(file => Path.Combine(images, file))],
-            packages, repository, log, cancellationToken, runImageDirectory);
+            packages, repository, log, cancellationToken, runImageDirectory, cacheOnly);
     }
 
     public static async Task<PreparedImage> PrepareAsync(
@@ -32,7 +32,8 @@ public static class RunImages
         string repository,
         Action<string> log,
         CancellationToken cancellationToken,
-        string? runImageDirectory = null)
+        string? runImageDirectory = null,
+        bool cacheOnly = false)
     {
         string imagesDirectory = Path.Combine(AppContext.BaseDirectory, "images");
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -58,6 +59,10 @@ public static class RunImages
                 log($"Reusing cached image {tag}.");
                 return new(tag, (await File.ReadAllTextAsync(idPath, cancellationToken)).Trim(), tarPath,
                     await HashFileAsync(tarPath, cancellationToken));
+            }
+            if (cacheOnly)
+            {
+                throw new FileNotFoundException("The required prepared Task image is not in the app cache.");
             }
 
             Directory.CreateDirectory(outputDirectory);

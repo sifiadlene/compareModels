@@ -59,6 +59,149 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Assert.Equal(4, dispatches);
     }
 
+    [Theory]
+    [InlineData("A prepared image is missing.")]
+    [InlineData("Blocked task networking could not be verified.")]
+    [InlineData("The acceptance command could not launch.")]
+    public async Task PreflightRefusalCannotCreateAnApprovableRun(string reason)
+    {
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation,
+            new Preflight(_ => throw new ComparisonBlockedException(reason)));
+
+        var failure = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareSingleRunAsync(Draft));
+        Assert.Equal(reason, failure.Message);
+        Assert.Empty(workflow.GetComparisons());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DiscardedOrReplacedReviewNeverDispatches(bool replace)
+    {
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(Prepare));
+        var first = await workflow.PrepareSingleRunAsync(Draft);
+        if (replace)
+        {
+            await workflow.PrepareSingleRunAsync(Draft with { Prompt = "Edited after review" });
+        }
+        else
+        {
+            workflow.DiscardSingleRunReview();
+        }
+
+        await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.ExecuteAsync(first.Id, 1));
+        Assert.Empty(workflow.GetRuns(first.Id));
+    }
+
+    [Fact]
+    public async Task FailedLatePreflightInvalidatesTheReviewEvenIfReadinessReturns()
+    {
+        bool ready = false;
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation,
+            new Preflight(Prepare, _ =>
+            {
+                if (!ready)
+                {
+                    throw new ComparisonBlockedException("The prepared image identity changed.");
+                }
+            }));
+        var comparison = await workflow.PrepareSingleRunAsync(Draft);
+        await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.ExecuteAsync(comparison.Id, 1));
+        ready = true;
+        await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.ExecuteAsync(comparison.Id, 1));
+        Assert.Empty(workflow.GetRuns(comparison.Id));
+    }
+
+    [Fact]
+    public async Task ApprovedSingleRunUsesPinnedInputsAndReopensDifferentAgentAndCheckOutcomes()
+    {
+        Guid id;
+        string? staging = null;
+        int dispatches = 0;
+        byte[] archive = "exact candidate"u8.ToArray();
+        var executor = new Executor((request, _) =>
+        {
+            dispatches++;
+            Assert.Equal("pinned-commit", request.StartingCommit);
+            Assert.Equal(Draft.RepositoryPath, request.RepositoryPath);
+            Assert.Equal("pinned-baseline", request.BaselineIdentity);
+            Assert.Equal("fixture-model", request.Configuration.Strategy.ModelId);
+            staging = Directory.CreateDirectory(Path.Combine(_history, "disposable-work")).FullName;
+            File.WriteAllText(Path.Combine(staging, "work.txt"), "staged change");
+            var patch = File.ReadAllText(Path.Combine(staging, "work.txt"));
+            Directory.Delete(staging, recursive: true);
+            return Task.FromResult(new ExecutionResult(RunOutcome.Finished, Artifacts: new(patch),
+                Timing: new(AgentElapsed: TimeSpan.FromSeconds(3)), Cleanup: CleanupStatus.Verified,
+                CandidateIdentity: "candidate", CandidateArchive: archive));
+        });
+        using (var workflow = new ComparisonWorkflow(_history, executor, Evaluate(request =>
+        {
+            Assert.Equal("candidate", request.CandidateIdentity);
+            Assert.Equal(archive, request.CandidateArchive?.ToArray());
+            Assert.Equal("staged change", request.CodePatch);
+            return [new("acceptance", 1)];
+        }), new Preflight(Prepare)))
+        {
+            var comparison = await workflow.PrepareSingleRunAsync(Draft);
+            id = comparison.Id;
+            Assert.Equal(1, comparison.PlannedRunCount);
+            Assert.Equal(0, dispatches);
+            await workflow.ExecuteAsync(id, confirmedRunCount: 1);
+            await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.ExecuteAsync(id, 1));
+        }
+
+        using var reopened = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
+        Assert.Equal(1, dispatches);
+        Assert.False(Directory.Exists(staging));
+        var saved = Assert.Single(reopened.GetComparisons());
+        Assert.True(saved.RequiresPreflight);
+        Assert.Equal(Draft.AcceptanceArguments, Assert.Single(Assert.Single(saved.Tasks).Checks).Arguments, StringComparer.Ordinal);
+        var run = Assert.Single(reopened.GetRuns(id));
+        Assert.Equal(RunOutcome.Finished, run.AgentOutcome);
+        Assert.Equal(CleanupStatus.Verified, run.Cleanup);
+        Assert.Equal(Correctness.Failed, run.Evaluation?.Correctness);
+        Assert.Null(run.Usage);
+        Assert.Equal(TimeSpan.FromSeconds(3), run.Timing?.AgentElapsed);
+        Assert.Equal("staged change", reopened.GetArtifacts(run.Id).CodePatch);
+        await Assert.ThrowsAsync<ComparisonBlockedException>(() => reopened.ExecuteAsync(id, 1));
+    }
+
+    [Fact]
+    public async Task CancelledSingleRunRetainsEvidenceWithoutStartingEvaluation()
+    {
+        using var workflow = new ComparisonWorkflow(_history, Returns(new(RunOutcome.Cancelled,
+            Artifacts: new("partial diff"), Cleanup: CleanupStatus.Verified, CandidateIdentity: "partial")),
+            NoEvaluation, new Preflight(Prepare));
+        var comparison = await workflow.PrepareSingleRunAsync(Draft);
+        await workflow.ExecuteAsync(comparison.Id, 1);
+
+        var recorded = Assert.Single(workflow.GetRuns(comparison.Id));
+        Assert.Equal(RunOutcome.Cancelled, recorded.Outcome);
+        Assert.Null(recorded.Evaluation);
+        Assert.Equal("partial diff", workflow.GetArtifacts(recorded.Id).CodePatch);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FinishedSingleRunRequiresCandidateArchiveAndVerifiedCleanup(bool hasArchive)
+    {
+        using var workflow = new ComparisonWorkflow(_history, Returns(new(RunOutcome.Finished,
+            Artifacts: new("diff"), Cleanup: hasArchive ? CleanupStatus.Unverified : CleanupStatus.Verified,
+            Diagnostic: hasArchive ? "Release was not verified." : null,
+            CandidateIdentity: "candidate", CandidateArchive: hasArchive ? "archive"u8.ToArray() : (ReadOnlyMemory<byte>?)null)),
+            NoEvaluation, new Preflight(Prepare));
+        var comparison = await workflow.PrepareSingleRunAsync(Draft);
+        await workflow.ExecuteAsync(comparison.Id, 1);
+
+        var run = Assert.Single(workflow.GetRuns(comparison.Id));
+        Assert.Equal(RunOutcome.Finished, run.AgentOutcome);
+        Assert.Equal(RunOutcome.Error, run.Outcome);
+        Assert.Null(run.Evaluation);
+        Assert.Contains(hasArchive ? "Release was not verified" : "verified candidate", run.Diagnostic);
+        Assert.Equal(hasArchive ? null : "diff", workflow.GetArtifacts(run.Id).CodePatch);
+    }
+
     [Fact]
     public async Task PersistsDeclaredInputsAndEvaluationApartFromAgentOutcome()
     {
@@ -104,7 +247,8 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Guid id;
         Guid runId = Guid.Empty;
         using (var workflow = new ComparisonWorkflow(_history,
-            Returns(new(RunOutcome.Finished, new(InputTokens: 12, IsPartial: true), new("", "checkpoint"))),
+            Returns(new(RunOutcome.Finished, new(InputTokens: 12, IsPartial: true), new("", "checkpoint"),
+                Cleanup: CleanupStatus.Verified, CandidateIdentity: "candidate", CandidateArchive: "archive"u8.ToArray())),
             Evaluate(request =>
             {
                 runId = request.RunId;
@@ -113,9 +257,9 @@ public sealed class ComparisonWorkflowTests : IDisposable
                     using var secondOwner = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
                 });
                 throw new IOException("Simulate a host failure before Evaluation completes.");
-            })))
+            }), new Preflight(Prepare)))
         {
-            var comparison = workflow.CreateComparison([NewTask("t", new AcceptanceCheck("check", "test"))], [Config("a"), Config("b")]);
+            var comparison = await workflow.PrepareSingleRunAsync(Draft);
             id = comparison.Id;
             await Assert.ThrowsAsync<IOException>(() => workflow.ExecuteAsync(id, comparison.PlannedRunCount));
             Assert.Equal(RunOutcome.InProgress, Assert.Single(workflow.GetRuns(id)).Outcome);
@@ -126,10 +270,52 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Assert.Equal(runId, recovered.Id);
         Assert.Equal(RunOutcome.Interrupted, recovered.Outcome);
         Assert.Equal(RunOutcome.Finished, recovered.AgentOutcome);
+        Assert.Equal(CleanupStatus.Unverified, recovered.Cleanup);
         Assert.Equal("checkpoint", restarted.GetArtifacts(recovered.Id).Transcript);
         Assert.Equal(12, recovered.Usage?.InputTokens);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.ExecuteAsync(id, restarted.GetComparison(id).PlannedRunCount));
+        await Assert.ThrowsAsync<ComparisonBlockedException>(() => restarted.ExecuteAsync(id, restarted.GetComparison(id).PlannedRunCount));
         Assert.Single(restarted.GetRuns(id));
+    }
+
+    [Theory]
+    [InlineData(false, null, CleanupStatus.Unverified, RunOutcome.Error)]
+    [InlineData(false, CleanupStatus.Verified, CleanupStatus.Verified, RunOutcome.Error)]
+    [InlineData(true, null, CleanupStatus.Verified, RunOutcome.Finished)]
+    [InlineData(true, CleanupStatus.Unverified, CleanupStatus.Unverified, RunOutcome.Error)]
+    public async Task InfrastructureFailuresRetainTheirDiagnosticAndCleanup(bool duringEvaluation,
+        CleanupStatus? reported, CleanupStatus expectedCleanup, RunOutcome expectedOutcome)
+    {
+        const string diagnostic = "The isolated role could not finish setup.";
+        var executor = duringEvaluation
+            ? Returns(new(RunOutcome.Finished, Artifacts: new("diff"), Cleanup: CleanupStatus.Verified,
+                CandidateIdentity: "candidate", CandidateArchive: "archive"u8.ToArray()))
+            : new Executor((_, _) => throw new RunInfrastructureException(diagnostic, reported));
+        Guid id;
+        using (var workflow = new ComparisonWorkflow(_history, executor,
+            duringEvaluation ? Evaluate(_ => throw new RunInfrastructureException(diagnostic, reported)) : NoEvaluation,
+            new Preflight(Prepare)))
+        {
+            id = (await workflow.PrepareSingleRunAsync(Draft)).Id;
+            await workflow.ExecuteAsync(id, 1);
+        }
+
+        using var reopened = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
+        var run = Assert.Single(reopened.GetRuns(id));
+        Assert.Equal(expectedOutcome, run.Outcome);
+        Assert.Equal(expectedCleanup, run.Cleanup);
+        if (duringEvaluation)
+        {
+            Assert.Equal(RunOutcome.Finished, run.AgentOutcome);
+            Assert.Equal(EvaluationStatus.InfrastructureFailure, run.Evaluation?.Status);
+            Assert.Equal(diagnostic, run.Evaluation?.Diagnostic);
+            Assert.Equal("diff", reopened.GetArtifacts(run.Id).CodePatch);
+        }
+        else
+        {
+            Assert.Null(run.AgentOutcome);
+            Assert.Null(run.Evaluation);
+            Assert.Equal(diagnostic, run.Diagnostic);
+        }
     }
 
     [Fact]
@@ -373,6 +559,14 @@ public sealed class ComparisonWorkflowTests : IDisposable
 
     private static Configuration Config(string id) => new(id, new(ModelStrategyKind.Fixed, "fake-model"), ["edit"], [], []);
 
+    private static SingleRunDraft Draft => new("fixture-path", "fixture-ref", "Implement the sample", "fixture image",
+        "trusted-check", ["sample.py", "expected"], "fixture-model");
+
+    private static PreparedRun Prepare(SingleRunDraft draft) => new(
+        new("one-task", "pinned-commit", draft.Prompt, "pinned-image", TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(2),
+            [new("acceptance", draft.AcceptanceCommand, Arguments: draft.AcceptanceArguments)], draft.RepositoryPath, "pinned-baseline"),
+        new("one-configuration", new(ModelStrategyKind.Fixed, draft.ModelId), ["edit"], ["blocked"], []));
+
     private static TaskDefinition NewTask(string id, params AcceptanceCheck[] checks) =>
         new(id, $"commit-{id}", "Controlled prompt", "fixture", TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(1), [.. checks]);
 
@@ -393,5 +587,17 @@ public sealed class ComparisonWorkflowTests : IDisposable
     {
         public Task<IReadOnlyList<CommandReport>> EvaluateAsync(EvaluationRequest request, CancellationToken cancellationToken) =>
             Task.FromResult(Run(request));
+    }
+
+    private sealed record Preflight(Func<SingleRunDraft, PreparedRun> Prepare, Action<PreparedRun>? Revalidate = null) : ISingleRunPreflight
+    {
+        public Task<PreparedRun> PrepareAsync(SingleRunDraft draft, CancellationToken cancellationToken) =>
+            Task.FromResult(Prepare(draft));
+
+        public Task RevalidateAsync(PreparedRun run, CancellationToken cancellationToken)
+        {
+            Revalidate?.Invoke(run);
+            return Task.CompletedTask;
+        }
     }
 }
