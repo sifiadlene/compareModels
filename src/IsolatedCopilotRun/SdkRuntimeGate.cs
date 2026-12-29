@@ -540,9 +540,31 @@ internal static class SdkRuntimeGate
                 // Recorded, not gating: hosted web and MCP are excluded by the session tool set, the absent MCP
                 // configuration, the agent's network and the host inference guard (issue #70 design update).
                 report["stage"] = "SessionPolicy";
-                bool thirdPartyMcp = await session.Rpc.Mcp.GetThirdPartyPolicyAsync(token);
-                var flags = await session.Rpc.FeatureFlags.ReadAsync(flags: [NativeWebSearchFlag], cancellationToken: token);
-                report["sessionPolicy"] = SessionPolicy(thirdPartyMcp, flags?.Flags);
+                bool? thirdPartyMcp = null;
+                IDictionary<string, bool>? flags = null;
+                var rpcErrors = new JsonObject();
+                try
+                {
+                    thirdPartyMcp = await session.Rpc.Mcp.GetThirdPartyPolicyAsync(token);
+                }
+                catch (RemoteRpcException exception)
+                {
+                    rpcErrors["thirdPartyMcp"] = exception.ErrorCode;
+                }
+                try
+                {
+                    flags = (await session.Rpc.FeatureFlags.ReadAsync(flags: [NativeWebSearchFlag], cancellationToken: token))?.Flags;
+                }
+                catch (RemoteRpcException exception)
+                {
+                    rpcErrors["nativeWebSearch"] = exception.ErrorCode;
+                }
+                var sessionPolicy = SessionPolicy(thirdPartyMcp, flags);
+                if (rpcErrors.Count != 0)
+                {
+                    sessionPolicy["rpcErrorCodes"] = rpcErrors;
+                }
+                report["sessionPolicy"] = sessionPolicy;
             }
             token.ThrowIfCancellationRequested();
             if (run is not null)
@@ -905,10 +927,10 @@ internal static class SdkRuntimeGate
         return (policy, blocked);
     }
 
-    /// <summary>Records the session's third-party MCP policy and hosted web-search flag; an absent flag is unreadable.</summary>
-    internal static JsonObject SessionPolicy(bool thirdPartyMcp, IDictionary<string, bool>? flags) => new()
+    /// <summary>Records the session's third-party MCP policy and hosted web-search flag; an absent value is unreadable.</summary>
+    internal static JsonObject SessionPolicy(bool? thirdPartyMcp, IDictionary<string, bool>? flags) => new()
     {
-        ["thirdPartyMcp"] = thirdPartyMcp ? "Enabled" : "Disabled",
+        ["thirdPartyMcp"] = thirdPartyMcp is null ? "Unreadable" : thirdPartyMcp.Value ? "Enabled" : "Disabled",
         ["nativeWebSearch"] = flags is not null && flags.TryGetValue(NativeWebSearchFlag, out bool enabled)
             ? enabled ? "Enabled" : "Disabled" : "Unreadable"
     };

@@ -188,6 +188,7 @@ public sealed class HostControlsTests : IDisposable
         Assert.Equal("Enabled", policy["thirdPartyMcp"]!.GetValue<string>());
         Assert.Equal("Disabled", policy["nativeWebSearch"]!.GetValue<string>());
         Assert.Equal("Unreadable", SdkRuntimeGate.SessionPolicy(false, null)["nativeWebSearch"]!.GetValue<string>());
+        Assert.Equal("Unreadable", SdkRuntimeGate.SessionPolicy(null, null)["thirdPartyMcp"]!.GetValue<string>());
     }
 
     [Fact]
