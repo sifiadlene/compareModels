@@ -227,8 +227,10 @@ unsandboxed fallback.
   supported. A Configuration adds capabilities, permissions, and initial
   contextual inputs.
 * Strategy discovery reads the signed-in account's runtime catalog through the
-  pinned SDK without sending a model request. A fixed model is selectable only
-  when the account policy enables it, it supports tool calls, and the session
+  pinned SDK without sending a prompt or model request; it opens one session
+  without a model only to read the session catalog's endpoint data. A fixed
+  model is selectable only when the account policy does not disable it, it
+  states tool-call support and is not a utility model, and the session
   catalog states that it is served on `/responses`, the only inference route
   the host guard verifies; preflight admission rechecks the same route before
   every Run. Auto and Fusion are reported with the account's status but are

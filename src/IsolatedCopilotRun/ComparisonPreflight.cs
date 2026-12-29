@@ -41,7 +41,10 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
         }
     }
 
-    /// <summary>Reads the signed-in account's catalog through a verified agent workload. No session or model request is made.</summary>
+    /// <summary>
+    /// Reads the signed-in account's catalog through a verified agent workload. A session is created without a model only
+    /// to read its catalog's endpoint data; no prompt or model request is sent.
+    /// </summary>
     public async Task<ImmutableArray<StrategyAvailability>> DiscoverStrategiesAsync(CancellationToken cancellationToken)
     {
         if (!SdkRuntimeGate.IsConfiguredCredential(_credential))
