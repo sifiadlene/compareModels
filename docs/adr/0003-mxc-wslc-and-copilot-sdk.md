@@ -40,6 +40,11 @@ host isolation, network enforcement, or hard billing limits.
   relayed to an app-owned custom proxy. The proxy permits only declared
   destinations and records denied connection metadata without request
   contents or credentials.
+* Amended by issue #70: the authenticated agent alone may also `CONNECT` on
+  TCP 443 to a pinned list of exact Copilot service hostnames. The proxy
+  resolves each name on the host and connects only to a public IPv4 answer,
+  so the workload still has no DNS. Task endpoints stay IPv4 CIDR and port
+  only, and the executor and Evaluation stay network-denied.
 * Import validated image archives or use pre-warmed images so a cache miss
   cannot pull outside sandbox policy.
 * Use the .NET Microsoft Copilot SDK 2.x in Empty mode. Host the Copilot

@@ -111,6 +111,126 @@ public sealed class AllowlistProxyTests
         var buffer = new byte[1024];
         return Encoding.Latin1.GetString(buffer, 0, await stream.ReadAsync(buffer));
     }
+
+    [Fact]
+    public async Task Proxy_RefusesServiceHostsOutsideConnect443OrResolvedToNonPublicAddresses()
+    {
+        var services = new ServiceAllowlist(["api.example.test"],
+            (_, _) => Task.FromResult(new[] { IPAddress.Parse("140.82.112.6") }));
+        await using var proxy = new AllowlistProxy(EndpointAllowlist.Parse(["192.0.2.1:443"]), services);
+        await using var privateOnly = new AllowlistProxy(EndpointAllowlist.Parse(["192.0.2.1:443"]),
+            new ServiceAllowlist(["api.example.test"], (_, _) => Task.FromResult(new[] { IPAddress.Loopback })));
+
+        var unlisted = await SendAsync(proxy.ProxyUri, "CONNECT other.example.test:443 HTTP/1.1\r\n\r\n");
+        var plainHttp = await SendAsync(proxy.ProxyUri, "GET http://api.example.test:443/ HTTP/1.1\r\nHost: x\r\n\r\n");
+        var otherPort = await SendAsync(proxy.ProxyUri, "CONNECT api.example.test:80 HTTP/1.1\r\n\r\n");
+        var refused = await SendAsync(privateOnly.ProxyUri, "CONNECT api.example.test:443 HTTP/1.1\r\n\r\n");
+
+        Assert.StartsWith("HTTP/1.1 403", unlisted);
+        Assert.StartsWith("HTTP/1.1 403", plainHttp);
+        Assert.StartsWith("HTTP/1.1 403", otherPort);
+        Assert.StartsWith("HTTP/1.1 403", refused);
+        Assert.Equal(
+            [new ProxyDecision("CONNECT", "other.example.test", 443, false, "hostname-not-supported"),
+             new ProxyDecision("GET", "api.example.test", 443, false, "hostname-not-supported"),
+             new ProxyDecision("CONNECT", "api.example.test", 80, false, "hostname-not-supported")],
+            proxy.Decisions.ToArray());
+        Assert.Equal([new ProxyDecision("CONNECT", "api.example.test", 443, false, "service-resolution-refused")],
+            privateOnly.Decisions.ToArray());
+    }
+
+    [Fact]
+    public async Task Proxy_ConnectsAllowedServiceHostToTheResolvedAddress()
+    {
+        // Loopback stands in for the public service address, which the default filter would refuse.
+        var services = new ServiceAllowlist(["api.example.test"],
+            (_, _) => Task.FromResult(new[] { IPAddress.Parse("::1"), IPAddress.Loopback }), _ => true);
+        await using var proxy = new AllowlistProxy(EndpointAllowlist.Parse(["192.0.2.1:443"]), services);
+        using var upstream = new TcpListener(IPAddress.Loopback, ServiceAllowlist.Port);
+        bool listening = true;
+        try { upstream.Start(); }
+        catch (SocketException) { listening = false; }
+
+        var response = await SendAsync(proxy.ProxyUri, "CONNECT api.example.test:443 HTTP/1.1\r\n\r\n");
+
+        Assert.Equal([new ProxyDecision("CONNECT", "api.example.test", 443, true, "service-allowlisted", "127.0.0.1")],
+            proxy.Decisions.ToArray());
+        if (listening)
+        {
+            Assert.StartsWith("HTTP/1.1 200 Connection Established", response);
+            using var accepted = await upstream.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+}
+
+public sealed class ServiceAllowlistTests
+{
+    [Theory]
+    [InlineData("*.githubcopilot.com")]
+    [InlineData("API.github.com")]
+    [InlineData("api.github.com:443")]
+    [InlineData("api.github.com.")]
+    [InlineData("203.0.113.7")]
+    [InlineData("localhost")]
+    [InlineData("-api.github.com")]
+    public void Constructor_RejectsInexactHosts(string host)
+    {
+        Assert.Throws<FormatException>(() => new ServiceAllowlist([host]));
+    }
+
+    [Fact]
+    public void Contains_MatchesExactHostOnPort443Only()
+    {
+        var services = new ServiceAllowlist(["api.github.com"]);
+
+        Assert.True(services.Contains("api.github.com", 443));
+        Assert.False(services.Contains("api.github.com", 80));
+        Assert.False(services.Contains("evil.api.github.com", 443));
+        Assert.False(services.Contains("API.GITHUB.COM", 443));
+    }
+
+    [Theory]
+    [InlineData("140.82.112.6", true)]
+    [InlineData("1.1.1.1", true)]
+    [InlineData("0.0.0.0", false)]
+    [InlineData("10.1.2.3", false)]
+    [InlineData("100.64.0.1", false)]
+    [InlineData("127.0.0.1", false)]
+    [InlineData("169.254.169.254", false)]
+    [InlineData("172.16.0.1", false)]
+    [InlineData("172.31.255.255", false)]
+    [InlineData("192.0.2.1", false)]
+    [InlineData("192.168.1.1", false)]
+    [InlineData("198.18.0.1", false)]
+    [InlineData("198.51.100.1", false)]
+    [InlineData("203.0.113.1", false)]
+    [InlineData("224.0.0.1", false)]
+    [InlineData("255.255.255.255", false)]
+    [InlineData("2606:4700:4700::1111", false)]
+    public void IsPublicIpv4_RefusesNonPublicAndIpv6(string address, bool expected)
+    {
+        Assert.Equal(expected, ServiceAllowlist.IsPublicIpv4(IPAddress.Parse(address)));
+    }
+
+    [Fact]
+    public async Task ResolveAsync_ReturnsFirstPublicIpv4OrReason()
+    {
+        var mixed = new ServiceAllowlist(["api.github.com"], (_, _) => Task.FromResult(new[]
+        {
+            IPAddress.Parse("2606:4700:4700::1111"), IPAddress.Parse("10.0.0.1"), IPAddress.Parse("140.82.112.6")
+        }));
+        var privateOnly = new ServiceAllowlist(["api.github.com"],
+            (_, _) => Task.FromResult(new[] { IPAddress.Parse("169.254.169.254") }));
+        var failing = new ServiceAllowlist(["api.github.com"],
+            (_, _) => Task.FromException<IPAddress[]>(new SocketException((int)SocketError.HostNotFound)));
+
+        Assert.Equal((IPAddress.Parse("140.82.112.6"), "service-allowlisted"),
+            await mixed.ResolveAsync("api.github.com", CancellationToken.None));
+        Assert.Equal(((IPAddress?)null, "service-resolution-refused"),
+            await privateOnly.ResolveAsync("api.github.com", CancellationToken.None));
+        Assert.Equal(((IPAddress?)null, "service-resolution-failed"),
+            await failing.ResolveAsync("api.github.com", CancellationToken.None));
+    }
 }
 
 /// <summary>Proves the allowlist at the MXC WSLc boundary without credentials or inference.</summary>

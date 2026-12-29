@@ -48,7 +48,20 @@ internal sealed class SdkSlugifyRun(
         report["agent"] = observed.Terminal ? "Finished" : "Unverified";
         report["runtimeExecutorDispatch"] = observed.ExecutorTool ? "Observed" : "Unverified";
         report["turnModelMismatch"] = observed.ModelMismatch;
+        report["providerHostedToolEvents"] = CountProviderHostedTools(events);
+        report["nonHostToolRequests"] = CountNonHostToolRequests(events, hostTools);
     }
+
+    /// <summary>Provider-hosted server tools (such as hosted web search) leave progress events or serverTools payloads.</summary>
+    internal static int CountProviderHostedTools(IEnumerable<SessionEvent> events) =>
+#pragma warning disable MCPSDK001 // The pinned SDK's serverTools payload is evaluation-only.
+        events.Count(item => item is AssistantServerToolProgressEvent
+            || item is AssistantMessageEvent { Data.ServerTools.Items.Length: > 0 });
+#pragma warning restore MCPSDK001
+
+    internal static int CountNonHostToolRequests(IEnumerable<SessionEvent> events, ICollection<string> hostTools) =>
+        events.OfType<AssistantMessageEvent>().SelectMany(message => message.Data.ToolRequests ?? [])
+            .Count(request => !hostTools.Contains(request.Name));
 
     internal static async Task<AssistantMessageEvent?> SubmitAsync(
         string approval, Func<CancellationToken, Task<string?>> confirm,
@@ -185,7 +198,14 @@ internal sealed class SdkSlugifyRun(
         {
             report["reason"] = "The reported model evidence was missing or contradictory.";
         }
+        else if (!OnlyHostTools(report))
+        {
+            report["reason"] = "The Run used a provider-hosted or non-host-owned tool.";
+        }
     }
+
+    private static bool OnlyHostTools(JsonObject report) => report["providerHostedToolEvents"]?.GetValue<int>() == 0
+        && report["nonHostToolRequests"]?.GetValue<int>() == 0;
 
     internal static bool RolesReleased(JsonObject report) => report["executorContainerDeleted"]?.GetValue<bool>() == true
         && report["executorSessionReleased"]?.GetValue<bool>() == true && report["agentCleanup"] is not null;
@@ -193,5 +213,5 @@ internal sealed class SdkSlugifyRun(
     internal static string Outcome(JsonObject report) => report["cleanup"]?.GetValue<string>() != "Complete" ? "Failed"
         : report["inference"]?.GetValue<string>() == "NotSent" ? "Blocked"
         : report["evaluation"]?.GetValue<string>() == "Passed"
-            && report["usage"]?.GetValue<string>() == "MatchingModelObserved" ? "Passed" : "Failed";
+            && report["usage"]?.GetValue<string>() == "MatchingModelObserved" && OnlyHostTools(report) ? "Passed" : "Failed";
 }

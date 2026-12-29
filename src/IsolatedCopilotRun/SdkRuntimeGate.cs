@@ -23,6 +23,14 @@ internal static class SdkRuntimeGate
     private const int InvalidConnectionToken = -32002;
     private static readonly string[] ToolNames = ["bash", "create", "edit", "glob", "grep", "view"];
 
+    /// <summary>
+    /// Exact Copilot service hostnames the authenticated agent may reach through the proxy (CONNECT on 443, resolved on
+    /// the host). Established by credentialed preflight for the selected Enterprise account (issue #70).
+    /// </summary>
+    internal static readonly string[] ServiceHosts = ["api.github.com", "api.enterprise.githubcopilot.com"];
+    private const string ExpectedPlan = "enterprise";
+    private const string NativeWebSearchFlag = "NATIVE_WEB_SEARCH";
+
     /// <summary>Returns null when MXC can enforce the role policies; replaced in tests.</summary>
     internal static Func<string?> UnsupportedReason { get; set; } = TaskNetworkPolicy.GetUnsupportedReason;
 
@@ -229,6 +237,14 @@ internal static class SdkRuntimeGate
                 await executor.SeedAsync(paths.Workspace, cancellationToken);
                 report["executorWorkspace"] = "In-guest; seeded through stdin";
             }
+            if (model is not null)
+            {
+                var probe = await executor.WorkloadProbeAsync(
+                    TaskNetworkProbe(await ResolveServiceAddressAsync(cancellationToken)), cancellationToken);
+                report["taskNetwork"] = VerifyObservations(probe.Output, "Task executor",
+                    new Dictionary<string, string> { ["task_proxy_env"] = "", ["task_default_routes"] = "0", ["task_ipv6_addresses"] = "0" },
+                    ["task_direct_service", "task_direct_public", "task_direct_ipv6", "task_dns"]);
+            }
             var handlers = HostToolHandlers.ForExecutor(executor, evidence);
             var definitions = CreateToolDefinitions(handlers);
             await VerifyInAgentAsync(paths, agentImage, executor, sdk, connectionToken, evidence, report, definitions,
@@ -327,29 +343,54 @@ internal static class SdkRuntimeGate
         SdkSlugifyRun? run, RunLedger ledger)
     {
         // The credential-free agent needs no endpoint; TEST-NET-1 is unroutable, so the proxy permits nothing reachable.
-        await using var proxy = new AllowlistProxy(EndpointAllowlist.Parse(["192.0.2.1:443"]));
+        // With a credential, the agent may also CONNECT to the pinned Copilot service hosts, resolved on the host.
+        var services = githubToken is null ? null : new ServiceAllowlist(ServiceHosts);
+        await using var proxy = new AllowlistProxy(EndpointAllowlist.Parse(["192.0.2.1:443"]), services);
         var network = TaskNetworkPolicy.Allowlisted(proxy.ProxyUri);
-        report["agentNetwork"] = "MXC WSLc: direct egress, ingress and host loopback denied; app-owned allowlist proxy";
+        report["agentNetwork"] = services is null
+            ? "MXC WSLc: direct egress, ingress and host loopback denied; app-owned allowlist proxy"
+            : "MXC WSLc: direct egress, ingress and host loopback denied; app-owned proxy permits only CONNECT to pinned service hosts";
         report["agentTransport"] = "stdio relay to a single-accept loopback listener; no port mapping";
         string storage = paths.SessionStorage("agent");
         TimeSpan lifetime = TimeSpan.FromMinutes(run is null ? 10 : run.RunTimeoutMinutes + 10);
-        var agent = await MxcAgent.StartAsync(image, network, $"{ledger.RunId}-agent", storage,
-            githubToken is null ? [connectionToken] : [connectionToken, githubToken], lifetime, cancellationToken, ledger);
+        string probe = services is null ? "" : ServiceNetworkProbe(await ResolveServiceAddressAsync(cancellationToken));
         try
         {
-            (report["agentPrivilege"], report["runtimeProcessPrivilege"]) = IsolationChecks.VerifyAgent(agent.Diagnostics);
-            report["agentMounts"] = new JsonArray();
-            report["runtimeProcessVisibility"] = await IsolationChecks.VerifyProcessVisibilityAsync(executor, cancellationToken);
-            await VerifySessionAsync(agent.Port, sdk, connectionToken, evidence, report, definitions, cancellationToken, model, run);
-            if (model is not null)
+            var agent = await MxcAgent.StartAsync(image, network, $"{ledger.RunId}-agent", storage,
+                githubToken is null ? [connectionToken] : [connectionToken, githubToken], lifetime, cancellationToken, ledger,
+                probe: probe);
+            try
             {
-                report["stage"] = "AgentCleanup";
+                (report["agentPrivilege"], report["runtimeProcessPrivilege"]) = IsolationChecks.VerifyAgent(agent.Diagnostics);
+                report["agentMounts"] = new JsonArray();
+                if (services is not null)
+                {
+                    report["serviceNetwork"] = VerifyObservations(agent.Diagnostics, "Agent service",
+                        ServiceHosts.Select((_, i) => ($"svc_{i}", "HTTP/1.1 200"))
+                            .Concat([("svc_port", "HTTP/1.1 403"), ("svc_unknown", "HTTP/1.1 403"), ("svc_ipv4", "HTTP/1.1 403")])
+                            .ToDictionary(),
+                        ["svc_direct_service", "svc_direct_public", "svc_direct_ipv6", "svc_dns"]);
+                }
+                report["runtimeProcessVisibility"] = await IsolationChecks.VerifyProcessVisibilityAsync(executor, cancellationToken);
+                await VerifySessionAsync(agent.Port, sdk, connectionToken, evidence, report, definitions, cancellationToken, model, run);
+                if (model is not null)
+                {
+                    report["stage"] = "AgentCleanup";
+                }
+            }
+            finally
+            {
+                await agent.DisposeAsync();
+                report["agentContainerDeleted"] = true;
             }
         }
         finally
         {
-            await agent.DisposeAsync();
-            report["agentContainerDeleted"] = true;
+            if (services is not null)
+            {
+                // Recorded even when authentication fails, so a denied service destination is visible.
+                report["serviceDestinations"] = SummarizeDecisions(proxy.Decisions);
+            }
         }
 
         if (model is null)
@@ -373,6 +414,10 @@ internal static class SdkRuntimeGate
         {
             throw new InvalidOperationException(
                 $"The credential-free agent reached the proxy for {string.Join(", ", decisions.Select(d => $"{d.Host}:{d.Port}"))}.");
+        }
+        if (services is not null)
+        {
+            VerifyServiceDecisions(decisions);
         }
     }
 
@@ -464,6 +509,19 @@ internal static class SdkRuntimeGate
                 throw new InvalidOperationException("MCP confirmation: the session reports materialized MCP servers.");
             }
             report["mcpMaterialized"] = 0;
+            if (model is not null)
+            {
+                report["stage"] = "SessionPolicy";
+                bool thirdPartyMcp = await session.Rpc.Mcp.GetThirdPartyPolicyAsync(token);
+                var flags = await session.Rpc.FeatureFlags.ReadAsync(flags: [NativeWebSearchFlag], cancellationToken: token);
+                var (policy, blocked) = SessionPolicy(thirdPartyMcp, flags?.Flags);
+                report["sessionPolicy"] = policy;
+                if (blocked is not null)
+                {
+                    report["policyBlock"] = blocked;
+                    throw new InvalidOperationException(blocked);
+                }
+            }
             token.ThrowIfCancellationRequested();
             if (run is not null)
             {
@@ -472,13 +530,18 @@ internal static class SdkRuntimeGate
         }
 
         usage.ThrowIfFailed();
-        if (model is null)
+        if (run is null)
         {
             if (usage.ModelCalls != 0)
             {
-                throw new InvalidOperationException("The credential-free gate observed a model request.");
+                throw new InvalidOperationException(model is null
+                    ? "The credential-free gate observed a model request."
+                    : "The preflight observed a model request.");
             }
             report["modelRequests"] = 0;
+        }
+        if (model is null)
+        {
             report["githubCredential"] = "Not provided";
         }
         run?.RecordUsage(usage);
@@ -494,6 +557,15 @@ internal static class SdkRuntimeGate
             throw new InvalidOperationException("The runtime did not verify the configured credential source.");
         }
         report["authentication"] = GitHubTokenVariable;
+        report["stage"] = "AccountPolicy";
+        var user = identity.AuthInfo?.CopilotUser;
+        var (policy, blocked) = AccountPolicy(user?.CopilotPlan, user?.IsMcpEnabled, user?.Endpoints?.Api);
+        report["accountPolicy"] = policy;
+        if (blocked is not null)
+        {
+            report["policyBlock"] = blocked;
+            throw new InvalidOperationException(blocked);
+        }
         report["stage"] = "ModelCatalog";
         var selected = SelectModel(await client.ListModelsAsync(token), model);
         report["modelMultiplier"] = selected.Billing?.Multiplier;
@@ -674,4 +746,149 @@ internal static class SdkRuntimeGate
 
     internal static bool IsHostOwnedToolName(string? name) =>
         name is not null && ToolNames.Contains(name, StringComparer.Ordinal);
+
+    /// <summary>A public IPv4 address of the Copilot API host, resolved on Windows, for direct-route denial probes.</summary>
+    private static async Task<string> ResolveServiceAddressAsync(CancellationToken cancellationToken)
+    {
+        var (address, reason) = await new ServiceAllowlist(ServiceHosts).ResolveAsync(ServiceHosts[^1], cancellationToken);
+        return address?.ToString() ?? throw new InvalidOperationException($"The Copilot API host could not be resolved ({reason}).");
+    }
+
+    private const string DirectProbe =
+        """direct() { timeout 5 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$2" "$3" 2>/dev/null; echo "$1=$?"; }""";
+
+    /// <summary>Executor probe, run as the workload user: no proxy, no route, no DNS, and no direct path to the service.</summary>
+    internal static string TaskNetworkProbe(string serviceAddress) => $$"""
+        {{DirectProbe}}
+        echo task_proxy_env=${http_proxy:+set}${https_proxy:+set}${HTTP_PROXY:+set}${HTTPS_PROXY:+set}
+        echo task_default_routes=$(awk 'NR>1 && $2=="00000000"' /proc/net/route | wc -l)
+        echo task_ipv6_addresses=$(grep -v ' lo$' /proc/net/if_inet6 2>/dev/null | wc -l)
+        direct task_direct_service {{serviceAddress}} 443
+        direct task_direct_public 1.1.1.1 443
+        direct task_direct_ipv6 2606:4700:4700::1111 443
+        timeout 5 getent hosts {{ServiceHosts[^1]}} >/dev/null 2>&1; echo task_dns=$?
+        """;
+
+    /// <summary>
+    /// Agent probe, run as the workload user before the session starts: each pinned service host tunnels through the
+    /// proxy; another port, an unknown name, and an IPv4 literal are refused; direct routes and DNS fail.
+    /// </summary>
+    internal static string ServiceNetworkProbe(string serviceAddress) => $$"""
+        p=${http_proxy#http://}; p=${p%/}; ph=${p%:*}; pp=${p##*:}
+        req() { exec 3<>"/dev/tcp/$ph/$pp" || { echo "$1=noconnect"; return; }; printf '%s\r\n\r\n' "$2" >&3; IFS= read -r l <&3; exec 3<&-; l=${l%$'\r'}; echo "$1=${l:0:12}"; }
+        {{string.Join("\n", ServiceHosts.Select((host, i) => $"req svc_{i} \"CONNECT {host}:443 HTTP/1.1\""))}}
+        req svc_port "CONNECT {{ServiceHosts[0]}}:80 HTTP/1.1"
+        req svc_unknown "CONNECT example.com:443 HTTP/1.1"
+        req svc_ipv4 "CONNECT {{serviceAddress}}:443 HTTP/1.1"
+        {{DirectProbe}}
+        direct svc_direct_service {{serviceAddress}} 443
+        direct svc_direct_public 1.1.1.1 443
+        direct svc_direct_ipv6 2606:4700:4700::1111 443
+        timeout 5 getent hosts {{ServiceHosts[^1]}} >/dev/null 2>&1; echo svc_dns=$?
+        """;
+
+    /// <summary>The last <c>key=value</c> line for <paramref name="key"/> in a probe transcript, or empty.</summary>
+    internal static string ProbeValue(string output, string key) => output.Split('\n').Select(line => line.TrimEnd('\r'))
+        .LastOrDefault(line => line.StartsWith(key + "=", StringComparison.Ordinal))?[(key.Length + 1)..] ?? "";
+
+    /// <summary>
+    /// Returns the observed values; fails unless each expected key matches exactly and each refused key exited with a
+    /// code other than 0 (connected) or 127 (missing command).
+    /// </summary>
+    internal static JsonObject VerifyObservations(
+        string output, string role, IReadOnlyDictionary<string, string> expected, IEnumerable<string> refused)
+    {
+        var observed = new JsonObject();
+        var failures = new List<string>();
+        foreach (var (key, value) in expected)
+        {
+            string actual = ProbeValue(output, key);
+            observed[key] = actual;
+            if (actual != value)
+            {
+                failures.Add($"{key}={actual}");
+            }
+        }
+        foreach (string key in refused)
+        {
+            string actual = ProbeValue(output, key);
+            observed[key] = actual;
+            if (!int.TryParse(actual, out int code) || code is 0 or 127)
+            {
+                failures.Add($"{key}={actual}");
+            }
+        }
+        if (failures.Count > 0)
+        {
+            throw new InvalidOperationException($"{role} network observations failed: {string.Join(", ", failures)}.");
+        }
+        return observed;
+    }
+
+    /// <summary>Distinct proxy decisions with counts; no headers, bodies, or credentials exist to record.</summary>
+    internal static JsonArray SummarizeDecisions(IEnumerable<ProxyDecision> decisions) => new(decisions
+        .GroupBy(d => (d.Method, d.Host, d.Port, d.Allowed, d.Reason))
+        .Select(group => (JsonNode)new JsonObject
+        {
+            ["method"] = group.Key.Method,
+            ["host"] = group.Key.Host,
+            ["port"] = group.Key.Port,
+            ["allowed"] = group.Key.Allowed,
+            ["reason"] = group.Key.Reason,
+            ["count"] = group.Count(),
+            ["resolved"] = new JsonArray(group.Select(d => d.ResolvedAddress).OfType<string>().Distinct()
+                .Select(address => (JsonNode)address).ToArray())
+        }).ToArray());
+
+    /// <summary>Fails if the proxy allowed anything other than CONNECT on 443 to a pinned service host.</summary>
+    internal static void VerifyServiceDecisions(IEnumerable<ProxyDecision> decisions)
+    {
+        var unexpected = decisions.Where(d => d.Allowed
+            && !(d.Method == "CONNECT" && d.Port == ServiceAllowlist.Port && ServiceHosts.Contains(d.Host, StringComparer.Ordinal)))
+            .Select(d => $"{d.Method} {d.Host}:{d.Port}").Distinct().ToArray();
+        if (unexpected.Length > 0)
+        {
+            throw new InvalidOperationException($"The agent proxy allowed unpinned destinations: {string.Join(", ", unexpected)}.");
+        }
+    }
+
+    /// <summary>
+    /// Records the account's effective Copilot plan, MCP entitlement and API host as read from the runtime. The Run
+    /// is blocked unless the plan is the expected one, MCP is known to be disabled, and the API host is pinned.
+    /// </summary>
+    internal static (JsonObject Policy, string? Blocked) AccountPolicy(string? plan, bool? isMcpEnabled, string? apiEndpoint)
+    {
+        string? apiHost = Uri.TryCreate(apiEndpoint, UriKind.Absolute, out var api) ? api.Host : null;
+        var policy = new JsonObject
+        {
+            ["copilotPlan"] = plan,
+            ["mcpEnabled"] = isMcpEnabled is null ? "Unreadable" : isMcpEnabled.Value ? "Enabled" : "Disabled",
+            ["copilotApiHost"] = apiHost
+        };
+        string? blocked = plan != ExpectedPlan ? $"The account's Copilot plan is '{plan ?? "unreadable"}', not '{ExpectedPlan}'."
+            : isMcpEnabled != false ? $"The account's MCP policy is {policy["mcpEnabled"]}; it must be readable and disabled."
+            : api is not { Scheme: "https", IsDefaultPort: true } || !ServiceHosts.Contains(api.Host, StringComparer.Ordinal)
+                ? $"The account's Copilot API host '{apiHost ?? "unreadable"}' is not a pinned service host."
+            : null;
+        return (policy, blocked);
+    }
+
+    /// <summary>
+    /// Records the session's third-party MCP policy and hosted web-search flag as read from the runtime. The Run is
+    /// blocked unless both are known to be disabled; an absent flag is unreadable, not disabled.
+    /// </summary>
+    internal static (JsonObject Policy, string? Blocked) SessionPolicy(bool thirdPartyMcp, IDictionary<string, bool>? flags)
+    {
+        string webSearch = flags is not null && flags.TryGetValue(NativeWebSearchFlag, out bool enabled)
+            ? enabled ? "Enabled" : "Disabled" : "Unreadable";
+        var policy = new JsonObject
+        {
+            ["thirdPartyMcp"] = thirdPartyMcp ? "Enabled" : "Disabled",
+            ["nativeWebSearch"] = webSearch
+        };
+        string? blocked = thirdPartyMcp ? "The session's third-party MCP policy is enabled."
+            : webSearch != "Disabled" ? $"Provider-hosted web search ({NativeWebSearchFlag}) is {webSearch}; it must be readable and disabled."
+            : null;
+        return (policy, blocked);
+    }
 }

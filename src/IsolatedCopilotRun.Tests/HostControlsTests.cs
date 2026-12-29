@@ -1,5 +1,6 @@
 using System.Text.Json;
 using IsolatedCopilotRun;
+using MxcTaskNetwork;
 using Sdk2Model = Microsoft.Copilot.Rpc.Model;
 using Sdk2ModelPolicy = Microsoft.Copilot.Rpc.ModelPolicy;
 using Sdk2ModelPolicyState = Microsoft.Copilot.Rpc.ModelPolicyState;
@@ -124,6 +125,86 @@ public sealed class HostControlsTests : IDisposable
         {
             Directory.Delete(run, recursive: true);
         }
+    }
+
+    [Theory]
+    [InlineData("enterprise", false, "https://api.enterprise.githubcopilot.com", null)]
+    [InlineData("business", false, "https://api.enterprise.githubcopilot.com", "plan is 'business'")]
+    [InlineData(null, false, "https://api.enterprise.githubcopilot.com", "plan is 'unreadable'")]
+    [InlineData("enterprise", true, "https://api.enterprise.githubcopilot.com", "MCP policy is Enabled")]
+    [InlineData("enterprise", null, "https://api.enterprise.githubcopilot.com", "MCP policy is Unreadable")]
+    [InlineData("enterprise", false, "https://api.individual.githubcopilot.com", "'api.individual.githubcopilot.com' is not a pinned")]
+    [InlineData("enterprise", false, "http://api.enterprise.githubcopilot.com", "is not a pinned")]
+    [InlineData("enterprise", false, null, "'unreadable' is not a pinned")]
+    public void SdkPreflight_BlocksUnlessAccountPolicyIsReadableAndRestricted(
+        string? plan, bool? mcpEnabled, string? api, string? blockedFragment)
+    {
+        var (policy, blocked) = SdkRuntimeGate.AccountPolicy(plan, mcpEnabled, api);
+
+        Assert.Equal(plan, policy["copilotPlan"]?.GetValue<string>());
+        if (blockedFragment is null)
+        {
+            Assert.Null(blocked);
+            Assert.Equal("Disabled", policy["mcpEnabled"]!.GetValue<string>());
+        }
+        else
+        {
+            Assert.Contains(blockedFragment, blocked);
+        }
+    }
+
+    [Fact]
+    public void SdkPreflight_BlocksUnlessSessionMcpAndHostedWebSearchAreReadAsDisabled()
+    {
+        Assert.Null(SdkRuntimeGate.SessionPolicy(false, new Dictionary<string, bool> { ["NATIVE_WEB_SEARCH"] = false }).Blocked);
+        Assert.Contains("third-party MCP",
+            SdkRuntimeGate.SessionPolicy(true, new Dictionary<string, bool> { ["NATIVE_WEB_SEARCH"] = false }).Blocked);
+        Assert.Contains("is Enabled",
+            SdkRuntimeGate.SessionPolicy(false, new Dictionary<string, bool> { ["NATIVE_WEB_SEARCH"] = true }).Blocked);
+        Assert.Contains("is Unreadable", SdkRuntimeGate.SessionPolicy(false, new Dictionary<string, bool>()).Blocked);
+        Assert.Contains("is Unreadable", SdkRuntimeGate.SessionPolicy(false, null).Blocked);
+    }
+
+    [Fact]
+    public void SdkPreflight_NetworkObservationsRequireExactAnswersAndRealRefusals()
+    {
+        var expected = new Dictionary<string, string> { ["svc_0"] = "HTTP/1.1 200", ["svc_unknown"] = "HTTP/1.1 403" };
+        string passing = "noise\nsvc_0=HTTP/1.1 200\r\nsvc_unknown=HTTP/1.1 403\nsvc_direct=1\nsvc_dns=2\n";
+
+        var observed = SdkRuntimeGate.VerifyObservations(passing, "Agent", expected, ["svc_direct", "svc_dns"]);
+
+        Assert.Equal("HTTP/1.1 200", observed["svc_0"]!.GetValue<string>());
+        Assert.Equal("1", observed["svc_direct"]!.GetValue<string>());
+        foreach (string failing in new[]
+        {
+            passing.Replace("svc_unknown=HTTP/1.1 403", "svc_unknown=HTTP/1.1 200"),
+            passing.Replace("svc_direct=1", "svc_direct=0"),
+            passing.Replace("svc_dns=2", "svc_dns=127"),
+            passing.Replace("svc_0=HTTP/1.1 200\r\n", "")
+        })
+        {
+            Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyObservations(failing, "Agent", expected, ["svc_direct", "svc_dns"]));
+        }
+    }
+
+    [Fact]
+    public void SdkPreflight_RejectsAnyAllowedDecisionOutsidePinnedServiceConnect()
+    {
+        string host = SdkRuntimeGate.ServiceHosts[0];
+        SdkRuntimeGate.VerifyServiceDecisions(
+            [new("CONNECT", host, 443, true, "service-allowlisted", "140.82.112.6"),
+             new("CONNECT", "example.com", 443, false, "hostname-not-supported")]);
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyServiceDecisions(
+            [new("CONNECT", "198.51.100.7", 443, true, "allowlisted")]));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyServiceDecisions(
+            [new("GET", host, 443, true, "allowlisted")]));
+
+        var summary = SdkRuntimeGate.SummarizeDecisions(
+            [new("CONNECT", host, 443, true, "service-allowlisted", "140.82.112.6"),
+             new("CONNECT", host, 443, true, "service-allowlisted", "140.82.112.6")]);
+        var entry = Assert.Single(summary)!;
+        Assert.Equal(2, entry["count"]!.GetValue<int>());
+        Assert.Equal("140.82.112.6", Assert.Single(entry["resolved"]!.AsArray())!.GetValue<string>());
     }
 
     [Fact]
