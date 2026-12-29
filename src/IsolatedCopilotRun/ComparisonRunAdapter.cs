@@ -23,7 +23,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
             }
             var inputs = await preflight.RecheckAsync(request.RepositoryPath, request.StartingCommit, request.BaselineIdentity,
                 request.PreparedEnvironment, request.AgentEnvironment, request.PreparedState, request.Configuration, cancellationToken);
-            await preflight.WithVerifiedSessionAsync(request.RunId, inputs.TaskImage, inputs.AgentImage, inputs.WslVersion, inputs.Snapshot,
+            await preflight.WithVerifiedSessionAsync(request.RunId, request.Configuration.Strategy.ModelId!, inputs.TaskImage, inputs.AgentImage, inputs.WslVersion, inputs.Snapshot,
                 async (session, collected, guard) =>
                 {
                     usage = collected;
@@ -68,6 +68,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
             {
                 Usage = usage?.ReportedCounts(),
                 RuntimeUsage = usage?.ReportedUnits(),
+                ReportedModels = usage?.ReportedModels() ?? default,
                 Cleanup = CleanupStatus.Verified,
                 Artifacts = artifacts,
                 CandidateIdentity = candidateIdentity,
@@ -78,18 +79,20 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             return new(RunOutcome.Cancelled, Usage: usage?.ReportedCounts(), Timing: agent?.Timing,
-                RuntimeUsage: usage?.ReportedUnits(), Cleanup: CleanupStatus.Verified);
+                RuntimeUsage: usage?.ReportedUnits(), Cleanup: CleanupStatus.Verified, ReportedModels: usage?.ReportedModels() ?? default);
         }
         catch (RunInfrastructureException exception)
         {
             return new(agent?.Outcome ?? (cancellationToken.IsCancellationRequested ? RunOutcome.Cancelled : RunOutcome.Error),
                 Usage: usage?.ReportedCounts(), Timing: agent?.Timing, RuntimeUsage: usage?.ReportedUnits(),
-                Cleanup: exception.Cleanup, Diagnostic: Join(agent?.Diagnostic, exception.Message));
+                Cleanup: exception.Cleanup, Diagnostic: Join(agent?.Diagnostic, exception.Message),
+                ReportedModels: usage?.ReportedModels() ?? default);
         }
         catch (Exception exception) when (exception is ComparisonBlockedException || ComparisonPreflight.IsInfrastructure(exception))
         {
             return new(RunOutcome.Error, Timing: agent?.Timing, Cleanup: CleanupStatus.Verified,
-                Diagnostic: $"The approved Run could not start ({exception.GetType().Name}).");
+                Diagnostic: $"The approved Run could not start ({exception.GetType().Name}).",
+                ReportedModels: usage?.ReportedModels() ?? default);
         }
     }
 
@@ -150,7 +153,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
             var events = await session.GetEventsAsync(audit.Token);
             var tools = SdkRuntimeGate.ToolNames;
             if (guard.AdmittedInference && reply is not null
-                && SdkSlugifyRun.ObserveTurn(events, reply, request.Prompt, ComparisonPreflight.ModelId, tools, [])
+                && SdkSlugifyRun.ObserveTurn(events, reply, request.Prompt, request.Configuration.Strategy.ModelId!, tools, [])
                     is { Terminal: true, ModelMismatch: false }
                 && SdkSlugifyRun.CountProviderHostedTools(events) == 0 && SdkSlugifyRun.CountNonHostToolRequests(events, tools) == 0)
             {

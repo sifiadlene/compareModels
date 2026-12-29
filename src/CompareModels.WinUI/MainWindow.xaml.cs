@@ -35,6 +35,7 @@ public sealed partial class MainWindow : Window
             _workflow = openWorkflow();
             RefreshHistory();
             RefreshTasks(null, load: false);
+            RefreshConfigurations();
         }
         catch (Exception exception)
         {
@@ -43,7 +44,95 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void DraftChanged(object sender, TextChangedEventArgs args) => _workflow?.DiscardSingleRunReview();
+    private void DraftChanged(object sender, TextChangedEventArgs args) => _workflow?.DiscardReview();
+
+    private void ConfigurationsChanged(object sender, SelectionChangedEventArgs args) => _workflow?.DiscardReview();
+
+    private async void Discover_Click(object sender, RoutedEventArgs args)
+    {
+        if (_workflow is not { } workflow || _operation is not null)
+        {
+            return;
+        }
+        using var operation = new CancellationTokenSource();
+        _operation = operation;
+        SetDraftEnabled(false);
+        CancelButton.IsEnabled = true;
+        try
+        {
+            StatusText.Text = "Discovering Model strategies through the pinned SDK. No model request will be sent.";
+            var strategies = await Task.Run(() => workflow.DiscoverStrategiesAsync(operation.Token));
+            Strategies.ItemsSource = strategies.Select(strategy => new StrategyItem(strategy)).ToArray();
+            StatusText.Text = $"{strategies.Count(strategy => strategy.Available)} of {strategies.Length} strategies are selectable. "
+                + "Each unavailable strategy shows its reason.";
+        }
+        catch (ComparisonBlockedException exception)
+        {
+            StatusText.Text = $"Blocked: {exception.Message}";
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested)
+        {
+            StatusText.Text = "Discovery cancelled.";
+        }
+        catch (Exception exception)
+        {
+            StatusText.Text = $"Discovery could not continue ({exception.GetType().Name}).";
+        }
+        finally
+        {
+            _operation = null;
+            SetDraftEnabled(true);
+            CancelButton.IsEnabled = false;
+            if (_closeRequested)
+            {
+                Close();
+            }
+        }
+    }
+
+    private void SaveConfiguration_Click(object sender, RoutedEventArgs args)
+    {
+        if (_workflow is not { } workflow || _operation is not null)
+        {
+            return;
+        }
+        if (Strategies.SelectedItem is not StrategyItem { Availability.Available: true } choice)
+        {
+            StatusText.Text = Strategies.SelectedItem is StrategyItem refused
+                ? $"Blocked: {refused.Availability.Name} is unavailable. {refused.Availability.Reason}"
+                : "Blocked: discover strategies and select an available one first.";
+            return;
+        }
+        try
+        {
+            var saved = workflow.SaveConfiguration(new(ConfigurationName.Text.Trim(), choice.Availability.Strategy));
+            RefreshConfigurations(saved.Id);
+            StatusText.Text = $"Saved Configuration {saved.Draft.Name}.";
+        }
+        catch (Exception exception) when (exception is ComparisonBlockedException or ArgumentException or KeyNotFoundException)
+        {
+            StatusText.Text = $"Blocked: {exception.Message}";
+        }
+        catch (Exception exception)
+        {
+            StatusText.Text = $"Could not save the Configuration ({exception.GetType().Name}).";
+        }
+    }
+
+    private void RefreshConfigurations(Guid? added = null)
+    {
+        var selected = SavedConfigurations.SelectedItems.OfType<ConfigurationItem>().Select(item => item.Saved.Id).ToHashSet();
+        if (added is Guid id)
+        {
+            selected.Add(id);
+        }
+        var items = _workflow!.GetSavedConfigurations().Select(saved => new ConfigurationItem(saved)).ToArray();
+        SavedConfigurations.ItemsSource = items;
+        foreach (var item in items.Where(item => selected.Contains(item.Saved.Id)))
+        {
+            SavedConfigurations.SelectedItems.Add(item);
+        }
+    }
 
     private void Cancel_Click(object sender, RoutedEventArgs args) => _operation?.Cancel();
 
@@ -60,9 +149,16 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var draft = new SingleRunDraft(new(Repository.Text.Trim(), Commit.Text.Trim(), Prompt.Text, Packages.Text.Trim(),
+        ImmutableArray<ConfigurationDraft> configurations =
+            [.. SavedConfigurations.SelectedItems.OfType<ConfigurationItem>().Select(item => item.Saved.Draft)];
+        if (configurations.IsEmpty)
+        {
+            StatusText.Text = "Blocked: select at least one saved Configuration to run.";
+            return;
+        }
+        var draft = new ComparisonDraft(new(Repository.Text.Trim(), Commit.Text.Trim(), Prompt.Text, Packages.Text.Trim(),
             Setup.Text.ReplaceLineEndings("\n").Trim(), CheckCommand.Text.Trim(), ReadArguments(CheckArguments.Text),
-            new(TimeSpan.FromMinutes(minutes), cpu, memory)), Model.Text.Trim());
+            new(TimeSpan.FromMinutes(minutes), cpu, memory)), configurations);
         Guid? taskId = _savedTaskId;
         var before = workflow.GetSavedTasks().ToDictionary(task => task.Id, task => task.PreparedAt);
         using var operation = new CancellationTokenSource();
@@ -73,24 +169,37 @@ public sealed partial class MainWindow : Window
         try
         {
             StatusText.Text = "Preparing the Task and checking the protected baseline. No model request will be sent.";
-            var comparison = await Task.Run(() => workflow.PrepareSingleRunAsync(draft, taskId, operation.Token));
+            var comparison = await Task.Run(() => workflow.PrepareComparisonAsync(draft, taskId, operation.Token));
             operation.Token.ThrowIfCancellationRequested();
             selected = comparison.Id;
+            int runs = comparison.PlannedRunCount;
             StatusText.Text = "Ready for review. No Run has started.";
+            var review = new StackPanel { Spacing = 12 };
+            review.Children.Add(new TextBlock { Text = Describe(comparison), TextWrapping = TextWrapping.Wrap });
+            review.Children.Add(new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollMode = ScrollMode.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalScrollMode = ScrollMode.Disabled,
+                Content = SideBySide(comparison.Configurations)
+            });
+            review.Children.Add(new TextBlock
+            {
+                Text = $"{runs} potentially billable {(runs == 1 ? "Run" : "Runs")}, one after another from the same prepared "
+                    + "starting state. Not a spending cap.",
+                TextWrapping = TextWrapping.Wrap
+            });
             _confirmation = new()
             {
                 XamlRoot = Root.XamlRoot,
-                Title = "Approve one Run?",
+                Title = runs == 1 ? "Approve one Run?" : $"Approve {runs} Runs?",
                 Content = new ScrollViewer
                 {
                     MaxHeight = 420,
-                    Content = new TextBlock
-                    {
-                        Text = $"{Describe(comparison)}\n\nOne potentially billable Run, not a spending cap.",
-                        TextWrapping = TextWrapping.Wrap
-                    }
+                    Content = review
                 },
-                PrimaryButtonText = "Start one Run",
+                PrimaryButtonText = runs == 1 ? "Start one Run" : $"Start {runs} Runs",
                 CloseButtonText = "Cancel",
                 DefaultButton = ContentDialogButton.Close
             };
@@ -101,9 +210,9 @@ public sealed partial class MainWindow : Window
             }
             _confirmation = null;
             operation.Token.ThrowIfCancellationRequested();
-            StatusText.Text = "Rechecking prerequisites, then starting the approved Run.";
-            await Task.Run(() => workflow.ExecuteAsync(comparison.Id, confirmedRunCount: 1, operation.Token));
-            StatusText.Text = "Run attempt recorded. See the separate outcomes below.";
+            StatusText.Text = "Rechecking prerequisites, then starting the approved Runs one at a time.";
+            await Task.Run(() => workflow.ExecuteAsync(comparison.Id, confirmedRunCount: runs, operation.Token));
+            StatusText.Text = "Run attempts recorded. See each Run's separate outcome below.";
         }
         catch (ComparisonBlockedException exception)
         {
@@ -119,7 +228,7 @@ public sealed partial class MainWindow : Window
         }
         finally
         {
-            workflow.DiscardSingleRunReview();
+            workflow.DiscardReview();
             _confirmation = null;
             _operation = null;
             SetDraftEnabled(true);
@@ -153,6 +262,11 @@ public sealed partial class MainWindow : Window
             input.IsEnabled = enabled;
         }
         PrepareButton.IsEnabled = enabled;
+        DiscoverButton.IsEnabled = enabled;
+        SaveConfigurationButton.IsEnabled = enabled;
+        Strategies.IsEnabled = enabled;
+        ConfigurationName.IsEnabled = enabled;
+        SavedConfigurations.IsEnabled = enabled;
         SavedTasks.IsEnabled = enabled;
         NewTaskButton.IsEnabled = enabled;
     }
@@ -250,10 +364,14 @@ public sealed partial class MainWindow : Window
         try
         {
             var comparison = item.Comparison;
-            var text = new StringBuilder(Describe(comparison));
-            if (workflow.GetRuns(comparison.Id).FirstOrDefault() is { } run)
+            var text = new StringBuilder(Describe(comparison)).Append('\n').Append(Settings(comparison.Configurations));
+            var diffs = new StringBuilder();
+            var runs = workflow.GetRuns(comparison.Id).OrderBy(run => run.Sequence).ToArray();
+            foreach (var run in runs)
             {
-                text.Append($"\nRun: {run.Outcome}\nAgent: {Display(run.AgentOutcome)}" +
+                text.Append($"\n\nRun {run.Sequence + 1} ({run.ConfigurationId}): {run.Outcome}" +
+                    $"\nRequested strategy: {Strategy(run.RequestedStrategy)}\nReported models: {Models(run.Models)}" +
+                    $"\nAgent: {Display(run.AgentOutcome)}" +
                     $"\nEvaluation: {Display(run.Evaluation?.Status)}\nCorrectness: {Display(run.Evaluation?.Correctness)}" +
                     $"\nAgent elapsed: {Display(run.Timing?.AgentElapsed)}\nCleanup: {Display(run.Cleanup)}" +
                     $"\nCandidate snapshot: {Display(run.CandidateIdentity)}");
@@ -296,16 +414,20 @@ public sealed partial class MainWindow : Window
                     string completeness = runtime.IsPartial switch { true => "partial", false => "complete", null => "completeness unknown" };
                     text.Append($"\nRuntime usage: {runtime.Quantity} {runtime.Unit} ({completeness})");
                 }
-                Diff.Text = workflow.GetArtifacts(run.Id).CodePatch switch
+                diffs.Append($"=== Run {run.Sequence + 1} ({run.ConfigurationId}) ===\n").Append(workflow.GetArtifacts(run.Id).CodePatch switch
                 {
                     null => "Not available.",
                     "" => "No code changes.",
                     string patch => patch
-                };
+                }).Append("\n\n");
+            }
+            if (runs.Length == 0)
+            {
+                text.Append("\nNo Run was started.");
             }
             else
             {
-                text.Append("\nNo Run was started.");
+                Diff.Text = diffs.ToString().TrimEnd();
             }
             ResultText.Text = text.ToString();
         }
@@ -318,17 +440,66 @@ public sealed partial class MainWindow : Window
     private static string Describe(Comparison comparison)
     {
         var task = comparison.Tasks[0];
-        var config = comparison.Configurations[0];
         var command = task.Checks.FirstOrDefault();
         string arguments = command is not null && !command.Arguments.IsDefaultOrEmpty
             ? System.Text.Json.JsonSerializer.Serialize(command.Arguments) : "[]";
         return $"Repository: {Display(task.RepositoryPath)}\nCommit: {task.StartingCommit}\nTask image: {task.PreparedEnvironment}" +
             $"\nAgent image: {Display(task.AgentEnvironment)}\nSetup: {(string.IsNullOrEmpty(task.SetupCommand) ? "None" : task.SetupCommand)}" +
             $"\nPrepared starting state: {Display(task.PreparedState)}" +
-            $"\nAcceptance command: {command?.Command} {arguments}\nStrategy: {Display(config.Strategy.ModelId)}" +
-            $"\nTools: {string.Join(", ", config.Tools)}\nPermissions: {string.Join(", ", config.Permissions)}" +
+            $"\nAcceptance command: {command?.Command} {arguments}" +
             $"\nRun limit: {task.RunTimeout:g}\nEvaluation limit: {task.EvaluationTimeout:g}\nPrompt: {task.Prompt}";
     }
+
+    private static string Settings(IEnumerable<Configuration> configurations) => string.Join("\n", configurations.Select(config =>
+        $"Configuration {config.Id}: {Strategy(config.Strategy)}; tools {string.Join(", ", config.Tools)}; " +
+        $"permissions {string.Join(", ", config.Permissions)}"));
+
+    /// <summary>Effective settings in one column per Configuration, so differences read across a row.</summary>
+    private static Grid SideBySide(ImmutableArray<Configuration> configurations)
+    {
+        var grid = new Grid { ColumnSpacing = 16, RowSpacing = 4 };
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        (string Label, Func<Configuration, string> Value)[] rows =
+        [
+            ("Configuration", config => config.Id),
+            ("Strategy", config => Strategy(config.Strategy)),
+            ("Tools", config => string.Join("\n", config.Tools)),
+            ("Permissions", config => string.Join("\n", config.Permissions))
+        ];
+        foreach (var _ in configurations)
+        {
+            grid.ColumnDefinitions.Add(new() { Width = new GridLength(220) });
+        }
+        for (int row = 0; row < rows.Length; row++)
+        {
+            grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            Place(new TextBlock { Text = rows[row].Label, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold }, row, 0);
+            for (int column = 0; column < configurations.Length; column++)
+            {
+                Place(new TextBlock { Text = rows[row].Value(configurations[column]), TextWrapping = TextWrapping.Wrap,
+                    IsTextSelectionEnabled = true }, row, column + 1);
+            }
+        }
+        return grid;
+
+        void Place(FrameworkElement element, int row, int column)
+        {
+            Grid.SetRow(element, row);
+            Grid.SetColumn(element, column);
+            grid.Children.Add(element);
+        }
+    }
+
+    private static string Strategy(ModelStrategy? strategy) => strategy switch
+    {
+        null => "Not available.",
+        { Kind: ModelStrategyKind.Fixed } => $"Fixed {strategy.ModelId}",
+        _ => strategy.Kind.ToString()
+    };
+
+    private static string Models(ModelAttribution? models) => models is null ? "Not recorded."
+        : models.ModelIds.IsDefaultOrEmpty ? "unknown (not disclosed)"
+        : $"{string.Join(", ", models.ModelIds)} ({models.Completeness})";
 
     private static string Display(object? value) => value?.ToString() ?? "Not available.";
 
@@ -339,8 +510,20 @@ public sealed partial class MainWindow : Window
         public string Label => $"{Task.Preparation.Status} | {Task.Draft.Prompt.ReplaceLineEndings(" ")[..Math.Min(40, Task.Draft.Prompt.ReplaceLineEndings(" ").Length)]} | {Task.Id}";
     }
 
+    private sealed record StrategyItem(StrategyAvailability Availability)
+    {
+        public string Label => Availability.Available
+            ? $"{Availability.Name} | {Strategy(Availability.Strategy)}"
+            : $"Unavailable: {Availability.Name} | {Availability.Reason}";
+    }
+
+    private sealed record ConfigurationItem(SavedConfiguration Saved)
+    {
+        public string Label => $"{Saved.Draft.Name} | {Strategy(Saved.Draft.Strategy)}";
+    }
+
     private sealed record HistoryItem(Comparison Comparison)
     {
-        public string Label => $"{Comparison.Configurations[0].Strategy.ModelId} | {Comparison.Id}";
+        public string Label => $"{string.Join(" vs ", Comparison.Configurations.Select(config => config.Id))} | {Comparison.Id}";
     }
 }

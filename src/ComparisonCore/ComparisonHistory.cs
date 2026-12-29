@@ -36,6 +36,9 @@ internal sealed class ComparisonHistory : IDisposable
                 CREATE TABLE IF NOT EXISTS tasks (
                     id TEXT PRIMARY KEY, payload TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS configurations (
+                    id TEXT PRIMARY KEY, payload TEXT NOT NULL
+                );
                 UPDATE runs SET payload = json_set(payload, '$.Outcome', $interrupted)
                 WHERE json_extract(payload, '$.Outcome') = $inProgress;
                 """, ("$interrupted", (int)RunOutcome.Interrupted), ("$inProgress", (int)RunOutcome.InProgress));
@@ -75,6 +78,13 @@ internal sealed class ComparisonHistory : IDisposable
 
     public ImmutableArray<SavedTask> ReadTasks() =>
         Read<SavedTask>("SELECT payload FROM tasks ORDER BY rowid DESC");
+
+    public void Save(SavedConfiguration configuration) =>
+        Write("INSERT INTO configurations(id, payload) VALUES($id, $payload) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload",
+            ("$id", Key(configuration.Id)), ("$payload", JsonSerializer.Serialize(configuration)));
+
+    public ImmutableArray<SavedConfiguration> ReadConfigurations() =>
+        Read<SavedConfiguration>("SELECT payload FROM configurations ORDER BY rowid");
 
     public void Add(Run run) =>
         Write("INSERT INTO runs(id, comparison, sequence, payload) VALUES($id, $comparison, $sequence, $payload)",

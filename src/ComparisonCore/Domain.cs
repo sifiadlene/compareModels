@@ -37,11 +37,21 @@ public sealed record TaskLimits(TimeSpan RunTimeout, int? CpuCount = null, int? 
 public sealed record TaskDraft(string RepositoryPath, string Commit, string Prompt, string Packages, string SetupCommand,
     string AcceptanceCommand, ImmutableArray<string> AcceptanceArguments, TaskLimits Limits);
 
+/// <summary>A Model strategy offered by the runtime for the signed-in account, or the reason it cannot be selected.</summary>
+public sealed record StrategyAvailability(ModelStrategy Strategy, string Name, bool Available, string? Reason = null);
+
+/// <summary>A user-named Configuration choice. Its other effective settings are fixed by preflight for the runtime.</summary>
+public sealed record ConfigurationDraft(string Name, ModelStrategy Strategy);
+
+public sealed record SavedConfiguration(Guid Id, ConfigurationDraft Draft, DateTimeOffset SavedAt);
+
 /// <summary>
-/// One Run review. <paramref name="RetainedState"/> is set by the workflow when a saved Task is prepared again with
-/// unchanged inputs, so preflight reuses that prepared starting state instead of running setup again.
+/// One Comparison review: each Configuration gets one Run from the same prepared starting state.
+/// <paramref name="RetainedState"/> is set by the workflow when a saved Task is prepared again with unchanged inputs,
+/// so preflight reuses that prepared starting state instead of running setup again.
 /// </summary>
-public sealed record SingleRunDraft(TaskDraft Task, string ModelId, string? RetainedState = null);
+public sealed record ComparisonDraft(TaskDraft Task, ImmutableArray<ConfigurationDraft> Configurations,
+    string? RetainedState = null);
 
 public enum PreparationStatus { Ready, SetupFailed, EvaluatorUnavailable, Blocked }
 
@@ -54,13 +64,19 @@ public sealed record TaskPreparation(PreparationStatus Status, string? Diagnosti
 
 public sealed record SavedTask(Guid Id, TaskDraft Draft, TaskPreparation Preparation, DateTimeOffset PreparedAt);
 
-public sealed record PreparedRun(TaskDefinition Task, Configuration Configuration, TaskPreparation? Preparation = null);
+/// <summary>The prepared Task and the effective Configurations, in the draft's order and with its names as IDs.</summary>
+public sealed record PreparedComparison(TaskDefinition Task, ImmutableArray<Configuration> Configurations,
+    TaskPreparation? Preparation = null);
 
-public interface ISingleRunPreflight
+public interface IComparisonPreflight
 {
-    // Preflight may prepare a Task and evaluate its baseline but never submit a model request.
-    Task<PreparedRun> PrepareAsync(SingleRunDraft draft, CancellationToken cancellationToken);
-    Task RevalidateAsync(PreparedRun run, CancellationToken cancellationToken);
+    // Discovery and preflight may prepare a Task and evaluate its baseline but never submit a model request.
+    Task<ImmutableArray<StrategyAvailability>> DiscoverStrategiesAsync(CancellationToken cancellationToken);
+    Task<PreparedComparison> PrepareAsync(ComparisonDraft draft, CancellationToken cancellationToken);
+    Task RevalidateAsync(PreparedComparison comparison, CancellationToken cancellationToken);
+
+    /// <summary>True when <paramref name="value"/> contains the configured credential and must not be persisted.</summary>
+    bool ContainsCredential(string? value) => false;
 }
 
 public class ComparisonBlockedException(string message) : InvalidOperationException(message);
@@ -122,11 +138,48 @@ public sealed record ReportedRuntimeUsage
     public bool? IsPartial { get; }
 }
 
+/// <summary>
+/// Underlying models the service reported for a Run's usage. Unavailable means no model was disclosed; Partial means some
+/// usage or routing was not attributed to a model. Complete requires complete usage whose every reported token total is
+/// fully covered by model-attributed entries, and every model the runtime reported among them. IDs are never taken from
+/// the requested strategy.
+/// </summary>
+public sealed record ModelAttribution(ImmutableArray<string> ModelIds, UsageCompleteness Completeness)
+{
+    internal static ModelAttribution From(ReportedUsage? usage, ImmutableArray<string> reported = default)
+    {
+        var entries = usage?.Attribution is { IsDefaultOrEmpty: false } attributed ? attributed : [];
+        var reportedIds = (reported.IsDefault ? [] : reported).Where(id => !string.IsNullOrWhiteSpace(id));
+        var attributedIds = entries.Select(entry => entry.ModelId).OfType<string>()
+            .Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToArray();
+        ImmutableArray<string> ids = [.. attributedIds.Concat(reportedIds).Distinct(StringComparer.Ordinal)];
+        bool complete = usage is { Completeness: UsageCompleteness.Complete } && !entries.IsEmpty
+            && entries.All(entry => !string.IsNullOrWhiteSpace(entry.ModelId))
+            && Covers(usage.InputTokens, entries.Select(entry => entry.InputTokens))
+            && Covers(usage.OutputTokens, entries.Select(entry => entry.OutputTokens))
+            && Covers(usage.CacheReadTokens, entries.Select(entry => entry.CacheReadTokens))
+            && Covers(usage.CacheWriteTokens, entries.Select(entry => entry.CacheWriteTokens))
+            && Covers(usage.ReasoningTokens, entries.Select(entry => entry.ReasoningTokens))
+            && ids.Length == attributedIds.Length;
+        return new(ids, ids.IsEmpty ? UsageCompleteness.Unavailable
+            : complete ? UsageCompleteness.Complete : UsageCompleteness.Partial);
+    }
+
+    private static bool Covers(long? total, IEnumerable<long?> attributed)
+    {
+        var values = attributed.ToArray();
+        return total is null
+            ? values.All(value => value is null)
+            : values.All(value => value is not null) && values.Sum(value => value!.Value) == total;
+    }
+}
+
 public sealed record Run(
     Guid Id, Guid ComparisonId, int Sequence, int Repetition, string TaskId, string ConfigurationId,
     RunOutcome Outcome, RunOutcome? AgentOutcome = null, ReportedUsage? Usage = null, EvaluationResult? Evaluation = null,
     RunTiming? Timing = null, string? HumanReview = null, ReportedRuntimeUsage? RuntimeUsage = null,
-    CleanupStatus? Cleanup = null, string? Diagnostic = null, string? CandidateIdentity = null);
+    CleanupStatus? Cleanup = null, string? Diagnostic = null, string? CandidateIdentity = null,
+    ModelStrategy? RequestedStrategy = null, ModelAttribution? Models = null);
 
 public sealed record ExecutionRequest(
     Guid RunId, string StartingCommit, string Prompt, string PreparedEnvironment, TimeSpan Timeout,
@@ -137,7 +190,8 @@ public sealed record RunArtifacts(string? CodePatch = null, string? Transcript =
 public sealed record ExecutionResult(
     RunOutcome Outcome, ReportedUsage? Usage = null, RunArtifacts? Artifacts = null, RunTiming? Timing = null,
     ReportedRuntimeUsage? RuntimeUsage = null, CleanupStatus? Cleanup = null, string? Diagnostic = null,
-    string? CandidateIdentity = null, ReadOnlyMemory<byte>? CandidateArchive = null);
+    string? CandidateIdentity = null, ReadOnlyMemory<byte>? CandidateArchive = null,
+    ImmutableArray<string> ReportedModels = default);
 
 // Adapters use this for an expected infrastructure failure with a user-safe diagnostic.
 public sealed class RunInfrastructureException(string message, CleanupStatus? cleanup = null) : InvalidOperationException(message)

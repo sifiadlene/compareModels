@@ -1,9 +1,11 @@
+using System.Collections.Immutable;
 using System.Formats.Tar;
 using System.IO.Compression;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ComparisonCore;
 using Microsoft.Copilot;
 using Microsoft.Copilot.Rpc;
 using Microsoft.Extensions.AI;
@@ -245,7 +247,8 @@ internal static class SdkRuntimeGate
 
     internal static async Task VerifyComparisonSessionAsync(RunPaths paths, PreparedImage agentImage, MxcExecutor executor,
         string credential, string model, EvidenceStore evidence, JsonObject report, RunLedger ledger,
-        CancellationToken cancellationToken, Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit = null)
+        CancellationToken cancellationToken, Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit = null,
+        Func<ImmutableArray<StrategyAvailability>, Task>? catalog = null)
     {
         string sdk = typeof(CopilotClient).Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "";
@@ -256,7 +259,7 @@ internal static class SdkRuntimeGate
         report["taskNetwork"] = await VerifyTaskNetworkAsync(executor, cancellationToken);
         var definitions = CreateToolDefinitions(HostToolHandlers.ForExecutor(executor, evidence));
         await VerifyInAgentAsync(paths, agentImage, executor, sdk, connectionToken, evidence, report, definitions,
-            cancellationToken, model, credential, null, ledger, comparison: true, submit: submit);
+            cancellationToken, model, credential, null, ledger, comparison: true, submit: submit, catalog: catalog);
     }
 
     private static async Task<JsonObject> VerifyTaskNetworkAsync(MxcExecutor executor, CancellationToken token)
@@ -403,7 +406,7 @@ internal static class SdkRuntimeGate
         RunPaths paths, PreparedImage image, MxcExecutor executor, string? sdk, string connectionToken, EvidenceStore evidence,
         JsonObject report, AIFunction[] definitions, CancellationToken cancellationToken, string? model, string? githubToken,
         SdkSlugifyRun? run, RunLedger ledger, bool comparison = false,
-        Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit = null)
+        Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit = null, Func<ImmutableArray<StrategyAvailability>, Task>? catalog = null)
     {
         // The credential-free agent needs no endpoint; TEST-NET-1 is unroutable, so the proxy permits nothing reachable.
         // With a credential, the agent may also CONNECT to the pinned Copilot service hosts, resolved on the host.
@@ -438,7 +441,7 @@ internal static class SdkRuntimeGate
                 }
                 report["runtimeProcessVisibility"] = await IsolationChecks.VerifyProcessVisibilityAsync(executor, cancellationToken);
                 await VerifySessionAsync(agent.Port, sdk, connectionToken, evidence, report, definitions, cancellationToken,
-                    model, run, comparison, submit);
+                    model, run, comparison, submit, catalog);
                 if (model is not null)
                 {
                     report["stage"] = "AgentCleanup";
@@ -491,15 +494,15 @@ internal static class SdkRuntimeGate
     private static async Task VerifySessionAsync(
         int port, string? sdk, string connectionToken, EvidenceStore evidence, JsonObject report,
         AIFunction[] definitions, CancellationToken cancellationToken, string? model, SdkSlugifyRun? run,
-        bool comparison, Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit)
+        bool comparison, Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit, Func<ImmutableArray<StrategyAvailability>, Task>? catalog)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
         var token = timeout.Token;
-        var guard = new InferenceGuard(InferenceHost, ToolNames, comparison);
+        var guard = new InferenceGuard(InferenceHost, ToolNames, comparison, string.IsNullOrEmpty(model) ? null : model);
         try
         {
-            await VerifyClientAsync(port, sdk, connectionToken, evidence, report, definitions, token, model, run, guard, submit);
+            await VerifyClientAsync(port, sdk, connectionToken, evidence, report, definitions, token, model, run, guard, submit, catalog);
         }
         finally
         {
@@ -515,7 +518,7 @@ internal static class SdkRuntimeGate
     private static async Task VerifyClientAsync(
         int port, string? sdk, string connectionToken, EvidenceStore evidence, JsonObject report,
         AIFunction[] definitions, CancellationToken token, string? model, SdkSlugifyRun? run, InferenceGuard guard,
-        Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit)
+        Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit, Func<ImmutableArray<StrategyAvailability>, Task>? catalog = null)
     {
         await using var client = new CopilotClient(new()
         {
@@ -529,6 +532,32 @@ internal static class SdkRuntimeGate
         report["protocol"] = status.ProtocolVersion;
         VerifyVersion(sdk, status.Version, status.ProtocolVersion);
 
+        if (catalog is not null)
+        {
+            // Discovery only: the account's catalog is read after authentication; no prompt or model request follows.
+            await VerifyAccountAsync(client, report, token);
+            report["stage"] = "ModelCatalog";
+            var list = await client.Rpc.Models.ListAsync(token);
+            // The client catalog omits each model's endpoints; a session's catalog keeps them.
+            var discovery = new SdkUsageEvidence(evidence, null, retainRaw: true);
+            ImmutableArray<StrategyAvailability> strategies;
+            await using (var session = await client.CreateSessionAsync(CreateSessionOptions(evidence, discovery, definitions), token))
+            {
+                report["stage"] = "ModelRoutes";
+                strategies = Strategies(list, Endpoints(await session.Rpc.Model.ListAsync(new SessionModelListRequest(), token)));
+            }
+            discovery.ThrowIfFailed();
+            // Usage events are not request attempts: any refused request (other than the WebSocket fallback) also fails.
+            if (discovery.ModelCalls != 0 || guard.Failures().Length != 0)
+            {
+                throw new InvalidOperationException("Strategy discovery observed an unexpected request.");
+            }
+            RefuseSecretCatalog(strategies, evidence);
+            report["modelRequests"] = 0;
+            report["stage"] = "CatalogRead";
+            await catalog(strategies);
+            return;
+        }
         if (model is not null)
         {
             await VerifyCatalogAsync(client, model, report, token);
@@ -575,6 +604,14 @@ internal static class SdkRuntimeGate
                     throw new InvalidOperationException("The session did not select the requested model.");
                 }
                 report["model"] = model;
+                report["stage"] = "ModelRoute";
+                if (!Endpoints(await session.Rpc.Model.ListAsync(new SessionModelListRequest(), token)).TryGetValue(model, out var routes)
+                    || !routes.Contains(ResponsesRoute))
+                {
+                    throw new ComparisonBlockedException(
+                        $"The runtime catalog does not state that the model is served on {ResponsesRoute}, the only inference route the host guard verifies.");
+                }
+                report["modelRoute"] = ResponsesRoute;
                 report["stage"] = "ToolMetadata";
             }
 
@@ -670,6 +707,15 @@ internal static class SdkRuntimeGate
 
     private static async Task VerifyCatalogAsync(CopilotClient client, string model, JsonObject report, CancellationToken token)
     {
+        await VerifyAccountAsync(client, report, token);
+        report["stage"] = "ModelCatalog";
+        var selected = SelectModel(await client.ListModelsAsync(token), model);
+        report["modelMultiplier"] = selected.Billing?.Multiplier;
+        report["stage"] = "SessionCreation";
+    }
+
+    private static async Task VerifyAccountAsync(CopilotClient client, JsonObject report, CancellationToken token)
+    {
         report["stage"] = "Authentication";
         var status = await client.GetAuthStatusAsync(token);
         var identity = await client.Rpc.Account.GetCurrentAuthAsync(token);
@@ -687,19 +733,99 @@ internal static class SdkRuntimeGate
             report["policyBlock"] = blocked;
             throw new InvalidOperationException(blocked);
         }
-        report["stage"] = "ModelCatalog";
-        var selected = SelectModel(await client.ListModelsAsync(token), model);
-        report["modelMultiplier"] = selected.Billing?.Multiplier;
-        report["stage"] = "SessionCreation";
     }
 #pragma warning restore MCPSDK001
 
+    internal static bool IsModelId(string? id) =>
+        id is { Length: > 0 and <= 128 } && !id.Any(c => char.IsWhiteSpace(c) || char.IsControl(c));
+
+    internal const string ResponsesRoute = "/responses";
+    private const string GuardedRoutingReason = "not verified for protected Runs: the host inference guard admits only exact "
+        + "fixed-model requests, not routed Auto or Fusion requests.";
+
+    /// <summary>
+    /// Maps the account's runtime catalog to selectable strategies. A fixed model is selectable only when the catalog enables
+    /// it and states that it is served on the one inference route the host guard verifies; anything else fails closed.
+    /// Auto and Fusion are reported with the account's own status but are never selectable here.
+    /// </summary>
+#pragma warning disable MCPSDK001 // The pinned SDK's catalog with Auto tier metadata is evaluation-only.
+    internal static ImmutableArray<StrategyAvailability> Strategies(ModelList catalog, IReadOnlyDictionary<string, ImmutableArray<string>> endpoints)
+    {
+        var strategies = ImmutableArray.CreateBuilder<StrategyAvailability>();
+        foreach (var model in (catalog.Models ?? []).Where(model => IsModelId(model.Id)
+            && !model.Id.Equals("auto", StringComparison.OrdinalIgnoreCase) && !model.Id.Equals("fusion", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(model => model.Id, StringComparer.Ordinal))
+        {
+            string? reason = Ineligible(model)
+                ?? (!endpoints.TryGetValue(model.Id, out var routes) || !routes.Contains(ResponsesRoute)
+                    ? $"The catalog does not state that it is served on {ResponsesRoute}, the only inference route the host guard verifies."
+                    : null);
+            strategies.Add(new(new(ModelStrategyKind.Fixed, model.Id), string.IsNullOrWhiteSpace(model.Name) ? model.Id : model.Name,
+                reason is null, reason));
+        }
+        var tiers = catalog.Auto?.Tiers ?? [];
+        foreach (var (kind, offered) in new[]
+        {
+            (ModelStrategyKind.Auto, tiers.Where(tier => tier.Type == "auto").ToArray()),
+            (ModelStrategyKind.Fusion, tiers.Where(tier => tier.Type == "fusion").ToArray())
+        })
+        {
+            strategies.Add(new(new(kind, null), kind.ToString(), false, offered.Any(tier => tier.Status?.Enabled == true)
+                ? $"Offered to this account, but {GuardedRoutingReason}"
+                : offered.Length == 0 ? "Not offered to this account by the runtime."
+                : $"Not enabled for this account ({offered.Select(tier => tier.Status?.Message).FirstOrDefault(message => !string.IsNullOrWhiteSpace(message)) ?? "no reason given"})."));
+        }
+        return strategies.ToImmutable();
+    }
+#pragma warning restore MCPSDK001
+
+#pragma warning disable MCPSDK001 // The pinned SDK's session catalog is evaluation-only.
+    /// <summary>Reads each model's stated endpoints from a session catalog's raw entries; malformed entries state none.</summary>
+    internal static IReadOnlyDictionary<string, ImmutableArray<string>> Endpoints(SessionModelList catalog)
+    {
+        var endpoints = new Dictionary<string, ImmutableArray<string>>(StringComparer.Ordinal);
+        foreach (var entry in catalog.List ?? [])
+        {
+            if (entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String
+                && id.GetString() is { } name && !endpoints.ContainsKey(name))
+            {
+                endpoints[name] = entry.TryGetProperty("supported_endpoints", out var routes) && routes.ValueKind == JsonValueKind.Array
+                    ? [.. routes.EnumerateArray().Where(route => route.ValueKind == JsonValueKind.String).Select(route => route.GetString()!)]
+                    : [];
+            }
+        }
+        return endpoints;
+    }
+#pragma warning restore MCPSDK001
+
+    /// <summary>
+    /// The catalog eligibility shared by discovery and admission. A missing policy means the model needs no policy
+    /// acceptance; tool-call support must be stated, because a protected Run works only through host-owned tools.
+    /// </summary>
+    internal static string? Ineligible(Model model) =>
+        model.Policy is { } policy && policy.State != ModelPolicyState.Enabled ? $"Not enabled by the account policy ({policy.State.Value})."
+        : model.Utility == true ? "A utility model for background work, not a coding agent."
+        : model.Capabilities?.Supports?.ToolCalls != true ? "The catalog does not state that it supports tool calls."
+        : null;
+
+    /// <summary>Catalog text is runtime-supplied and shown to the user, so it must not carry a registered secret.</summary>
+    internal static void RefuseSecretCatalog(ImmutableArray<StrategyAvailability> strategies, EvidenceStore evidence)
+    {
+        if (strategies.Any(strategy => new[] { strategy.Strategy.ModelId, strategy.Name, strategy.Reason }
+                .Any(value => value is not null && evidence.ContainsSecret(value))))
+        {
+            throw new SecretLeakException("catalog");
+        }
+    }
+
     internal static Model SelectModel(IEnumerable<Model> catalog, string id)
     {
-        var model = catalog.SingleOrDefault(entry => entry.Id == id);
-        if (model is null || (model.Policy is { } policy && policy.State != ModelPolicyState.Enabled))
+        var model = catalog.SingleOrDefault(entry => entry.Id == id)
+            ?? throw new ComparisonBlockedException("The requested model is not available under the account policy.");
+        if (Ineligible(model) is { } reason)
         {
-            throw new InvalidOperationException("The requested model is not available under the account policy.");
+            // A deliberate, user-safe refusal: the reason is fixed text and the catalog's policy state.
+            throw new ComparisonBlockedException($"The requested model is not eligible: {reason}");
         }
 
         return model;

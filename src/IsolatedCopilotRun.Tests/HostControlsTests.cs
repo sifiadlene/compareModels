@@ -181,6 +181,20 @@ public sealed class HostControlsTests : IDisposable
         }
         var meta = new Uri(api, "/meta");
         var responses = new Uri(api, "/responses");
+        string approved = """{"model":"gpt-6-luna","tools":[{"type":"function","name":"bash"}]}""";
+
+        Assert.Equal(("bash", (string?)null), InferenceGuard.Inspect(responses, Body(approved), SdkRuntimeGate.InferenceHost, tools, "gpt-6-luna"));
+        foreach (string json in new[]
+        {
+            approved.Replace("gpt-6-luna", "gpt-6.1-terra"),
+            approved.Replace("gpt-6-luna", "GPT-6-LUNA"),
+            """{"model":"auto"}""",
+            """{"model":7}""",
+            """{"messages":[]}"""
+        })
+        {
+            Assert.Contains("approved model", InferenceGuard.Inspect(responses, Body(json), SdkRuntimeGate.InferenceHost, tools, "gpt-6-luna").Refusal);
+        }
 
         Assert.True(InferenceGuard.ComparisonRouteAllowed(HttpMethod.Get, meta, 0, inferenceEnabled: false));
         Assert.False(InferenceGuard.ComparisonRouteAllowed(HttpMethod.Post, responses, 2, inferenceEnabled: false));
@@ -258,20 +272,90 @@ public sealed class HostControlsTests : IDisposable
     [Fact]
     public void SdkPreflight_SelectsOnlyTheExactEligibleCatalogEntry()
     {
-        var eligible = new Sdk2Model { Id = "eligible", Name = "Eligible" };
-        var denied = new Sdk2Model
-        {
-            Id = "denied",
-            Name = "Denied",
-            Policy = new Sdk2ModelPolicy { State = Sdk2ModelPolicyState.Disabled }
-        };
-        Sdk2Model[] catalog = [eligible, denied];
+        var eligible = ToolModel("eligible");
+        var denied = ToolModel("denied");
+        denied.Policy = new Sdk2ModelPolicy { State = Sdk2ModelPolicyState.Disabled };
+        var utility = ToolModel("utility");
+        utility.Utility = true;
+        Sdk2Model[] catalog = [eligible, denied, utility, new Sdk2Model { Id = "unstated-tools" }];
 
         Assert.Same(eligible, SdkRuntimeGate.SelectModel(catalog, "eligible"));
-        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.SelectModel(catalog, "ELIGIBLE"));
-        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.SelectModel(catalog, "denied"));
+        Assert.Throws<ComparisonCore.ComparisonBlockedException>(() => SdkRuntimeGate.SelectModel(catalog, "ELIGIBLE"));
+        Assert.Throws<ComparisonCore.ComparisonBlockedException>(() => SdkRuntimeGate.SelectModel(catalog, "denied"));
+        Assert.Throws<ComparisonCore.ComparisonBlockedException>(() => SdkRuntimeGate.SelectModel(catalog, "utility"));
+        Assert.Throws<ComparisonCore.ComparisonBlockedException>(() => SdkRuntimeGate.SelectModel(catalog, "unstated-tools"));
         Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.SelectModel([eligible, eligible], "eligible"));
     }
+
+    private static Sdk2Model ToolModel(string id) =>
+        new() { Id = id, Name = id, Capabilities = new() { Supports = new() { ToolCalls = true } } };
+
+#pragma warning disable MCPSDK001 // The pinned SDK's catalogs are evaluation-only.
+    [Fact]
+    public void StrategyDiscovery_SelectsOnlyEnabledToolModelsOnTheGuardedRoute()
+    {
+        var sessionCatalog = new Microsoft.Copilot.Rpc.SessionModelList
+        {
+            List = [.. new[]
+            {
+                """{"id":"served","supported_endpoints":["/responses","ws:/responses"]}""",
+                """{"id":"messages","supported_endpoints":["/v1/messages"]}""",
+                """{"id":"denied","supported_endpoints":["/responses"]}""",
+                """{"id":"utility","supported_endpoints":["/responses"]}""",
+                """{"id":"no-tools","supported_endpoints":["/responses"]}""",
+                """{"id":"malformed","supported_endpoints":"/responses"}"""
+            }.Select(entry => JsonDocument.Parse(entry).RootElement)]
+        };
+        Microsoft.Copilot.Rpc.AutoTierDescriptor Tier(string type, bool enabled) =>
+            new() { Type = type, Status = new() { Enabled = enabled } };
+        var catalog = new Microsoft.Copilot.Rpc.ModelList
+        {
+            Models =
+            [
+                new Sdk2Model { Id = "served", Name = "Served", Capabilities = new() { Supports = new() { ToolCalls = true } } },
+                ToolModel("messages"),
+                ToolModel("unlisted"),
+                ToolModel("malformed"),
+                new Sdk2Model { Id = "denied", Policy = new Sdk2ModelPolicy { State = Sdk2ModelPolicyState.Disabled } },
+                new Sdk2Model { Id = "utility", Utility = true },
+                new Sdk2Model { Id = "no-tools", Capabilities = new() { Supports = new() { ToolCalls = false } } },
+                ToolModel("has space")
+            ],
+            Auto = new() { Tiers = [Tier("auto", true), Tier("fusion", false)] }
+        };
+
+        var strategies = SdkRuntimeGate.Strategies(catalog, SdkRuntimeGate.Endpoints(sessionCatalog));
+
+        var selectable = Assert.Single(strategies, strategy => strategy.Available);
+        Assert.Equal(new ComparisonCore.ModelStrategy(ComparisonCore.ModelStrategyKind.Fixed, "served"), selectable.Strategy);
+        Assert.Equal("Served", selectable.Name);
+        Assert.Equal(["denied", "malformed", "messages", "no-tools", "unlisted", "utility", null, null],
+            strategies.Where(strategy => !strategy.Available).Select(strategy => strategy.Strategy.ModelId));
+        Assert.Contains("Offered to this account", strategies.Single(strategy => strategy.Strategy.Kind == ComparisonCore.ModelStrategyKind.Auto).Reason);
+        Assert.Contains("Not enabled", strategies.Single(strategy => strategy.Strategy.Kind == ComparisonCore.ModelStrategyKind.Fusion).Reason);
+        Assert.All(SdkRuntimeGate.Strategies(new(), SdkRuntimeGate.Endpoints(new())), strategy =>
+            Assert.Equal("Not offered to this account by the runtime.", strategy.Reason));
+
+        string root = Path.Combine(Path.GetTempPath(), $"catalog-secret-{Guid.NewGuid():N}");
+        var evidence = new EvidenceStore(root);
+        evidence.AddSecret("synthetic-registered-secret");
+        SdkRuntimeGate.RefuseSecretCatalog(strategies, evidence);
+        foreach (var leaked in new[]
+        {
+            selectable with { Name = "Model synthetic-registered-secret" },
+            selectable with { Strategy = selectable.Strategy with { ModelId = "synthetic-registered-secret" } },
+            selectable with { Reason = "status synthetic-registered-secret" }
+        })
+        {
+            Assert.Throws<SecretLeakException>(() => SdkRuntimeGate.RefuseSecretCatalog([.. strategies, leaked], evidence));
+        }
+        if (Directory.Exists(root))
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+#pragma warning restore MCPSDK001
 
 #pragma warning disable MCPSDK001 // These direct tests exercise the pinned SDK 2 evaluation-only permission contract.
     [Theory]

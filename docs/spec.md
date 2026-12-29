@@ -226,6 +226,16 @@ unsandboxed fallback.
 * A Model strategy identifies a fixed model, Auto, or Fusion when actually
   supported. A Configuration adds capabilities, permissions, and initial
   contextual inputs.
+* Strategy discovery reads the signed-in account's runtime catalog through the
+  pinned SDK without sending a prompt or model request; it opens one session
+  without a model only to read the session catalog's endpoint data. A fixed
+  model is selectable only when the account policy does not disable it, it
+  states tool-call support and is not a utility model, and the session
+  catalog states that it is served on `/responses`, the only inference route
+  the host guard verifies; preflight admission rechecks the same route before
+  every Run. Auto and Fusion are reported with the account's status but are
+  refused for protected Runs, because the guard admits only exact fixed-model
+  requests. Nothing is substituted for a refused strategy.
 * A Run is one independent attempt by one Configuration on one Task. A
   Comparison fixes the participating Tasks, Configurations, and conditions.
 * Persist local history in a database with artifact storage. No existing

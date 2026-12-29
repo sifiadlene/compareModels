@@ -6,7 +6,7 @@
     <ScrollViewer x:Name="Root" HorizontalContentAlignment="Stretch">
         <Grid Padding="24">
             <StackPanel Spacing="12" MaxWidth="772">
-                <TextBlock Text="One safe Comparison" Style="{ThemeResource TitleTextBlockStyle}" />
+                <TextBlock Text="Compare Model strategies" Style="{ThemeResource TitleTextBlockStyle}" />
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <ComboBox x:Name="SavedTasks" Header="Saved Tasks" PlaceholderText="Reopen a saved Task" MinWidth="420"
                               DisplayMemberPath="Label" SelectionChanged="SavedTaskChanged"
@@ -30,7 +30,24 @@
                     <TextBox x:Name="CpuLimit" Header="CPU limit (cores; not enforceable on this backend, leave blank)" TextChanged="DraftChanged" />
                     <TextBox x:Name="MemoryLimit" Header="Memory limit (MiB; not enforceable on this backend, leave blank)" TextChanged="DraftChanged" />
                     <TextBox x:Name="ExecutionLimit" Header="Execution limit (minutes)" Text="10" TextChanged="DraftChanged" />
-                    <TextBox x:Name="Model" Header="Exact fixed Model strategy ID" TextChanged="DraftChanged" />
+                </StackPanel>
+                <TextBlock Text="Configurations" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                <StackPanel x:Name="ConfigurationForm" Spacing="8">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <ComboBox x:Name="Strategies" Header="Model strategy" PlaceholderText="Discover strategies first" MinWidth="420"
+                                  DisplayMemberPath="Label" AutomationProperties.AutomationId="ModelStrategies" />
+                        <Button x:Name="DiscoverButton" Content="Discover strategies" Click="Discover_Click" VerticalAlignment="Bottom"
+                                AutomationProperties.AutomationId="DiscoverStrategies" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <TextBox x:Name="ConfigurationName" Header="Configuration name" MinWidth="420"
+                                 AutomationProperties.AutomationId="ConfigurationName" />
+                        <Button x:Name="SaveConfigurationButton" Content="Save Configuration" Click="SaveConfiguration_Click"
+                                VerticalAlignment="Bottom" AutomationProperties.AutomationId="SaveConfiguration" />
+                    </StackPanel>
+                    <ListView x:Name="SavedConfigurations" Header="Saved Configurations (select each one to run)" SelectionMode="Multiple"
+                              DisplayMemberPath="Label" MaxHeight="200" SelectionChanged="ConfigurationsChanged"
+                              AutomationProperties.AutomationId="SavedConfigurations" />
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <Button x:Name="PrepareButton" Content="Preflight and review" Click="Prepare_Click"

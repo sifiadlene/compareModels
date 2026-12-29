@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -9,6 +10,8 @@ namespace IsolatedCopilotRun.Tests;
 
 public sealed class ComparisonPreparationTests(ITestOutputHelper output)
 {
+    private static readonly ImmutableArray<ConfigurationDraft> VerifiedModel = [new("terra", new(ModelStrategyKind.Fixed, "gpt-6.1-terra"))];
+
     [Fact]
     public async Task GitSnapshotUsesCommittedObjectsRatherThanWorkingFilesOrExportRules()
     {
@@ -235,8 +238,8 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         File.WriteAllText(Path.Combine(fixture.Root, "sample.py"), "print('baseline')\n");
         var commit = fixture.Commit();
         var image = await ComparisonPreflight.PrepareImageAsync(output.WriteLine, deadline.Token);
-        var draft = new SingleRunDraft(new(fixture.Root, commit, "Change the sample output", "python3", "",
-            "python-line", ["sample.py", "expected"], new(ComparisonPreflight.RunTimeout)), ComparisonPreflight.ModelId);
+        var draft = new ComparisonDraft(new(fixture.Root, commit, "Change the sample output", "python3", "",
+            "python-line", ["sample.py", "expected"], new(ComparisonPreflight.RunTimeout)), VerifiedModel);
 
         var refusal = await Assert.ThrowsAsync<TaskPreparationException>(
             () => new ComparisonPreflight().PrepareAsync(draft, deadline.Token));
@@ -254,13 +257,13 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         foreach (string reference in new[] { "python:3.12", "ghcr.io/owner/image", "debian@sha256:abc", "-o=evil" })
         {
             var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => new ComparisonPreflight()
-                .PrepareAsync(new(task with { Packages = reference }, ComparisonPreflight.ModelId), CancellationToken.None));
+                .PrepareAsync(new(task with { Packages = reference }, VerifiedModel), CancellationToken.None));
             Assert.Contains("Image references", refusal.Message);
         }
         foreach (var limits in new TaskLimits[] { new(ComparisonPreflight.RunTimeout, CpuCount: 2), new(ComparisonPreflight.RunTimeout, MemoryMiB: 512) })
         {
             var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => new ComparisonPreflight()
-                .PrepareAsync(new(task with { Limits = limits }, ComparisonPreflight.ModelId), CancellationToken.None));
+                .PrepareAsync(new(task with { Limits = limits }, VerifiedModel), CancellationToken.None));
             Assert.Contains("cannot enforce CPU or memory", refusal.Message);
         }
         Assert.Equal("python3 git=1:2.39", ComparisonPreflight.NormalizePackages("  python3\n git=1:2.39 "));
@@ -268,8 +271,42 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         const string syntheticCredential = "fixture-secret-not-a-credential";
         var unsafeDraft = await Assert.ThrowsAsync<UnsafeDraftException>(() => new ComparisonPreflight(syntheticCredential)
             .PrepareAsync(new(task with { Packages = "python:3.12", SetupCommand = $"echo {syntheticCredential}" },
-                ComparisonPreflight.ModelId), CancellationToken.None));
+                VerifiedModel), CancellationToken.None));
         Assert.DoesNotContain(syntheticCredential, unsafeDraft.Message);
+
+        foreach (var strategy in new ModelStrategy[] { new(ModelStrategyKind.Auto, null), new(ModelStrategyKind.Fusion, null),
+            new(ModelStrategyKind.Fixed, "gpt 6"), new(ModelStrategyKind.Fixed, null) })
+        {
+            var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => new ComparisonPreflight().PrepareAsync(
+                new(task, [.. VerifiedModel, new("second", strategy)]), CancellationToken.None));
+            Assert.Contains("'second'", refusal.Message);
+            Assert.Contains(strategy.Kind == ModelStrategyKind.Fixed ? "exact model ID" : "not substituted", refusal.Message);
+        }
+    }
+
+    [Fact]
+    public async Task RevalidationRefusesChangedSettingsBeforeEnvironmentOrModelWork()
+    {
+        var valid = ComparisonPreflight.Effective("first", new(ModelStrategyKind.Fixed, "gpt-6-luna"));
+        var second = ComparisonPreflight.Effective("second", new(ModelStrategyKind.Fixed, "gpt-6.1-terra"));
+        var task = new ComparisonCore.TaskDefinition("task", "pinned-commit", "Change the sample output", "missing-image", ComparisonPreflight.RunTimeout,
+            TimeSpan.FromMinutes(2), [new("acceptance", "python-line", Arguments: ["sample.py", "expected"])],
+            "missing-repository", "missing-baseline", PreparedState: "missing-state");
+        var preparation = new TaskPreparation(PreparationStatus.Ready, null, "pinned-commit", "missing-image", "missing-state", 0, 1);
+        foreach (var changed in new[]
+        {
+            second with { Strategy = new(ModelStrategyKind.Auto, null) },
+            second with { Strategy = new(ModelStrategyKind.Fixed, "gpt 6") },
+            second with { Tools = [.. second.Tools, "web_fetch"] },
+            second with { Tools = [.. second.Tools.Skip(1)] },
+            second with { Permissions = [.. second.Permissions.Skip(1)] },
+            second with { InitialContext = ["Extra instructions"] }
+        })
+        {
+            var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => new ComparisonPreflight("fixture-secret-not-a-credential")
+                .RevalidateAsync(new(task, [valid, changed], preparation), CancellationToken.None));
+            Assert.Equal("Configuration 'second' no longer matches a verified fixed-model setup.", refusal.Message);
+        }
     }
 
     [WslFact]
@@ -285,10 +322,10 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
             new(ComparisonPreflight.RunTimeout));
 
         var first = (await Assert.ThrowsAsync<TaskPreparationException>(() => new ComparisonPreflight()
-            .PrepareAsync(new(task, ComparisonPreflight.ModelId), deadline.Token))).Preparation;
+            .PrepareAsync(new(task, VerifiedModel), deadline.Token))).Preparation;
         Assert.Equal((PreparationStatus.Ready, 0, 0), (first.Status, first.SetupExitCode, first.BaselineExitCode));
         var second = (await Assert.ThrowsAsync<TaskPreparationException>(() => new ComparisonPreflight()
-            .PrepareAsync(new(task, ComparisonPreflight.ModelId), deadline.Token))).Preparation;
+            .PrepareAsync(new(task, VerifiedModel), deadline.Token))).Preparation;
         Assert.Equal(first.PreparedState, second.PreparedState);
         Assert.Equal(first.Environment, second.Environment);
 
@@ -299,26 +336,46 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         Assert.False(File.Exists(Path.Combine(fixture.Root, "generated.py")));
 
         var failed = (await Assert.ThrowsAsync<TaskPreparationException>(() => new ComparisonPreflight()
-            .PrepareAsync(new(task with { SetupCommand = "echo setup-diagnostic; exit 3" }, ComparisonPreflight.ModelId),
+            .PrepareAsync(new(task with { SetupCommand = "echo setup-diagnostic; exit 3" }, VerifiedModel),
                 deadline.Token))).Preparation;
         Assert.Equal((PreparationStatus.SetupFailed, 3, (int?)null), (failed.Status, failed.SetupExitCode, failed.BaselineExitCode));
         Assert.Contains("setup-diagnostic", failed.Diagnostic);
         Assert.Equal(first.Environment, failed.Environment);
 
         var reused = (await Assert.ThrowsAsync<TaskPreparationException>(() => new ComparisonPreflight()
-            .PrepareAsync(new(task with { SetupCommand = "exit 9" }, ComparisonPreflight.ModelId, first.PreparedState),
+            .PrepareAsync(new(task with { SetupCommand = "exit 9" }, VerifiedModel, first.PreparedState),
                 deadline.Token))).Preparation;
         Assert.Equal((PreparationStatus.Ready, first.PreparedState), (reused.Status, reused.PreparedState));
 
         var removed = (await Assert.ThrowsAsync<TaskPreparationException>(() => new ComparisonPreflight()
-            .PrepareAsync(new(task with { SetupCommand = "rm sample.py" }, ComparisonPreflight.ModelId), deadline.Token))).Preparation;
+            .PrepareAsync(new(task with { SetupCommand = "rm sample.py" }, VerifiedModel), deadline.Token))).Preparation;
         Assert.Equal((PreparationStatus.EvaluatorUnavailable, (int?)null), (removed.Status, removed.BaselineExitCode));
         Assert.Contains("removed the checked script", removed.Diagnostic);
 
         var emptyDirectory = (await Assert.ThrowsAsync<TaskPreparationException>(() => new ComparisonPreflight()
-            .PrepareAsync(new(task with { SetupCommand = "mkdir build" }, ComparisonPreflight.ModelId), deadline.Token))).Preparation;
+            .PrepareAsync(new(task with { SetupCommand = "mkdir build" }, VerifiedModel), deadline.Token))).Preparation;
         Assert.Equal(PreparationStatus.SetupFailed, emptyDirectory.Status);
         Assert.Contains("empty directory", emptyDirectory.Diagnostic);
+    }
+
+    [SignedInFact]
+    public async Task SignedInDiscoveryListsOnlyVerifiedStrategiesAsSelectable()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        var strategies = await ComparisonPreflight.FromEnvironment().DiscoverStrategiesAsync(deadline.Token);
+        foreach (var strategy in strategies)
+        {
+            output.WriteLine($"{strategy.Strategy.Kind} {strategy.Strategy.ModelId} '{strategy.Name}': "
+                + (strategy.Available ? "selectable" : strategy.Reason));
+        }
+
+        // Which strategies an account is offered varies; only how they are classified is asserted.
+        Assert.All(strategies.Where(strategy => strategy.Available), strategy =>
+            Assert.Equal(ModelStrategyKind.Fixed, strategy.Strategy.Kind));
+        Assert.All(strategies.Where(strategy => !strategy.Available), strategy => Assert.False(string.IsNullOrWhiteSpace(strategy.Reason)));
+        Assert.Equal([ModelStrategyKind.Auto, ModelStrategyKind.Fusion],
+            strategies.Where(strategy => strategy.Strategy.Kind != ModelStrategyKind.Fixed).Select(strategy => strategy.Strategy.Kind));
+        Assert.Equal(strategies.Length, strategies.Select(strategy => strategy.Strategy).Distinct().Count());
     }
 
     private static ComparisonSnapshot Candidate(string source)

@@ -86,6 +86,29 @@ public sealed class SdkUsageEvidenceTests : IDisposable
         Assert.Equal(retained.ToJson(), Assert.Single(File.ReadAllLines(Path.Combine(_root, "usage.jsonl"))));
     }
 
+    [Fact]
+    public void LiveCallback_CollectsTurnEndModelsAndRejectsSecretBearingOnes()
+    {
+        const string rejectedValue = "synthetic-registered-secret";
+        var evidence = new EvidenceStore(_root);
+        evidence.AddSecret(rejectedValue);
+        var usage = new SdkUsageEvidence(evidence, "fixed", retainRaw: false);
+        var onEvent = Assert.IsType<Action<SessionEvent>>(SdkRuntimeGate.CreateSessionOptions(evidence, usage, []).Events?.OnEvent);
+
+        onEvent(CreateEvent("assistant.turn_end", """{"turnId":"1","model":"fixed"}"""));
+        onEvent(CreateEvent("assistant.turn_end", """{"turnId":"2","model":"fixed"}"""));
+        onEvent(CreateEvent("assistant.turn_end", $$"""{"turnId":"3","model":"{{rejectedValue}}"}"""));
+        onEvent(CreateEvent("assistant.turn_end", """{"turnId":"4","model":"router"}"""));
+        onEvent(CreateEvent("assistant.turn_end", """{"turnId":"5"}"""));
+
+        Assert.Equal(new[] { "fixed", "router" }, usage.ReportedModels().ToArray());
+        Assert.Null(usage.ReportedCounts());
+        Assert.Equal(0, usage.ModelCalls);
+        Assert.Contains(nameof(SecretLeakException), Assert.Throws<InvalidOperationException>(usage.ThrowIfFailed).Message);
+        Assert.False(Directory.Exists(_root) && Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories)
+            .Any(file => File.ReadAllText(file).Contains(rejectedValue, StringComparison.Ordinal)));
+    }
+
     private static SessionEvent CreateEvent(string type, string data) => SessionEvent.FromJson($$"""
         {"type":"{{type}}","id":"{{Guid.NewGuid()}}","timestamp":"2026-01-01T00:00:00Z","parentId":null,
          "agentId":"delegate-1","ephemeral":{{(type == "assistant.usage" ? "true" : "false")}},"data":{{data}}}
