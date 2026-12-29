@@ -113,10 +113,12 @@ public sealed class RunLedger(string runId, string evidence)
     /// <summary>Records a role whose release was verified.</summary>
     public void Release(string role) => _active.Remove(role);
 
+    internal bool HasUnreleasedRoles => _active.Count != 0;
+
     /// <summary>Removes the marker when every started role was released; otherwise keeps it and returns false.</summary>
     public bool Close()
     {
-        if (_active.Count > 0)
+        if (HasUnreleasedRoles)
         {
             return false;
         }
@@ -265,11 +267,16 @@ public sealed class MxcExecutor : IDisposable
             }
         }
 
+        await SeedArchiveAsync(archive.ToArray(), cancellationToken, asWorkload);
+    }
+
+    internal async Task SeedArchiveAsync(byte[] archive, CancellationToken cancellationToken, bool asWorkload)
+    {
         string extract = "cd /workspace && tar -x --no-same-owner --no-same-permissions -f -";
         string[] argv = asWorkload
             ? ["/bin/bash", "-c", $"{MxcRoles.WorkloadExports}; exec \"$@\"", "seed", Drop, "/bin/sh", "-c", extract]
             : ["/bin/bash", "-c", $"{MxcRoles.WorkloadExports}; {extract} && chmod -R a-w,a+rX /workspace"];
-        var (exitCode, stdout, stderr) = await ExecAsync(argv, archive.ToArray(), ProbeLimit, cancellationToken);
+        var (exitCode, stdout, stderr) = await ExecAsync(argv, archive, ProbeLimit, cancellationToken);
         if (exitCode != 0)
         {
             throw new InvalidOperationException(
@@ -278,11 +285,19 @@ public sealed class MxcExecutor : IDisposable
     }
 
     /// <summary>Returns <c>/workspace</c> as a tar stream produced by the workload user; links stay entries.</summary>
-    public async Task<byte[]> CaptureAsync(CancellationToken cancellationToken)
+    public async Task<byte[]> CaptureAsync(CancellationToken cancellationToken, int? maxBytes = null)
     {
+        string[] args = maxBytes is int limit
+            ? ["/bin/bash", "-o", "pipefail", "-c", "/bin/tar -c -f - -C /workspace . 2>/dev/null | head -c \"$1\"",
+                "capture", (limit + 1L).ToString(System.Globalization.CultureInfo.InvariantCulture)]
+            : ["/bin/tar", "-c", "-f", "-", "-C", "/workspace", "."];
         var (exitCode, stdout, stderr) = await ExecAsync(
-            ["/bin/bash", "-c", $"{MxcRoles.WorkloadExports}; exec \"$@\"", "capture", Drop, "/bin/tar", "-c", "-f", "-", "-C", "/workspace", "."],
+            ["/bin/bash", "-c", $"{MxcRoles.WorkloadExports}; exec \"$@\"", "capture", Drop, .. args],
             null, ProbeLimit, cancellationToken);
+        if (maxBytes is int bound && stdout.Length > bound)
+        {
+            throw new InvalidDataException("The captured project exceeds the archive limit.");
+        }
         if (exitCode != 0)
         {
             throw new InvalidOperationException($"The role workspace could not be captured: {Encoding.UTF8.GetString(stderr).Trim()}");

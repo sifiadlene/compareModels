@@ -1,0 +1,40 @@
+<Window
+    x:Class="CompareModels.WinUI.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="compareModels">
+    <ScrollViewer x:Name="Root" HorizontalContentAlignment="Stretch">
+        <Grid Padding="24">
+            <StackPanel Spacing="12" MaxWidth="772">
+                <TextBlock Text="One safe Comparison" Style="{ThemeResource TitleTextBlockStyle}" />
+                <StackPanel x:Name="Form" Spacing="8">
+                    <TextBox x:Name="Repository" Header="Local Git repository" TextChanged="DraftChanged" />
+                    <TextBox x:Name="Commit" Header="Starting commit" TextChanged="DraftChanged" />
+                    <TextBox x:Name="Prompt" Header="Coding prompt" AcceptsReturn="True" TextWrapping="Wrap" TextChanged="DraftChanged" />
+                    <TextBox x:Name="Image" Header="Prepared Linux image identity" TextChanged="DraftChanged" />
+                    <TextBox x:Name="CheckCommand" Header="Protected acceptance command" TextChanged="DraftChanged" />
+                    <TextBox x:Name="CheckArguments" Header="Check arguments (script path, then expected output line)" AcceptsReturn="True"
+                             TextChanged="DraftChanged" />
+                    <TextBox x:Name="Model" Header="Exact fixed Model strategy ID" TextChanged="DraftChanged" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="PrepareButton" Content="Preflight and review" Click="Prepare_Click"
+                            AutomationProperties.AutomationId="ComparisonPrepare" />
+                    <Button x:Name="CancelButton" Content="Cancel" Click="Cancel_Click" IsEnabled="False"
+                            AutomationProperties.AutomationId="ComparisonCancel" />
+                </StackPanel>
+                <TextBlock x:Name="StatusText" Text="No Run started." TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="ComparisonStatus" />
+                <TextBlock Text="Local history" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                <ComboBox x:Name="History" Header="Saved Comparisons" PlaceholderText="Select a Comparison"
+                          DisplayMemberPath="Label" SelectionChanged="HistoryChanged"
+                          AutomationProperties.AutomationId="ComparisonHistory" />
+                <TextBlock x:Name="ResultText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                           AutomationProperties.AutomationId="ComparisonResult" />
+                <TextBox x:Name="Diff" Header="Code diff (untrusted text)" Text="Not available." IsReadOnly="True"
+                         AcceptsReturn="True" MaxHeight="280" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         AutomationProperties.AutomationId="ComparisonDiff" />
+            </StackPanel>
+        </Grid>
+    </ScrollViewer>
+</Window>

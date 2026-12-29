@@ -52,6 +52,9 @@ internal sealed class ComparisonHistory : IDisposable
         Read<Comparison>("SELECT payload FROM comparisons WHERE id = $id", ("$id", Key(id))).SingleOrDefault()
             ?? throw new KeyNotFoundException($"No Comparison with ID {id}.");
 
+    public ImmutableArray<Comparison> ReadComparisons() =>
+        Read<Comparison>("SELECT payload FROM comparisons ORDER BY rowid DESC");
+
     public void StartComparison(Guid id)
     {
         if (Write("UPDATE comparisons SET started = 1 WHERE id = $id AND started = 0", ("$id", Key(id))) != 1)

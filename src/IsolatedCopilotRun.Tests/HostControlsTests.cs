@@ -179,6 +179,16 @@ public sealed class HostControlsTests : IDisposable
         {
             Assert.Contains(fragment, InferenceGuard.Inspect(url, Body(json), SdkRuntimeGate.InferenceHost, tools).Refusal);
         }
+        var meta = new Uri(api, "/meta");
+        var responses = new Uri(api, "/responses");
+
+        Assert.True(InferenceGuard.ComparisonRouteAllowed(HttpMethod.Get, meta, 0, inferenceEnabled: false));
+        Assert.False(InferenceGuard.ComparisonRouteAllowed(HttpMethod.Post, responses, 2, inferenceEnabled: false));
+        Assert.True(InferenceGuard.ComparisonRouteAllowed(HttpMethod.Post, responses, 2, inferenceEnabled: true));
+        Assert.False(InferenceGuard.ComparisonRouteAllowed(HttpMethod.Post, responses, 0, inferenceEnabled: true));
+        Assert.False(InferenceGuard.ComparisonRouteAllowed(HttpMethod.Get, responses, 0, inferenceEnabled: true));
+        Assert.False(InferenceGuard.ComparisonRouteAllowed(HttpMethod.Post, new Uri(api, "/responses?mode=other"), 2, inferenceEnabled: true));
+        Assert.False(InferenceGuard.ComparisonRouteAllowed(HttpMethod.Post, new Uri(api, "/chat/completions"), 2, inferenceEnabled: true));
     }
 
     [Fact]

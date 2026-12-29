@@ -9,7 +9,7 @@ public sealed class SdkUsageEvidenceTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"sdk-usage-{Guid.NewGuid():N}");
 
     [Fact]
-    public void LiveCallback_PersistsOnlyUsageEventsWithReportedValues()
+    public void LiveCallback_RetainsReportedValuesWithoutInventingMissingCounts()
     {
         var evidence = new EvidenceStore(_root);
         var usage = new SdkUsageEvidence(evidence);
@@ -42,6 +42,29 @@ public sealed class SdkUsageEvidenceTests : IDisposable
         Assert.False(callData.TryGetProperty("outputTokens", out _));
         using var checkpoint = JsonDocument.Parse(lines[2]);
         Assert.False(checkpoint.RootElement.GetProperty("data").TryGetProperty("totalPremiumRequests", out _));
+
+        var comparison = new SdkUsageEvidence(evidence, "fixed", retainRaw: false);
+        Assert.Null(comparison.ReportedCounts());
+        Assert.Null(comparison.ReportedUnits());
+        var first = CreateEvent("assistant.usage",
+            """{"model":"fixed","inputTokens":2,"outputTokens":0,"cost":1,"copilotUsage":{"totalNanoAiu":4}}""");
+        comparison.Record(first);
+        comparison.Record(first);
+        comparison.Record(CreateEvent("assistant.usage", """{"model":"fixed","inputTokens":3,"copilotUsage":{"totalNanoAiu":7}}"""));
+
+        var counts = Assert.IsType<ComparisonCore.ReportedUsage>(comparison.ReportedCounts());
+        Assert.True(counts.IsPartial);
+        Assert.Equal(5L, counts.InputTokens);
+        Assert.Null(counts.OutputTokens);
+        var source = Assert.Single(counts.Attribution.GetValueOrDefault());
+        Assert.Equal("fixed", source.ModelId);
+        Assert.Equal("delegate-1", source.AgentId);
+        Assert.Equal(5L, source.InputTokens);
+        var units = Assert.IsType<ComparisonCore.ReportedRuntimeUsage>(comparison.ReportedUnits());
+        Assert.Equal(11m, units.Quantity);
+        Assert.Equal("nano-AIU", units.Unit);
+        Assert.Equal(lines, File.ReadAllLines(path));
+        Assert.Equal(2, File.ReadAllLines(Path.Combine(_root, "comparison-usage.jsonl")).Length);
     }
 
     [Fact]
