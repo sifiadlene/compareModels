@@ -53,10 +53,7 @@ internal static class ProtectedLineEvaluation
             using var evaluator = await MxcExecutor.ProvisionAsync(image, MxcRoles.DeniedNetwork, token,
                 workspaceOwner: "0:0", ledger: ledger, role: "comparison-evaluation");
             await IsolationChecks.VerifyExecutorAsync(evaluator, token);
-            var network = await evaluator.WorkloadProbeAsync(
-                "awk 'NR > 1 && $2 == \"00000000\" {exit 1}' /proc/net/route && " +
-                "awk '$NF != \"lo\" {exit 1}' /proc/net/if_inet6", token);
-            if (network.ExitCode != 0)
+            if (!await VerifyDeniedNetworkAsync(evaluator, token))
             {
                 return new(check.Id, null, Diagnostic: "The Evaluation network boundary could not be verified.");
             }
@@ -103,6 +100,12 @@ internal static class ProtectedLineEvaluation
             }
         }
     }
+
+    /// <summary>Confirms from inside the role that it has no default route and only loopback IPv6.</summary>
+    internal static async Task<bool> VerifyDeniedNetworkAsync(MxcExecutor role, CancellationToken token) =>
+        (await role.WorkloadProbeAsync(
+            "awk 'NR > 1 && $2 == \"00000000\" {exit 1}' /proc/net/route && " +
+            "awk '$NF != \"lo\" {exit 1}' /proc/net/if_inet6", token)).ExitCode == 0;
 
     private static async Task<ExecutorProcessResult> RunPythonAsync(MxcExecutor evaluator, TimeSpan timeout, CancellationToken token,
         params string[] arguments)

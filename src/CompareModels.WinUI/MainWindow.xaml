@@ -7,14 +7,29 @@
         <Grid Padding="24">
             <StackPanel Spacing="12" MaxWidth="772">
                 <TextBlock Text="One safe Comparison" Style="{ThemeResource TitleTextBlockStyle}" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <ComboBox x:Name="SavedTasks" Header="Saved Tasks" PlaceholderText="Reopen a saved Task" MinWidth="420"
+                              DisplayMemberPath="Label" SelectionChanged="SavedTaskChanged"
+                              AutomationProperties.AutomationId="SavedTasks" />
+                    <Button x:Name="NewTaskButton" Content="New Task" Click="NewTask_Click" VerticalAlignment="Bottom"
+                            AutomationProperties.AutomationId="NewTask" />
+                </StackPanel>
+                <TextBlock x:Name="PreparationText" Text="New Task. Not prepared." TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                           AutomationProperties.AutomationId="TaskPreparation" />
                 <StackPanel x:Name="Form" Spacing="8">
                     <TextBox x:Name="Repository" Header="Local Git repository" TextChanged="DraftChanged" />
                     <TextBox x:Name="Commit" Header="Starting commit" TextChanged="DraftChanged" />
                     <TextBox x:Name="Prompt" Header="Coding prompt" AcceptsReturn="True" TextWrapping="Wrap" TextChanged="DraftChanged" />
-                    <TextBox x:Name="Image" Header="Prepared Linux image identity" TextChanged="DraftChanged" />
+                    <TextBox x:Name="Packages" Header="Linux build recipe: Debian packages (name or name=version)" Text="python3"
+                             TextChanged="DraftChanged" />
+                    <TextBox x:Name="Setup" Header="Setup command (bash, runs once without network before timing)" AcceptsReturn="True"
+                             TextChanged="DraftChanged" />
                     <TextBox x:Name="CheckCommand" Header="Protected acceptance command" TextChanged="DraftChanged" />
                     <TextBox x:Name="CheckArguments" Header="Check arguments (script path, then expected output line)" AcceptsReturn="True"
                              TextChanged="DraftChanged" />
+                    <TextBox x:Name="CpuLimit" Header="CPU limit (cores; not enforceable on this backend, leave blank)" TextChanged="DraftChanged" />
+                    <TextBox x:Name="MemoryLimit" Header="Memory limit (MiB; not enforceable on this backend, leave blank)" TextChanged="DraftChanged" />
+                    <TextBox x:Name="ExecutionLimit" Header="Execution limit (minutes)" Text="10" TextChanged="DraftChanged" />
                     <TextBox x:Name="Model" Header="Exact fixed Model strategy ID" TextChanged="DraftChanged" />
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" Spacing="8">

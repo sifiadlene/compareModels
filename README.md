@@ -32,9 +32,9 @@ and earlier MXC spike results remain historical evidence in
 
 ## One-Run WinUI Comparison
 
-On Windows with Git, WSL 3.0.5 or later, and MXC WSLc 1.3.0, prepare both
-images before opening the desktop app. Image preparation can download
-dependencies; preflight and execution use only the prepared cache.
+On Windows with Git, WSL 3.0.5 or later, and MXC WSLc 1.3.0, prepare the
+agent image before opening the desktop app. Optionally warm the default
+`python3` Task image as well. Image preparation can download dependencies.
 
 ```powershell
 dotnet run --project .\src\IsolatedCopilotRun\IsolatedCopilotRun.csproj -c Release -- prepare-comparison-image
@@ -50,8 +50,28 @@ environment:
 dotnet run --project .\src\CompareModels.WinUI\CompareModels.WinUI.csproj -c Release
 ```
 
-Use a local checkout with its own `.git` directory, a fixed commit ID, a
-prompt, and the printed Python image identity. The initial check command
+Use a local checkout with its own `.git` directory, a fixed commit ID, and a
+prompt. The Task environment is an app-owned build recipe: Debian package
+names (optionally `name=version`) installed on the app's digest-pinned
+Debian base. Image references, tags, and registries are refused because
+the executor trusts the image's shell and sandbox helpers. Preparation
+builds or reuses the recipe image and retains its digest identity. A saved
+Task keeps that digest; if the same recipe later resolves to another image,
+preparation is refused and the user must save a new Task.
+
+An optional setup command runs once in bash as the unprivileged workload,
+without network access, confined to the project workspace, within five
+minutes. The resulting workspace is retained by content identity, and every
+Run is seeded from it before the agent timer starts; preparing an unchanged
+saved Task again reuses that state rather than rerunning setup. Setup may
+not leave empty directories, which the retained state cannot carry. A failed setup is
+saved on the Task and cannot launch. CPU and memory limits can be recorded,
+but the stable MXC 1.3.0 WSLc backend cannot enforce them, so preparation
+refuses launch while either is set. The execution limit is ten minutes.
+Saved Tasks can be reopened to edit them or inspect their preparation
+result.
+
+The initial check command
 is `python-line`: give the tracked relative `.py` path, then the expected
 single line, one argument per line. The app scores the standalone script's
 exit and exact output (including diagnostics) separately from the Task
@@ -59,7 +79,9 @@ workspace; it does not execute arbitrary shell acceptance commands or
 trust JUnit files from the candidate. Python runs in isolated mode and can
 import modules from the checked script's directory. Evaluation has a
 two-minute budget; a candidate that exceeds the execution or output limit
-fails the check, while an unrunnable baseline blocks approval.
+fails the check. The baseline check runs on the prepared starting state: a
+check that runs and fails is recorded and may proceed to approval, while an
+unrunnable check blocks launch with its diagnostic.
 
 The baseline uses committed blobs only and rejects symlinks, submodules,
 and unsupported paths. Capture excludes only newly generated `.pyc` files

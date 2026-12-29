@@ -12,6 +12,8 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? _operation;
     private ContentDialog? _confirmation;
     private bool _closeRequested;
+    private Guid? _savedTaskId;
+    private bool _refreshingTasks;
 
     internal MainWindow(Func<ComparisonWorkflow> openWorkflow)
     {
@@ -32,6 +34,7 @@ public sealed partial class MainWindow : Window
         {
             _workflow = openWorkflow();
             RefreshHistory();
+            RefreshTasks(null, load: false);
         }
         catch (Exception exception)
         {
@@ -50,9 +53,18 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
+        if (!TryReadLimit(CpuLimit.Text, out int? cpu) || !TryReadLimit(MemoryLimit.Text, out int? memory)
+            || !TryReadLimit(ExecutionLimit.Text, out int? executionMinutes) || executionMinutes is not int minutes)
+        {
+            StatusText.Text = "Blocked: enter limits as positive whole numbers. The execution limit is required.";
+            return;
+        }
 
-        var draft = new SingleRunDraft(Repository.Text.Trim(), Commit.Text.Trim(), Prompt.Text, Image.Text.Trim(),
-            CheckCommand.Text.Trim(), ReadArguments(CheckArguments.Text), Model.Text.Trim());
+        var draft = new SingleRunDraft(new(Repository.Text.Trim(), Commit.Text.Trim(), Prompt.Text, Packages.Text.Trim(),
+            Setup.Text.ReplaceLineEndings("\n").Trim(), CheckCommand.Text.Trim(), ReadArguments(CheckArguments.Text),
+            new(TimeSpan.FromMinutes(minutes), cpu, memory)), Model.Text.Trim());
+        Guid? taskId = _savedTaskId;
+        var before = workflow.GetSavedTasks().ToDictionary(task => task.Id, task => task.PreparedAt);
         using var operation = new CancellationTokenSource();
         _operation = operation;
         SetDraftEnabled(false);
@@ -60,8 +72,8 @@ public sealed partial class MainWindow : Window
         Guid? selected = null;
         try
         {
-            StatusText.Text = "Checking prerequisites and protected baseline. No model request will be sent.";
-            var comparison = await Task.Run(() => workflow.PrepareSingleRunAsync(draft, operation.Token));
+            StatusText.Text = "Preparing the Task and checking the protected baseline. No model request will be sent.";
+            var comparison = await Task.Run(() => workflow.PrepareSingleRunAsync(draft, taskId, operation.Token));
             operation.Token.ThrowIfCancellationRequested();
             selected = comparison.Id;
             StatusText.Text = "Ready for review. No Run has started.";
@@ -121,6 +133,10 @@ public sealed partial class MainWindow : Window
                 try
                 {
                     RefreshHistory(selected);
+                    // Reload the editor only from a Task this attempt saved; a refused or cancelled attempt keeps edits.
+                    var saved = workflow.GetSavedTasks().FirstOrDefault(task =>
+                        !before.TryGetValue(task.Id, out var preparedAt) || preparedAt != task.PreparedAt);
+                    RefreshTasks(saved?.Id ?? taskId, load: saved is not null);
                 }
                 catch (Exception exception)
                 {
@@ -137,6 +153,81 @@ public sealed partial class MainWindow : Window
             input.IsEnabled = enabled;
         }
         PrepareButton.IsEnabled = enabled;
+        SavedTasks.IsEnabled = enabled;
+        NewTaskButton.IsEnabled = enabled;
+    }
+
+    private void RefreshTasks(Guid? selected, bool load)
+    {
+        var items = _workflow!.GetSavedTasks().Select(task => new TaskItem(task)).ToArray();
+        _refreshingTasks = true;
+        try
+        {
+            SavedTasks.ItemsSource = items;
+            SavedTasks.SelectedItem = items.FirstOrDefault(item => item.Task.Id == selected);
+        }
+        finally
+        {
+            _refreshingTasks = false;
+        }
+        if (load && SavedTasks.SelectedItem is TaskItem item)
+        {
+            LoadTask(item.Task);
+        }
+    }
+
+    private void SavedTaskChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (!_refreshingTasks && SavedTasks.SelectedItem is TaskItem item)
+        {
+            LoadTask(item.Task);
+        }
+    }
+
+    private void LoadTask(SavedTask task)
+    {
+        _savedTaskId = task.Id;
+        var draft = task.Draft;
+        Repository.Text = draft.RepositoryPath;
+        Commit.Text = draft.Commit;
+        Prompt.Text = draft.Prompt;
+        Packages.Text = draft.Packages;
+        Setup.Text = draft.SetupCommand;
+        CheckCommand.Text = draft.AcceptanceCommand;
+        CheckArguments.Text = draft.AcceptanceArguments.IsDefaultOrEmpty ? "" : string.Join('\n', draft.AcceptanceArguments);
+        CpuLimit.Text = draft.Limits.CpuCount?.ToString() ?? "";
+        MemoryLimit.Text = draft.Limits.MemoryMiB?.ToString() ?? "";
+        ExecutionLimit.Text = draft.Limits.RunTimeout.TotalMinutes.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var preparation = task.Preparation;
+        PreparationText.Text = $"Preparation ({task.PreparedAt.ToLocalTime():g}): {preparation.Status}" +
+            $"\nResolved commit: {Display(preparation.StartingCommit)}\nImage digest: {Display(preparation.Environment)}" +
+            $"\nPrepared starting state: {Display(preparation.PreparedState)}" +
+            $"\nSetup exit status: {(draft.SetupCommand.Length == 0 ? "No setup" : Display(preparation.SetupExitCode))}" +
+            $"\nBaseline check: {preparation.BaselineExitCode switch { null => "Could not run", 0 => "Passed (exit 0)", int code => $"Failed (exit {code})" }}" +
+            (preparation.Diagnostic is { } diagnostic ? $"\n{diagnostic}" : "");
+    }
+
+    private void NewTask_Click(object sender, RoutedEventArgs args)
+    {
+        _savedTaskId = null;
+        SavedTasks.SelectedItem = null;
+        PreparationText.Text = "New Task. Not prepared.";
+    }
+
+    private static bool TryReadLimit(string text, out int? value)
+    {
+        value = null;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return true;
+        }
+        if (int.TryParse(text.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture,
+            out int parsed) && parsed > 0)
+        {
+            value = parsed;
+            return true;
+        }
+        return false;
     }
 
     private void RefreshHistory(Guid? selected = null)
@@ -232,7 +323,8 @@ public sealed partial class MainWindow : Window
         string arguments = command is not null && !command.Arguments.IsDefaultOrEmpty
             ? System.Text.Json.JsonSerializer.Serialize(command.Arguments) : "[]";
         return $"Repository: {Display(task.RepositoryPath)}\nCommit: {task.StartingCommit}\nTask image: {task.PreparedEnvironment}" +
-            $"\nAgent image: {Display(task.AgentEnvironment)}" +
+            $"\nAgent image: {Display(task.AgentEnvironment)}\nSetup: {(string.IsNullOrEmpty(task.SetupCommand) ? "None" : task.SetupCommand)}" +
+            $"\nPrepared starting state: {Display(task.PreparedState)}" +
             $"\nAcceptance command: {command?.Command} {arguments}\nStrategy: {Display(config.Strategy.ModelId)}" +
             $"\nTools: {string.Join(", ", config.Tools)}\nPermissions: {string.Join(", ", config.Permissions)}" +
             $"\nRun limit: {task.RunTimeout:g}\nEvaluation limit: {task.EvaluationTimeout:g}\nPrompt: {task.Prompt}";
@@ -241,6 +333,11 @@ public sealed partial class MainWindow : Window
     private static string Display(object? value) => value?.ToString() ?? "Not available.";
 
     private static ImmutableArray<string> ReadArguments(string text) => text.Length == 0 ? [] : [.. text.ReplaceLineEndings("\n").Split('\n')];
+
+    private sealed record TaskItem(SavedTask Task)
+    {
+        public string Label => $"{Task.Preparation.Status} | {Task.Draft.Prompt.ReplaceLineEndings(" ")[..Math.Min(40, Task.Draft.Prompt.ReplaceLineEndings(" ").Length)]} | {Task.Id}";
+    }
 
     private sealed record HistoryItem(Comparison Comparison)
     {
