@@ -139,9 +139,20 @@ Research: `.copilot-tracking/research/2026-12-28/issue-70-research.md`.
   Unit tests passed (93).
 * No leftover role ledger and no WSLc containers.
 
-## Pending (requires the user's credential)
+## Approved Run attempts 2 and 3 (user, 2026-12-29)
 
-* A separately approved `sdk-run --model gpt-6.1-terra` and protected
-  Evaluation.
-* Run evidence in ADR 0003 and a final WSLc suite run on the delivery
-  revision.
+* Attempt 2 reached the model but was marked Failed: the guard refused the
+  runtime's WebSocket `/responses` attempts, which the runtime retried over
+  HTTPS, and any refusal failed the Run. Commit `54b4592` now fails a Run only
+  for refused HTTPS requests; refused WebSockets are still recorded.
+* Attempt 3 **Passed**: Evaluation passed 5/5 checks, cleanup Complete.
+  * Guard: 7 `POST /responses` with host tools only, 2 `GET /meta`, and 3
+    WebSockets refused.
+  * Provider-hosted tool events and non-host tool requests were 0.
+* Evidence is in ADR 0003, under "Authenticated Run evidence (issue #70)".
+
+## Delivery validation
+
+* `MxcTaskNetwork.Tests` with WSL: 44/44, no skips.
+* `IsolatedCopilotRun.Tests` with WSL: the first full run was 102/103 with
+  one intermittent WSLc failure. A second full run passed with no failures.
