@@ -96,13 +96,17 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
         }
     }
 
+    public bool ContainsCredential(string? value) =>
+        SdkRuntimeGate.IsConfiguredCredential(_credential) && value?.Contains(_credential!, StringComparison.Ordinal) == true;
+
     public async Task<PreparedComparison> PrepareAsync(ComparisonDraft draft, CancellationToken cancellationToken)
     {
         var task = draft.Task;
-        if (SdkRuntimeGate.IsConfiguredCredential(_credential) &&
-            new[] { task.RepositoryPath, task.Commit, task.Prompt, task.Packages, task.SetupCommand, task.AcceptanceCommand }
+        if (new[] { task.RepositoryPath, task.Commit, task.Prompt, task.Packages, task.SetupCommand, task.AcceptanceCommand }
                 .Concat(task.AcceptanceArguments.IsDefault ? [] : task.AcceptanceArguments)
-                .Any(value => value?.Contains(_credential!, StringComparison.Ordinal) == true))
+                .Concat(draft.Configurations.IsDefault ? []
+                    : draft.Configurations.SelectMany(configuration => new[] { configuration.Name, configuration.Strategy.ModelId }))
+                .Any(ContainsCredential))
         {
             throw new UnsafeDraftException("The draft contains the configured Copilot credential, so it was not saved.");
         }
@@ -191,6 +195,15 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
             catch (ComparisonBlockedException exception) when (exception is not TaskPreparationException)
             {
                 throw Admission(preparation, exception.Message);
+            }
+            catch (RunInfrastructureException exception)
+            {
+                throw Admission(preparation, exception.Message);
+            }
+            catch (Exception exception) when (IsInfrastructure(exception))
+            {
+                throw Admission(preparation, $"The prepared agent image could not be verified ({exception.GetType().Name}). "
+                    + "No model request was sent.");
             }
             foreach (var configuration in draft.Configurations)
             {

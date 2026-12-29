@@ -109,7 +109,7 @@ public sealed partial class MainWindow : Window
             RefreshConfigurations(saved.Id);
             StatusText.Text = $"Saved Configuration {saved.Draft.Name}.";
         }
-        catch (ComparisonBlockedException exception)
+        catch (Exception exception) when (exception is ComparisonBlockedException or ArgumentException or KeyNotFoundException)
         {
             StatusText.Text = $"Blocked: {exception.Message}";
         }
@@ -176,7 +176,14 @@ public sealed partial class MainWindow : Window
             StatusText.Text = "Ready for review. No Run has started.";
             var review = new StackPanel { Spacing = 12 };
             review.Children.Add(new TextBlock { Text = Describe(comparison), TextWrapping = TextWrapping.Wrap });
-            review.Children.Add(SideBySide(comparison.Configurations));
+            review.Children.Add(new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollMode = ScrollMode.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalScrollMode = ScrollMode.Disabled,
+                Content = SideBySide(comparison.Configurations)
+            });
             review.Children.Add(new TextBlock
             {
                 Text = $"{runs} potentially billable {(runs == 1 ? "Run" : "Runs")}, one after another from the same prepared "
@@ -190,8 +197,6 @@ public sealed partial class MainWindow : Window
                 Content = new ScrollViewer
                 {
                     MaxHeight = 420,
-                    HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                    HorizontalScrollMode = ScrollMode.Auto,
                     Content = review
                 },
                 PrimaryButtonText = runs == 1 ? "Start one Run" : $"Start {runs} Runs",

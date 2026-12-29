@@ -74,6 +74,9 @@ public interface IComparisonPreflight
     Task<ImmutableArray<StrategyAvailability>> DiscoverStrategiesAsync(CancellationToken cancellationToken);
     Task<PreparedComparison> PrepareAsync(ComparisonDraft draft, CancellationToken cancellationToken);
     Task RevalidateAsync(PreparedComparison comparison, CancellationToken cancellationToken);
+
+    /// <summary>True when <paramref name="value"/> contains the configured credential and must not be persisted.</summary>
+    bool ContainsCredential(string? value) => false;
 }
 
 public class ComparisonBlockedException(string message) : InvalidOperationException(message);
@@ -137,18 +140,37 @@ public sealed record ReportedRuntimeUsage
 
 /// <summary>
 /// Underlying models the service reported for a Run's usage. Unavailable means no model was disclosed; Partial means some
-/// usage or routing was not attributed to a model. IDs are never taken from the requested strategy.
+/// usage or routing was not attributed to a model. Complete requires complete usage whose every reported token total is
+/// fully covered by model-attributed entries, and every model the runtime reported among them. IDs are never taken from
+/// the requested strategy.
 /// </summary>
 public sealed record ModelAttribution(ImmutableArray<string> ModelIds, UsageCompleteness Completeness)
 {
-    internal static ModelAttribution From(ReportedUsage? usage)
+    internal static ModelAttribution From(ReportedUsage? usage, ImmutableArray<string> reported = default)
     {
         var entries = usage?.Attribution is { IsDefaultOrEmpty: false } attributed ? attributed : [];
-        ImmutableArray<string> ids = [.. entries.Select(entry => entry.ModelId).OfType<string>()
-            .Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal)];
+        var reportedIds = (reported.IsDefault ? [] : reported).Where(id => !string.IsNullOrWhiteSpace(id));
+        var attributedIds = entries.Select(entry => entry.ModelId).OfType<string>()
+            .Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToArray();
+        ImmutableArray<string> ids = [.. attributedIds.Concat(reportedIds).Distinct(StringComparer.Ordinal)];
+        bool complete = usage is { Completeness: UsageCompleteness.Complete } && !entries.IsEmpty
+            && entries.All(entry => !string.IsNullOrWhiteSpace(entry.ModelId))
+            && Covers(usage.InputTokens, entries.Select(entry => entry.InputTokens))
+            && Covers(usage.OutputTokens, entries.Select(entry => entry.OutputTokens))
+            && Covers(usage.CacheReadTokens, entries.Select(entry => entry.CacheReadTokens))
+            && Covers(usage.CacheWriteTokens, entries.Select(entry => entry.CacheWriteTokens))
+            && Covers(usage.ReasoningTokens, entries.Select(entry => entry.ReasoningTokens))
+            && ids.Length == attributedIds.Length;
         return new(ids, ids.IsEmpty ? UsageCompleteness.Unavailable
-            : usage!.IsPartial || entries.Any(entry => string.IsNullOrWhiteSpace(entry.ModelId))
-                ? UsageCompleteness.Partial : UsageCompleteness.Complete);
+            : complete ? UsageCompleteness.Complete : UsageCompleteness.Partial);
+    }
+
+    private static bool Covers(long? total, IEnumerable<long?> attributed)
+    {
+        var values = attributed.ToArray();
+        return total is null
+            ? values.All(value => value is null)
+            : values.All(value => value is not null) && values.Sum(value => value!.Value) == total;
     }
 }
 
@@ -168,7 +190,8 @@ public sealed record RunArtifacts(string? CodePatch = null, string? Transcript =
 public sealed record ExecutionResult(
     RunOutcome Outcome, ReportedUsage? Usage = null, RunArtifacts? Artifacts = null, RunTiming? Timing = null,
     ReportedRuntimeUsage? RuntimeUsage = null, CleanupStatus? Cleanup = null, string? Diagnostic = null,
-    string? CandidateIdentity = null, ReadOnlyMemory<byte>? CandidateArchive = null);
+    string? CandidateIdentity = null, ReadOnlyMemory<byte>? CandidateArchive = null,
+    ImmutableArray<string> ReportedModels = default);
 
 // Adapters use this for an expected infrastructure failure with a user-safe diagnostic.
 public sealed class RunInfrastructureException(string message, CleanupStatus? cleanup = null) : InvalidOperationException(message)

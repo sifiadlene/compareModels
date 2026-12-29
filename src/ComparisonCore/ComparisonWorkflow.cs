@@ -45,6 +45,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
     public SavedConfiguration SaveConfiguration(ConfigurationDraft draft, Guid? id = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        RefuseCredential(draft);
         ValidateConfiguration(draft);
         string name = draft.Name.Trim();
         var saved = new SavedConfiguration(id ?? Guid.NewGuid(), draft with { Name = name }, DateTimeOffset.UtcNow);
@@ -65,6 +66,14 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         return _history.ReadConfigurations();
+    }
+
+    private void RefuseCredential(ConfigurationDraft draft)
+    {
+        if (preflight is not null && (preflight.ContainsCredential(draft.Name) || preflight.ContainsCredential(draft.Strategy.ModelId)))
+        {
+            throw new UnsafeDraftException("The Configuration contains the configured Copilot credential, so it was not saved.");
+        }
     }
 
     private static void ValidateConfiguration(ConfigurationDraft draft)
@@ -99,6 +108,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         }
         foreach (var configuration in draft.Configurations)
         {
+            RefuseCredential(configuration);
             ValidateConfiguration(configuration);
         }
         if (draft.Configurations.Select(configuration => configuration.Name.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count()
@@ -331,8 +341,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             }
             _history.StartComparison(comparisonId);
 
-            int sequence = 0;
-            string? stopped = null;
+            var plan = new List<(TaskDefinition Task, int Repetition, Configuration Configuration)>();
             foreach (var task in comparison.Tasks)
             {
                 for (int repetition = 0; repetition < comparison.Repetitions; repetition++)
@@ -340,24 +349,44 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                     int start = repetition % comparison.Configurations.Length;
                     for (int offset = 0; offset < comparison.Configurations.Length; offset++)
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
                         int index = (int)(((long)start + offset) % comparison.Configurations.Length);
-                        var configuration = comparison.Configurations[index];
-                        if (stopped is not null)
-                        {
-                            // Never dispatched: the previous workload's release is unverified, so no new workload may start.
-                            _history.Add(new Run(Guid.NewGuid(), comparisonId, sequence++, repetition, task.Id, configuration.Id,
-                                RunOutcome.Error, RequestedStrategy: configuration.Strategy, Models: ModelAttribution.From(null),
-                                Diagnostic: stopped));
-                            continue;
-                        }
-                        var cleanup = await ExecuteRunAsync(comparisonId, sequence++, repetition, task, configuration,
-                            comparison.RequiresPreflight, cancellationToken);
-                        if (comparison.RequiresPreflight && cleanup != CleanupStatus.Verified)
-                        {
-                            stopped = "Not started: a previous Run's cleanup was not verified. Resolve it before running again.";
-                        }
+                        plan.Add((task, repetition, comparison.Configurations[index]));
                     }
+                }
+            }
+
+            string? stopped = null;
+            for (int sequence = 0; sequence < plan.Count; sequence++)
+            {
+                var (task, repetition, configuration) = plan[sequence];
+                try
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (stopped is not null)
+                    {
+                        // Never dispatched: the previous workload's release is unverified, so no new workload may start.
+                        AddNotStarted(comparisonId, sequence, task, repetition, configuration, RunOutcome.Error, stopped);
+                        continue;
+                    }
+                    var cleanup = await ExecuteRunAsync(comparisonId, sequence, repetition, task, configuration,
+                        comparison.RequiresPreflight, cancellationToken);
+                    if (comparison.RequiresPreflight && cleanup != CleanupStatus.Verified)
+                    {
+                        stopped = "Not started: a previous Run's cleanup was not verified. Resolve it before running again.";
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // Every planned Run stays visible: the ones never dispatched are recorded as cancelled before starting.
+                    int first = _history.ReadRuns(comparisonId).Any(run => run.Sequence == sequence)
+                        ? sequence + 1 : sequence;
+                    for (int remaining = first; remaining < plan.Count; remaining++)
+                    {
+                        var item = plan[remaining];
+                        AddNotStarted(comparisonId, remaining, item.Task, item.Repetition, item.Configuration,
+                            RunOutcome.Cancelled, "Not started: the Comparison was cancelled.");
+                    }
+                    throw;
                 }
             }
         }
@@ -382,6 +411,11 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         _execution.Release();
     }
 
+    private void AddNotStarted(Guid comparisonId, int sequence, TaskDefinition task, int repetition,
+        Configuration configuration, RunOutcome outcome, string diagnostic) =>
+        _history.Add(new Run(Guid.NewGuid(), comparisonId, sequence, repetition, task.Id, configuration.Id, outcome,
+            RequestedStrategy: configuration.Strategy, Models: ModelAttribution.From(null), Diagnostic: diagnostic));
+
     /// <summary>Runs one attempt and returns the cleanup status it recorded.</summary>
     private async Task<CleanupStatus?> ExecuteRunAsync(Guid comparisonId, int sequence, int repetition, TaskDefinition task,
         Configuration configuration, bool prepared, CancellationToken token)
@@ -401,7 +435,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             bool canRetainArtifacts = !prepared || execution.Cleanup == CleanupStatus.Verified;
             run = run with
             {
-                AgentOutcome = execution.Outcome, Usage = execution.Usage, Models = ModelAttribution.From(execution.Usage),
+                AgentOutcome = execution.Outcome, Usage = execution.Usage, Models = ModelAttribution.From(execution.Usage, execution.ReportedModels),
                 Timing = execution.Timing,
                 RuntimeUsage = execution.RuntimeUsage, Cleanup = execution.Cleanup ?? (prepared ? CleanupStatus.Unverified : null),
                 Diagnostic = execution.Diagnostic,

@@ -14,9 +14,12 @@ internal sealed record InferenceDecision(
 /// Host-side guard on every model-layer request the runtime issues (issue #70). A request is forwarded only to the
 /// pinned Copilot API host over HTTPS on 443, and only when every tool it offers is one of the host-owned function
 /// tools. Provider-hosted tools (web search, MCP, any non-function type) can only run when a request offers them, so
-/// refusing such requests makes them unavailable regardless of account policy. Headers and bodies are never recorded.
+/// refusing such requests makes them unavailable regardless of account policy. In a Comparison, a request must also name
+/// exactly the approved model, so routed or substituted models are refused before forwarding. Headers and bodies are
+/// never recorded.
 /// </summary>
-internal sealed class InferenceGuard(string apiHost, IReadOnlyCollection<string> toolNames, bool comparison = false)
+internal sealed class InferenceGuard(string apiHost, IReadOnlyCollection<string> toolNames, bool comparison = false,
+    string? model = null)
     : CopilotRequestHandler(comparison ? ComparisonTransport : null)
 {
     private static readonly HttpClient ComparisonTransport = new(new HttpClientHandler { AllowAutoRedirect = false });
@@ -35,7 +38,7 @@ internal sealed class InferenceGuard(string apiHost, IReadOnlyCollection<string>
         byte[] body = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(ctx.CancellationToken);
         var (tools, refusal) = comparison && !ComparisonRouteAllowed(request.Method, request.RequestUri, body.Length, _inferenceEnabled)
             ? ("", "request is outside the verified Comparison routes or the Run has not started")
-            : Inspect(request.RequestUri, body, apiHost, toolNames);
+            : Inspect(request.RequestUri, body, apiHost, toolNames, comparison ? model : null);
         Decisions.Enqueue(new(request.Method.Method, request.RequestUri?.Host ?? "", request.RequestUri?.AbsolutePath ?? "",
             ctx.InteractionType, tools, refusal is null, refusal ?? "allowed"));
         if (refusal is not null)
@@ -79,7 +82,7 @@ internal sealed class InferenceGuard(string apiHost, IReadOnlyCollection<string>
 
     /// <summary>Returns the offered tool names and a refusal reason, or null when the request may be forwarded.</summary>
     internal static (string Tools, string? Refusal) Inspect(
-        Uri? url, byte[] body, string apiHost, IReadOnlyCollection<string> toolNames)
+        Uri? url, byte[] body, string apiHost, IReadOnlyCollection<string> toolNames, string? model = null)
     {
         if (url is not { Scheme: "https", IsDefaultPort: true } || !url.Host.Equals(apiHost, StringComparison.OrdinalIgnoreCase))
         {
@@ -102,6 +105,10 @@ internal sealed class InferenceGuard(string apiHost, IReadOnlyCollection<string>
         if (root is not JsonObject request)
         {
             return ("", "request body is not a JSON object");
+        }
+        if (model is not null && (request["model"] is not JsonValue requested || !requested.TryGetValue(out string? id) || id != model))
+        {
+            return ("", "request does not name exactly the approved model");
         }
         if (request.ContainsKey("web_search_options"))
         {

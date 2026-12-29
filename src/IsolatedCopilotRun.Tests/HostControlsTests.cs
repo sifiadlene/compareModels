@@ -181,6 +181,20 @@ public sealed class HostControlsTests : IDisposable
         }
         var meta = new Uri(api, "/meta");
         var responses = new Uri(api, "/responses");
+        string approved = """{"model":"gpt-6-luna","tools":[{"type":"function","name":"bash"}]}""";
+
+        Assert.Equal(("bash", (string?)null), InferenceGuard.Inspect(responses, Body(approved), SdkRuntimeGate.InferenceHost, tools, "gpt-6-luna"));
+        foreach (string json in new[]
+        {
+            approved.Replace("gpt-6-luna", "gpt-6.1-terra"),
+            approved.Replace("gpt-6-luna", "GPT-6-LUNA"),
+            """{"model":"auto"}""",
+            """{"model":7}""",
+            """{"messages":[]}"""
+        })
+        {
+            Assert.Contains("approved model", InferenceGuard.Inspect(responses, Body(json), SdkRuntimeGate.InferenceHost, tools, "gpt-6-luna").Refusal);
+        }
 
         Assert.True(InferenceGuard.ComparisonRouteAllowed(HttpMethod.Get, meta, 0, inferenceEnabled: false));
         Assert.False(InferenceGuard.ComparisonRouteAllowed(HttpMethod.Post, responses, 2, inferenceEnabled: false));
@@ -258,20 +272,23 @@ public sealed class HostControlsTests : IDisposable
     [Fact]
     public void SdkPreflight_SelectsOnlyTheExactEligibleCatalogEntry()
     {
-        var eligible = new Sdk2Model { Id = "eligible", Name = "Eligible" };
-        var denied = new Sdk2Model
-        {
-            Id = "denied",
-            Name = "Denied",
-            Policy = new Sdk2ModelPolicy { State = Sdk2ModelPolicyState.Disabled }
-        };
-        Sdk2Model[] catalog = [eligible, denied];
+        var eligible = ToolModel("eligible");
+        var denied = ToolModel("denied");
+        denied.Policy = new Sdk2ModelPolicy { State = Sdk2ModelPolicyState.Disabled };
+        var utility = ToolModel("utility");
+        utility.Utility = true;
+        Sdk2Model[] catalog = [eligible, denied, utility, new Sdk2Model { Id = "unstated-tools" }];
 
         Assert.Same(eligible, SdkRuntimeGate.SelectModel(catalog, "eligible"));
         Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.SelectModel(catalog, "ELIGIBLE"));
         Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.SelectModel(catalog, "denied"));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.SelectModel(catalog, "utility"));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.SelectModel(catalog, "unstated-tools"));
         Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.SelectModel([eligible, eligible], "eligible"));
     }
+
+    private static Sdk2Model ToolModel(string id) =>
+        new() { Id = id, Name = id, Capabilities = new() { Supports = new() { ToolCalls = true } } };
 
 #pragma warning disable MCPSDK001 // The pinned SDK's catalogs are evaluation-only.
     [Fact]
@@ -295,14 +312,14 @@ public sealed class HostControlsTests : IDisposable
         {
             Models =
             [
-                new Sdk2Model { Id = "served", Name = "Served" },
-                new Sdk2Model { Id = "messages" },
-                new Sdk2Model { Id = "unlisted" },
-                new Sdk2Model { Id = "malformed" },
+                new Sdk2Model { Id = "served", Name = "Served", Capabilities = new() { Supports = new() { ToolCalls = true } } },
+                ToolModel("messages"),
+                ToolModel("unlisted"),
+                ToolModel("malformed"),
                 new Sdk2Model { Id = "denied", Policy = new Sdk2ModelPolicy { State = Sdk2ModelPolicyState.Disabled } },
                 new Sdk2Model { Id = "utility", Utility = true },
                 new Sdk2Model { Id = "no-tools", Capabilities = new() { Supports = new() { ToolCalls = false } } },
-                new Sdk2Model { Id = "has space" }
+                ToolModel("has space")
             ],
             Auto = new() { Tiers = [Tier("auto", true), Tier("fusion", false)] }
         };

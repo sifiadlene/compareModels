@@ -499,7 +499,7 @@ internal static class SdkRuntimeGate
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
         var token = timeout.Token;
-        var guard = new InferenceGuard(InferenceHost, ToolNames, comparison);
+        var guard = new InferenceGuard(InferenceHost, ToolNames, comparison, string.IsNullOrEmpty(model) ? null : model);
         try
         {
             await VerifyClientAsync(port, sdk, connectionToken, evidence, report, definitions, token, model, run, guard, submit, catalog);
@@ -746,13 +746,10 @@ internal static class SdkRuntimeGate
             && !model.Id.Equals("auto", StringComparison.OrdinalIgnoreCase) && !model.Id.Equals("fusion", StringComparison.OrdinalIgnoreCase))
             .OrderBy(model => model.Id, StringComparer.Ordinal))
         {
-            string? reason = model.Policy is { } policy && policy.State != ModelPolicyState.Enabled
-                    ? $"Not enabled by the account policy ({policy.State.Value})."
-                : model.Utility == true ? "A utility model for background work, not a coding agent."
-                : model.Capabilities?.Supports?.ToolCalls == false ? "Does not support tool calls."
-                : !endpoints.TryGetValue(model.Id, out var routes) || !routes.Contains(ResponsesRoute)
+            string? reason = Ineligible(model)
+                ?? (!endpoints.TryGetValue(model.Id, out var routes) || !routes.Contains(ResponsesRoute)
                     ? $"The catalog does not state that it is served on {ResponsesRoute}, the only inference route the host guard verifies."
-                : null;
+                    : null);
             strategies.Add(new(new(ModelStrategyKind.Fixed, model.Id), string.IsNullOrWhiteSpace(model.Name) ? model.Id : model.Name,
                 reason is null, reason));
         }
@@ -791,12 +788,23 @@ internal static class SdkRuntimeGate
     }
 #pragma warning restore MCPSDK001
 
+    /// <summary>
+    /// The catalog eligibility shared by discovery and admission. A missing policy means the model needs no policy
+    /// acceptance; tool-call support must be stated, because a protected Run works only through host-owned tools.
+    /// </summary>
+    internal static string? Ineligible(Model model) =>
+        model.Policy is { } policy && policy.State != ModelPolicyState.Enabled ? $"Not enabled by the account policy ({policy.State.Value})."
+        : model.Utility == true ? "A utility model for background work, not a coding agent."
+        : model.Capabilities?.Supports?.ToolCalls != true ? "The catalog does not state that it supports tool calls."
+        : null;
+
     internal static Model SelectModel(IEnumerable<Model> catalog, string id)
     {
-        var model = catalog.SingleOrDefault(entry => entry.Id == id);
-        if (model is null || (model.Policy is { } policy && policy.State != ModelPolicyState.Enabled))
+        var model = catalog.SingleOrDefault(entry => entry.Id == id)
+            ?? throw new InvalidOperationException("The requested model is not available under the account policy.");
+        if (Ineligible(model) is { } reason)
         {
-            throw new InvalidOperationException("The requested model is not available under the account policy.");
+            throw new InvalidOperationException($"The requested model is not eligible: {reason}");
         }
 
         return model;

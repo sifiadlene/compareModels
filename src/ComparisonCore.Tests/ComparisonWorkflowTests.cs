@@ -584,10 +584,37 @@ public sealed class ComparisonWorkflowTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => workflow.ExecuteAsync(comparison.Id, comparison.PlannedRunCount, cancellation.Token));
 
-        var run = Assert.Single(workflow.GetRuns(comparison.Id));
+        var runs = workflow.GetRuns(comparison.Id);
+        Assert.Equal(comparison.PlannedRunCount, runs.Length);
+        var run = runs[0];
         Assert.Equal(RunOutcome.Cancelled, run.Outcome);
         Assert.Equal(UsageCompleteness.Partial, run.Usage?.Completeness);
         Assert.Equal("partial response", workflow.GetArtifacts(run.Id).Transcript);
+        Assert.Equal((RunOutcome.Cancelled, (RunOutcome?)null, "b", 1), (runs[1].Outcome, runs[1].AgentOutcome, runs[1].ConfigurationId, runs[1].Sequence));
+        Assert.All(runs.Skip(1), notStarted => Assert.Equal((RunOutcome.Cancelled, "Not started: the Comparison was cancelled."),
+            (notStarted.Outcome, notStarted.Diagnostic)));
+        Assert.Equal(Enumerable.Range(0, runs.Length), runs.Select(recorded => recorded.Sequence));
+        Assert.Equal(UsageCompleteness.Unavailable, runs[1].Models?.Completeness);
+    }
+
+    [Fact]
+    public async Task ModelAttributionIsCompleteOnlyWhenItCoversEveryReportedTotalAndModel()
+    {
+        var results = new Queue<ExecutionResult>(
+        [
+            new(RunOutcome.Finished, new(30, 4, Attribution: [new("m", InputTokens: 20, OutputTokens: 4)])),
+            new(RunOutcome.Finished, new(30, 4, Attribution: [new("m", InputTokens: 30, OutputTokens: 4)]), ReportedModels: ["m", "router"]),
+            new(RunOutcome.Finished, ReportedModels: ["m"]),
+            new(RunOutcome.Finished, new(30, 4, Attribution: [new("m", InputTokens: 30, OutputTokens: 4)]), ReportedModels: ["m"])
+        ]);
+        using var workflow = new ComparisonWorkflow(_history, new Executor((_, _) => Task.FromResult(results.Dequeue())), NoEvaluation);
+        var comparison = workflow.CreateComparison([NewTask("t")], [Config("a")], repetitions: 4);
+
+        await workflow.ExecuteAsync(comparison.Id, 4);
+
+        Assert.Equal(
+            [(UsageCompleteness.Partial, "m"), (UsageCompleteness.Partial, "m,router"), (UsageCompleteness.Partial, "m"), (UsageCompleteness.Complete, "m")],
+            workflow.GetRuns(comparison.Id).Select(run => (run.Models!.Completeness, string.Join(",", run.Models.ModelIds))));
     }
 
     [Fact]
@@ -728,6 +755,12 @@ public sealed class ComparisonWorkflowTests : IDisposable
             Assert.Throws<ArgumentException>(() => setup.SaveConfiguration(Fixed(" terra ", "model-c")));
             Assert.Throws<ArgumentException>(() => setup.SaveConfiguration(new("No model", new(ModelStrategyKind.Fixed, null))));
             Assert.Throws<ArgumentException>(() => setup.SaveConfiguration(new("Auto", new(ModelStrategyKind.Auto, "model-a"))));
+        }
+        using (var guarded = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(Prepare, Secret: "secret-token")))
+        {
+            Assert.Throws<UnsafeDraftException>(() => guarded.SaveConfiguration(Fixed("has secret-token", "model-c")));
+            Assert.Throws<UnsafeDraftException>(() => guarded.SaveConfiguration(Fixed("Leaky", "secret-token")));
+            await Assert.ThrowsAsync<UnsafeDraftException>(() => guarded.PrepareComparisonAsync(Strategies(Fixed("Leaky", "secret-token"))));
         }
 
         var requests = new List<ExecutionRequest>();
@@ -918,8 +951,10 @@ public sealed class ComparisonWorkflowTests : IDisposable
     }
 
     private sealed record Preflight(Func<ComparisonDraft, PreparedComparison> Prepare, Action<PreparedComparison>? Revalidate = null,
-        ImmutableArray<StrategyAvailability> Strategies = default) : IComparisonPreflight
+        ImmutableArray<StrategyAvailability> Strategies = default, string? Secret = null) : IComparisonPreflight
     {
+        public bool ContainsCredential(string? value) => Secret is not null && value?.Contains(Secret, StringComparison.Ordinal) == true;
+
         public Task<ImmutableArray<StrategyAvailability>> DiscoverStrategiesAsync(CancellationToken cancellationToken) =>
             Task.FromResult(Strategies);
 
