@@ -90,16 +90,19 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
     }
 
     /// <summary>
-    /// Prepares the Task once and reviews one Run per Configuration from the same prepared starting state. The Task and
-    /// its preparation result are saved even when the Comparison is refused. Pass <paramref name="savedTaskId"/> to
-    /// prepare a reopened Task again; its retained image digest is kept.
+    /// Prepares the edited Task and each saved Task in <see cref="ComparisonDraft.OtherTasks"/>, then reviews
+    /// <see cref="ComparisonDraft.Repetitions"/> Runs per Task and Configuration, each from its Task's prepared starting
+    /// state. Each Task and its preparation result are saved even when the Comparison is refused. Pass
+    /// <paramref name="savedTaskId"/> to prepare a reopened Task again; its retained image digest is kept.
     /// </summary>
     public async Task<Comparison> PrepareComparisonAsync(ComparisonDraft draft, Guid? savedTaskId = null,
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        // A replacement attempt always withdraws the earlier approval, even when the replacement is refused.
-        Interlocked.Exchange(ref _pendingReview, null);
+        // A replacement attempt always withdraws the earlier approval, even when the replacement is refused. Installing
+        // its token before waiting lets a discard while this attempt is queued withdraw it too.
+        var preparing = new PendingReview();
+        Interlocked.Exchange(ref _pendingReview, preparing);
         if (preflight is null)
         {
             throw new ComparisonBlockedException("Comparison preflight is not configured.");
@@ -118,6 +121,16 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         {
             throw new ComparisonBlockedException("Each selected Configuration needs a distinct name.");
         }
+        ImmutableArray<Guid> others = draft.OtherTasks.IsDefault ? [] : draft.OtherTasks;
+        if (draft.Repetitions < 1
+            || (long)draft.Repetitions * (others.Length + 1) * draft.Configurations.Length > int.MaxValue)
+        {
+            throw new ComparisonBlockedException("Enter a repetition count of at least one with a planned Run total the app can track.");
+        }
+        if (others.Distinct().Count() != others.Length || savedTaskId is { } edited && others.Contains(edited))
+        {
+            throw new ComparisonBlockedException("Select each Task once.");
+        }
         draft = draft with { Configurations = [.. draft.Configurations.Select(configuration => configuration with { Name = configuration.Name.Trim() })] };
 
         await _execution.WaitAsync(cancellationToken);
@@ -126,66 +139,24 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             ObjectDisposedException.ThrowIf(_disposed, this);
             var retained = savedTaskId is { } id
                 ? _history.ReadTask(id) ?? throw new KeyNotFoundException($"No saved Task with ID {id}.") : null;
-            Guid taskId = savedTaskId ?? Guid.NewGuid();
-            var preparing = new PendingReview();
-            Interlocked.Exchange(ref _pendingReview, preparing);
-            bool unchanged = retained?.Preparation.PreparedState is not null && retained.Draft.Commit == draft.Task.Commit
-                && Recipe(retained.Draft.Packages) == Recipe(draft.Task.Packages)
-                && retained.Draft.SetupCommand == draft.Task.SetupCommand;
-            draft = draft with { RetainedState = unchanged ? retained!.Preparation.PreparedState : null };
-            PreparedComparison prepared;
-            try
+            var included = others.Select(other => _history.ReadTask(other)
+                ?? throw new KeyNotFoundException($"No saved Task with ID {other}.")).ToArray();
+            var (first, configurations) = await PrepareTaskAsync(draft, savedTaskId ?? Guid.NewGuid(), retained, cancellationToken);
+            List<TaskDefinition> tasks = [first];
+            foreach (var other in included)
             {
-                prepared = await preflight.PrepareAsync(draft, cancellationToken);
+                try
+                {
+                    tasks.Add((await PrepareTaskAsync(draft with { Task = other.Draft }, other.Id, other, cancellationToken)).Task);
+                }
+                catch (ComparisonBlockedException exception) when (exception is not UnsafeDraftException
+                    && !cancellationToken.IsCancellationRequested)
+                {
+                    throw new ComparisonBlockedException($"Saved Task {other.Id} was refused: {exception.Message}");
+                }
             }
-            catch (UnsafeDraftException)
-            {
-                throw;
-            }
-            catch (TaskPreparationException exception)
-            {
-                SaveTask(taskId, draft, exception.Preparation, retained);
-                throw;
-            }
-            catch (ComparisonBlockedException exception) when (!cancellationToken.IsCancellationRequested)
-            {
-                SaveTask(taskId, draft, new(PreparationStatus.Blocked, exception.Message), retained);
-                throw;
-            }
-            cancellationToken.ThrowIfCancellationRequested();
-            var preparation = prepared.Preparation ?? new(PreparationStatus.Blocked);
-            var configurations = prepared.Configurations.IsDefault ? [] : prepared.Configurations;
-            string? refusal = prepared.Task.RunTimeout != TimeSpan.FromMinutes(10) || prepared.Task.Checks.IsDefaultOrEmpty
-                || prepared.Task.Checks.Length != 1
-                || string.IsNullOrWhiteSpace(prepared.Task.RepositoryPath)
-                || string.IsNullOrWhiteSpace(prepared.Task.BaselineIdentity)
-                || string.IsNullOrWhiteSpace(prepared.Task.Prompt)
-                || string.IsNullOrWhiteSpace(prepared.Task.Checks[0].Command)
-                    ? "Preflight did not produce a pinned Task with a protected check."
-                : configurations.Length != draft.Configurations.Length || configurations.Zip(draft.Configurations)
-                    .Any(pair => pair.First.Id != pair.Second.Name || pair.First.Strategy != pair.Second.Strategy)
-                    ? "Preflight did not keep every requested Model strategy, so none was substituted. Review the Configurations."
-                : draft.Task.Limits.CpuCount is not null || draft.Task.Limits.MemoryMiB is not null
-                    || draft.Task.Limits.RunTimeout != prepared.Task.RunTimeout
-                    ? "The Run cannot carry the requested CPU, memory, or execution limits. Clear them or match the supported limit."
-                : !IsImmutableEnvironment(prepared.Task.PreparedEnvironment)
-                    || preparation.Environment != prepared.Task.PreparedEnvironment
-                    ? "The prepared image is not pinned to an immutable digest. Use the app-owned package recipe."
-                : preparation.Status != PreparationStatus.Ready || preparation.BaselineExitCode is null
-                    ? "The baseline Evaluation did not complete, so the Task cannot launch."
-                : preparation.StartingCommit != prepared.Task.StartingCommit
-                    || string.IsNullOrWhiteSpace(preparation.PreparedState) || preparation.PreparedState != prepared.Task.PreparedState
-                    || (prepared.Task.SetupCommand ?? "") != draft.Task.SetupCommand
-                    ? "The prepared starting state was not retained for the reviewed Task."
-                : null;
-            if (refusal is not null)
-            {
-                SaveTask(taskId, draft, preparation with { Status = PreparationStatus.Blocked, Diagnostic = refusal }, retained);
-                throw new ComparisonBlockedException(refusal);
-            }
-            SaveTask(taskId, draft, preparation, retained);
 
-            var comparison = SaveComparison(new(Guid.NewGuid(), [prepared.Task], configurations, 1, RequiresPreflight: true));
+            var comparison = SaveComparison(new(Guid.NewGuid(), [.. tasks], configurations, draft.Repetitions, RequiresPreflight: true));
             if (!ReferenceEquals(Interlocked.CompareExchange(ref _pendingReview, new(comparison.Id), preparing), preparing))
             {
                 throw new ComparisonBlockedException("The draft changed during preflight. Review the new inputs.");
@@ -196,6 +167,68 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         {
             _execution.Release();
         }
+    }
+
+    /// <summary>Prepares one Task, saves its preparation under <paramref name="taskId"/>, and returns it with that ID.</summary>
+    private async Task<(TaskDefinition Task, ImmutableArray<Configuration> Configurations)> PrepareTaskAsync(
+        ComparisonDraft draft, Guid taskId, SavedTask? retained, CancellationToken cancellationToken)
+    {
+        bool unchanged = retained?.Preparation.PreparedState is not null && retained.Draft.Commit == draft.Task.Commit
+            && Recipe(retained.Draft.Packages) == Recipe(draft.Task.Packages)
+            && retained.Draft.SetupCommand == draft.Task.SetupCommand;
+        draft = draft with { RetainedState = unchanged ? retained!.Preparation.PreparedState : null };
+        PreparedComparison prepared;
+        try
+        {
+            prepared = await preflight!.PrepareAsync(draft, cancellationToken);
+        }
+        catch (UnsafeDraftException)
+        {
+            throw;
+        }
+        catch (TaskPreparationException exception)
+        {
+            SaveTask(taskId, draft, exception.Preparation, retained);
+            throw;
+        }
+        catch (ComparisonBlockedException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            SaveTask(taskId, draft, new(PreparationStatus.Blocked, exception.Message), retained);
+            throw;
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        var preparation = prepared.Preparation ?? new(PreparationStatus.Blocked);
+        var configurations = prepared.Configurations.IsDefault ? [] : prepared.Configurations;
+        string? refusal = prepared.Task.RunTimeout != TimeSpan.FromMinutes(10) || prepared.Task.Checks.IsDefaultOrEmpty
+            || prepared.Task.Checks.Length != 1
+            || string.IsNullOrWhiteSpace(prepared.Task.RepositoryPath)
+            || string.IsNullOrWhiteSpace(prepared.Task.BaselineIdentity)
+            || string.IsNullOrWhiteSpace(prepared.Task.Prompt)
+            || string.IsNullOrWhiteSpace(prepared.Task.Checks[0].Command)
+                ? "Preflight did not produce a pinned Task with a protected check."
+            : configurations.Length != draft.Configurations.Length || configurations.Zip(draft.Configurations)
+                .Any(pair => pair.First.Id != pair.Second.Name || pair.First.Strategy != pair.Second.Strategy)
+                ? "Preflight did not keep every requested Model strategy, so none was substituted. Review the Configurations."
+            : draft.Task.Limits.CpuCount is not null || draft.Task.Limits.MemoryMiB is not null
+                || draft.Task.Limits.RunTimeout != prepared.Task.RunTimeout
+                ? "The Run cannot carry the requested CPU, memory, or execution limits. Clear them or match the supported limit."
+            : !IsImmutableEnvironment(prepared.Task.PreparedEnvironment)
+                || preparation.Environment != prepared.Task.PreparedEnvironment
+                ? "The prepared image is not pinned to an immutable digest. Use the app-owned package recipe."
+            : preparation.Status != PreparationStatus.Ready || preparation.BaselineExitCode is null
+                ? "The baseline Evaluation did not complete, so the Task cannot launch."
+            : preparation.StartingCommit != prepared.Task.StartingCommit
+                || string.IsNullOrWhiteSpace(preparation.PreparedState) || preparation.PreparedState != prepared.Task.PreparedState
+                || (prepared.Task.SetupCommand ?? "") != draft.Task.SetupCommand
+                ? "The prepared starting state was not retained for the reviewed Task."
+            : null;
+        if (refusal is not null)
+        {
+            SaveTask(taskId, draft, preparation with { Status = PreparationStatus.Blocked, Diagnostic = refusal }, retained);
+            throw new ComparisonBlockedException(refusal);
+        }
+        SaveTask(taskId, draft, preparation, retained);
+        return (prepared.Task with { Id = taskId.ToString() }, configurations);
     }
 
     public void DiscardReview() => Interlocked.Exchange(ref _pendingReview, null);
@@ -328,8 +361,11 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                 }
                 try
                 {
-                    await preflight.RevalidateAsync(new(comparison.Tasks.Single(), comparison.Configurations), cancellationToken);
-                    cancellationToken.ThrowIfCancellationRequested();
+                    foreach (var task in comparison.Tasks)
+                    {
+                        await preflight.RevalidateAsync(new(task, comparison.Configurations), cancellationToken);
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
                 }
                 catch
                 {
@@ -377,16 +413,26 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                         stopped = "Not started: a previous Run's cleanup was not verified. Resolve it before running again.";
                     }
                 }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                catch (Exception exception)
                 {
-                    // Every planned Run stays visible: the ones never dispatched are recorded as cancelled before starting.
-                    int first = _history.ReadRuns(comparisonId).Any(run => run.Sequence == sequence)
-                        ? sequence + 1 : sequence;
-                    for (int remaining = first; remaining < plan.Count; remaining++)
+                    // Every planned Run stays visible: the ones never dispatched are recorded before the stop propagates.
+                    bool cancelled = exception is OperationCanceledException && cancellationToken.IsCancellationRequested;
+                    try
                     {
-                        var item = plan[remaining];
-                        AddNotStarted(comparisonId, remaining, item.Task, item.Repetition, item.Configuration,
-                            RunOutcome.Cancelled, "Not started: the Comparison was cancelled.");
+                        int first = _history.ReadRuns(comparisonId).Any(run => run.Sequence == sequence)
+                            ? sequence + 1 : sequence;
+                        for (int remaining = first; remaining < plan.Count; remaining++)
+                        {
+                            var item = plan[remaining];
+                            AddNotStarted(comparisonId, remaining, item.Task, item.Repetition, item.Configuration,
+                                cancelled ? RunOutcome.Cancelled : RunOutcome.Error, cancelled
+                                    ? "Not started: the Comparison was cancelled."
+                                    : "Not started: the Comparison stopped after an unexpected failure.");
+                        }
+                    }
+                    catch (Exception) when (!cancelled)
+                    {
+                        // The original failure is reported; the history that could not be written stays as last saved.
                     }
                     throw;
                 }

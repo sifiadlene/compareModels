@@ -48,6 +48,8 @@ public sealed partial class MainWindow : Window
 
     private void ConfigurationsChanged(object sender, SelectionChangedEventArgs args) => _workflow?.DiscardReview();
 
+    private void OtherTasksChanged(object sender, SelectionChangedEventArgs args) => _workflow?.DiscardReview();
+
     private async void Discover_Click(object sender, RoutedEventArgs args)
     {
         if (_workflow is not { } workflow || _operation is not null)
@@ -148,6 +150,11 @@ public sealed partial class MainWindow : Window
             StatusText.Text = "Blocked: enter limits as positive whole numbers. The execution limit is required.";
             return;
         }
+        if (!TryReadLimit(Repetitions.Text, out int? repeated) || repeated is not int repetitions)
+        {
+            StatusText.Text = "Blocked: enter the repetition count as a positive whole number.";
+            return;
+        }
 
         ImmutableArray<ConfigurationDraft> configurations =
             [.. SavedConfigurations.SelectedItems.OfType<ConfigurationItem>().Select(item => item.Saved.Draft)];
@@ -156,9 +163,10 @@ public sealed partial class MainWindow : Window
             StatusText.Text = "Blocked: select at least one saved Configuration to run.";
             return;
         }
+        ImmutableArray<Guid> otherTasks = [.. OtherTasks.SelectedItems.OfType<TaskItem>().Select(item => item.Task.Id)];
         var draft = new ComparisonDraft(new(Repository.Text.Trim(), Commit.Text.Trim(), Prompt.Text, Packages.Text.Trim(),
             Setup.Text.ReplaceLineEndings("\n").Trim(), CheckCommand.Text.Trim(), ReadArguments(CheckArguments.Text),
-            new(TimeSpan.FromMinutes(minutes), cpu, memory)), configurations);
+            new(TimeSpan.FromMinutes(minutes), cpu, memory)), configurations, Repetitions: repetitions, OtherTasks: otherTasks);
         Guid? taskId = _savedTaskId;
         var before = workflow.GetSavedTasks().ToDictionary(task => task.Id, task => task.PreparedAt);
         using var operation = new CancellationTokenSource();
@@ -186,8 +194,12 @@ public sealed partial class MainWindow : Window
             });
             review.Children.Add(new TextBlock
             {
-                Text = $"{runs} potentially billable {(runs == 1 ? "Run" : "Runs")}, one after another from the same prepared "
-                    + "starting state. Not a spending cap.",
+                Text = $"{comparison.Tasks.Length} {(comparison.Tasks.Length == 1 ? "Task" : "Tasks")} × "
+                    + $"{comparison.Configurations.Length} {(comparison.Configurations.Length == 1 ? "Configuration" : "Configurations")} × "
+                    + $"{comparison.Repetitions} {(comparison.Repetitions == 1 ? "repetition" : "repetitions")} = "
+                    + $"{runs} potentially billable {(runs == 1 ? "Run" : "Runs")}, one after another. Every Run of a Task starts "
+                    + "fresh from that Task's prepared starting state; Configuration order rotates each repetition and failed "
+                    + "Runs are not retried. Not a spending cap.",
                 TextWrapping = TextWrapping.Wrap
             });
             _confirmation = new()
@@ -212,7 +224,7 @@ public sealed partial class MainWindow : Window
             operation.Token.ThrowIfCancellationRequested();
             StatusText.Text = "Rechecking prerequisites, then starting the approved Runs one at a time.";
             await Task.Run(() => workflow.ExecuteAsync(comparison.Id, confirmedRunCount: runs, operation.Token));
-            StatusText.Text = "Run attempts recorded. See each Run's separate outcome below.";
+            StatusText.Text = $"{Outcomes(workflow.GetRuns(comparison.Id))}. See each Run's separate outcome below.";
         }
         catch (ComparisonBlockedException exception)
         {
@@ -242,9 +254,11 @@ public sealed partial class MainWindow : Window
                 try
                 {
                     RefreshHistory(selected);
-                    // Reload the editor only from a Task this attempt saved; a refused or cancelled attempt keeps edits.
-                    var saved = workflow.GetSavedTasks().FirstOrDefault(task =>
-                        !before.TryGetValue(task.Id, out var preparedAt) || preparedAt != task.PreparedAt);
+                    // Reload the editor only from the edited Task this attempt saved; other selected Tasks and a refused
+                    // or cancelled attempt keep the edits.
+                    var saved = workflow.GetSavedTasks().FirstOrDefault(task => taskId is Guid edited
+                        ? task.Id == edited && before.TryGetValue(task.Id, out var preparedAt) && preparedAt != task.PreparedAt
+                        : !before.ContainsKey(task.Id));
                     RefreshTasks(saved?.Id ?? taskId, load: saved is not null);
                 }
                 catch (Exception exception)
@@ -268,17 +282,25 @@ public sealed partial class MainWindow : Window
         ConfigurationName.IsEnabled = enabled;
         SavedConfigurations.IsEnabled = enabled;
         SavedTasks.IsEnabled = enabled;
+        OtherTasks.IsEnabled = enabled;
+        Repetitions.IsEnabled = enabled;
         NewTaskButton.IsEnabled = enabled;
     }
 
     private void RefreshTasks(Guid? selected, bool load)
     {
         var items = _workflow!.GetSavedTasks().Select(task => new TaskItem(task)).ToArray();
+        var kept = OtherTasks.SelectedItems.OfType<TaskItem>().Select(item => item.Task.Id).ToHashSet();
         _refreshingTasks = true;
         try
         {
             SavedTasks.ItemsSource = items;
             SavedTasks.SelectedItem = items.FirstOrDefault(item => item.Task.Id == selected);
+            OtherTasks.ItemsSource = items;
+            foreach (var included in items.Where(task => kept.Contains(task.Task.Id)))
+            {
+                OtherTasks.SelectedItems.Add(included);
+            }
         }
         finally
         {
@@ -369,7 +391,7 @@ public sealed partial class MainWindow : Window
             var runs = workflow.GetRuns(comparison.Id).OrderBy(run => run.Sequence).ToArray();
             foreach (var run in runs)
             {
-                text.Append($"\n\nRun {run.Sequence + 1} ({run.ConfigurationId}): {run.Outcome}" +
+                text.Append($"\n\n{RunLabel(comparison, run)}: {run.Outcome}" +
                     $"\nRequested strategy: {Strategy(run.RequestedStrategy)}\nReported models: {Models(run.Models)}" +
                     $"\nAgent: {Display(run.AgentOutcome)}" +
                     $"\nEvaluation: {Display(run.Evaluation?.Status)}\nCorrectness: {Display(run.Evaluation?.Correctness)}" +
@@ -414,7 +436,7 @@ public sealed partial class MainWindow : Window
                     string completeness = runtime.IsPartial switch { true => "partial", false => "complete", null => "completeness unknown" };
                     text.Append($"\nRuntime usage: {runtime.Quantity} {runtime.Unit} ({completeness})");
                 }
-                diffs.Append($"=== Run {run.Sequence + 1} ({run.ConfigurationId}) ===\n").Append(workflow.GetArtifacts(run.Id).CodePatch switch
+                diffs.Append($"=== {RunLabel(comparison, run)} ===\n").Append(workflow.GetArtifacts(run.Id).CodePatch switch
                 {
                     null => "Not available.",
                     "" => "No code changes.",
@@ -437,18 +459,28 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private static string Describe(Comparison comparison)
+    private static string Describe(Comparison comparison) => string.Join("\n\n", comparison.Tasks.Select((task, index) =>
     {
-        var task = comparison.Tasks[0];
         var command = task.Checks.FirstOrDefault();
         string arguments = command is not null && !command.Arguments.IsDefaultOrEmpty
             ? System.Text.Json.JsonSerializer.Serialize(command.Arguments) : "[]";
-        return $"Repository: {Display(task.RepositoryPath)}\nCommit: {task.StartingCommit}\nTask image: {task.PreparedEnvironment}" +
+        return $"{TaskLabel(comparison, task.Id)} ({task.Id})" +
+            $"\nRepository: {Display(task.RepositoryPath)}\nCommit: {task.StartingCommit}\nTask image: {task.PreparedEnvironment}" +
             $"\nAgent image: {Display(task.AgentEnvironment)}\nSetup: {(string.IsNullOrEmpty(task.SetupCommand) ? "None" : task.SetupCommand)}" +
             $"\nPrepared starting state: {Display(task.PreparedState)}" +
             $"\nAcceptance command: {command?.Command} {arguments}" +
             $"\nRun limit: {task.RunTimeout:g}\nEvaluation limit: {task.EvaluationTimeout:g}\nPrompt: {task.Prompt}";
-    }
+    })) + $"\n\nRepetitions per Task and Configuration: {comparison.Repetitions}; planned Runs: {comparison.PlannedRunCount}";
+
+    private static string TaskLabel(Comparison comparison, string taskId) =>
+        $"Task {comparison.Tasks.Select(task => task.Id).ToList().IndexOf(taskId) + 1} of {comparison.Tasks.Length}";
+
+    private static string RunLabel(Comparison comparison, Run run) =>
+        $"Run {run.Sequence + 1} of {comparison.PlannedRunCount} ({TaskLabel(comparison, run.TaskId)}, " +
+        $"repetition {run.Repetition + 1} of {comparison.Repetitions}, {run.ConfigurationId})";
+
+    private static string Outcomes(IEnumerable<Run> runs) => "Recorded " + string.Join(", ",
+        runs.GroupBy(run => run.Outcome).OrderBy(group => group.Key).Select(group => $"{group.Count()} {group.Key}"));
 
     private static string Settings(IEnumerable<Configuration> configurations) => string.Join("\n", configurations.Select(config =>
         $"Configuration {config.Id}: {Strategy(config.Strategy)}; tools {string.Join(", ", config.Tools)}; " +
@@ -524,6 +556,7 @@ public sealed partial class MainWindow : Window
 
     private sealed record HistoryItem(Comparison Comparison)
     {
-        public string Label => $"{string.Join(" vs ", Comparison.Configurations.Select(config => config.Id))} | {Comparison.Id}";
+        public string Label => $"{string.Join(" vs ", Comparison.Configurations.Select(config => config.Id))} | "
+            + $"{Comparison.Tasks.Length} Task(s) × {Comparison.Repetitions} | {Comparison.Id}";
     }
 }

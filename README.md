@@ -71,6 +71,15 @@ refuses launch while either is set. The execution limit is ten minutes.
 Saved Tasks can be reopened to edit them or inspect their preparation
 result.
 
+A Comparison runs the edited Task plus any saved Tasks selected under
+"Also run these saved Tasks"; each selected Task is prepared again (reusing
+its retained state) before review. Set the repetition count per Task and
+Configuration (default three). Runs are sequential, Configuration order
+rotates across repetitions, and every Run gets a new executor, agent
+session, and workspace seeded from its Task's prepared starting state.
+Failed Runs are never retried; every scheduled Run, including ones that
+were never started after a cancellation or failure, keeps its own outcome.
+
 The initial check command
 is `python-line`: give the tracked relative `.py` path, then the expected
 single line, one argument per line. The app scores the standalone script's
@@ -93,8 +102,9 @@ Preflight sends no prompt. A runnable baseline may fail its assertion. The
 app also verifies that the Enterprise account can use the fixed
 `gpt-6.1-terra` strategy under the pinned guarded profile from
 [#70](https://github.com/sifiadlene/compareModels/issues/70). If any requirement
-cannot be verified, there is no fallback. Explicit confirmation permits one
-potentially billable Run, not one model request or a spend cap. The app
+cannot be verified, there is no fallback. Explicit confirmation permits the
+shown number of potentially billable Runs (Tasks × Configurations ×
+repetitions), not a number of model requests or a spend cap. The app
 shows the agent outcome separately from Evaluation and saves the diff and
 available usage locally; it does not apply the diff to the source checkout.
 

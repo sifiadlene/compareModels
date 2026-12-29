@@ -46,12 +46,13 @@ public sealed record ConfigurationDraft(string Name, ModelStrategy Strategy);
 public sealed record SavedConfiguration(Guid Id, ConfigurationDraft Draft, DateTimeOffset SavedAt);
 
 /// <summary>
-/// One Comparison review: each Configuration gets one Run from the same prepared starting state.
-/// <paramref name="RetainedState"/> is set by the workflow when a saved Task is prepared again with unchanged inputs,
-/// so preflight reuses that prepared starting state instead of running setup again.
+/// One Comparison review: each Task and Configuration gets <paramref name="Repetitions"/> Runs, each from that Task's
+/// prepared starting state. <paramref name="OtherTasks"/> are saved Task IDs prepared again and included with the
+/// edited Task. <paramref name="RetainedState"/> is set by the workflow when a saved Task is prepared again with
+/// unchanged inputs, so preflight reuses that prepared starting state instead of running setup again.
 /// </summary>
 public sealed record ComparisonDraft(TaskDraft Task, ImmutableArray<ConfigurationDraft> Configurations,
-    string? RetainedState = null);
+    string? RetainedState = null, int Repetitions = 3, ImmutableArray<Guid> OtherTasks = default);
 
 public enum PreparationStatus { Ready, SetupFailed, EvaluatorUnavailable, Blocked }
 

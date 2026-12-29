@@ -188,6 +188,41 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
     }
 
     [WslFact]
+    public async Task EachRunExecutorStartsFromTheRetainedStateWithoutAnEarlierRunsChanges()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(8));
+        var token = deadline.Token;
+        var image = await ComparisonPreflight.PrepareImageAsync(output.WriteLine, token);
+        var retained = Candidate("print('baseline')\n");
+        var captured = new List<ComparisonSnapshot>();
+        foreach (bool edit in new[] { true, false })
+        {
+            // Mirrors one Run: a new executor seeded from the Task's retained state, as WithVerifiedSessionAsync does.
+            using var executor = await MxcExecutor.ProvisionAsync(image, MxcRoles.DeniedNetwork, token);
+            await executor.SeedArchiveAsync(retained.ToArchive(), token, asWorkload: true);
+            if (edit)
+            {
+                var written = await executor.WorkloadProbeAsync(
+                    "cd /workspace && printf \"print('edited')\\n\" > sample.py && printf leftover > leftover.txt && touch /tmp/run-marker",
+                    token);
+                Assert.True(written.ExitCode == 0, written.Output);
+            }
+            else
+            {
+                var home = await executor.WorkloadProbeAsync("test ! -e /tmp/run-marker && test ! -e /workspace/leftover.txt", token);
+                Assert.True(home.ExitCode == 0, home.Output);
+            }
+            await executor.KillWorkloadAsync();
+            captured.Add(await ComparisonSnapshot.FromArchiveAsync(
+                await executor.CaptureAsync(token, ComparisonSnapshot.MaxTarSize), token, retained));
+        }
+
+        Assert.True(captured[0].Contains("leftover.txt"));
+        Assert.NotEqual(retained.GetIdentity(), captured[0].GetIdentity());
+        Assert.Equal(retained.GetIdentity(), captured[1].GetIdentity());
+    }
+
+    [WslFact]
     public async Task CandidateOutputLimitFailsEvaluationButBlocksAnUnrunnableBaseline()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(6));
