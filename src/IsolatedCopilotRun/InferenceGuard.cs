@@ -49,10 +49,19 @@ internal sealed class InferenceGuard(string apiHost, IReadOnlyCollection<string>
     protected override Task<CopilotWebSocketHandler> OpenWebSocketAsync(CopilotRequestContext ctx)
     {
         Uri.TryCreate(ctx.Url, UriKind.Absolute, out var url);
-        Decisions.Enqueue(new("WEBSOCKET", url?.Host ?? "", url?.AbsolutePath ?? "", ctx.InteractionType, "", false,
+        Decisions.Enqueue(new(WebSocket, url?.Host ?? "", url?.AbsolutePath ?? "", ctx.InteractionType, "", false,
             "websocket transport is not inspected"));
         throw new InvalidOperationException("Refused by the host inference guard: websocket transport is not inspected.");
     }
+
+    private const string WebSocket = "WEBSOCKET";
+
+    /// <summary>
+    /// Refused requests that fail an attempt. A refused WebSocket is enforcement, not a failure: the runtime falls back
+    /// to HTTPS requests, which are inspected.
+    /// </summary>
+    public string[] Failures() => Decisions.Where(d => !d.Allowed && d.Method != WebSocket)
+        .Select(d => $"{d.Method} {d.Host}{d.Path}: {d.Reason}").Distinct().ToArray();
 
     /// <summary>Returns the offered tool names and a refusal reason, or null when the request may be forwarded.</summary>
     internal static (string Tools, string? Refusal) Inspect(

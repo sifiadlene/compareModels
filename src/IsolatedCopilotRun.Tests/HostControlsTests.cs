@@ -182,6 +182,18 @@ public sealed class HostControlsTests : IDisposable
     }
 
     [Fact]
+    public void InferenceGuard_FailsOnRefusedRequestsButNotOnARefusedWebSocket()
+    {
+        var guard = new InferenceGuard(SdkRuntimeGate.InferenceHost, ["bash"]);
+        guard.Decisions.Enqueue(new("WEBSOCKET", "api.enterprise.githubcopilot.com", "/responses", null, "", false, "websocket"));
+        guard.Decisions.Enqueue(new("POST", "api.enterprise.githubcopilot.com", "/responses", null, "bash", true, "allowed"));
+        Assert.Empty(guard.Failures());
+
+        guard.Decisions.Enqueue(new("POST", "api.enterprise.githubcopilot.com", "/responses", null, "", false, "tool type 'mcp'"));
+        Assert.Equal(["POST api.enterprise.githubcopilot.com/responses: tool type 'mcp'"], guard.Failures());
+    }
+
+    [Fact]
     public void SdkPreflight_RecordsSessionMcpAndHostedWebSearchPolicy()
     {
         var policy = SdkRuntimeGate.SessionPolicy(true, new Dictionary<string, bool> { ["NATIVE_WEB_SEARCH"] = false });

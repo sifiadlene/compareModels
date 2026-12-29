@@ -457,8 +457,7 @@ internal static class SdkRuntimeGate
         {
             report["inferenceRequests"] = guard.Summarize();
         }
-        var refused = guard.Decisions.Where(d => !d.Allowed).Select(d => $"{d.Method} {d.Host}{d.Path}: {d.Reason}")
-            .Distinct().ToArray();
+        var refused = guard.Failures();
         if (refused.Length > 0)
         {
             throw new InvalidOperationException($"The host inference guard refused: {string.Join("; ", refused)}.");

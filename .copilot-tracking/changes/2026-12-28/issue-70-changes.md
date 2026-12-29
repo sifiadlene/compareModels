@@ -124,6 +124,21 @@ Research: `.copilot-tracking/research/2026-12-28/issue-70-research.md`.
   goes to `executorRelease` and no longer masks it. `sdk-gate` passed and
   unit tests passed (92).
 
+## Approved Run attempt 2 (user, 2026-12-29)
+
+* `Failed` at `RunEvidence` after inference was sent; the agent finished.
+  * The guard refused WebSocket `/responses` twice, and the runtime fell back
+    to HTTPS.
+  * There were 5 POST `/responses`, each offering only the 6 host tools.
+  * `providerHostedToolEvents` 0, `nonHostToolRequests` 0, and executor
+    dispatch observed.
+* Cause: `VerifySessionAsync` failed on any guard refusal, including the
+  expected WebSocket refusal, so Evaluation never ran.
+* Fix: `InferenceGuard.Failures()` ignores refused WebSocket transports, which
+  stay recorded and enforced. Refused HTTPS requests still fail the attempt.
+  Unit tests passed (93).
+* No leftover role ledger and no WSLc containers.
+
 ## Pending (requires the user's credential)
 
 * A separately approved `sdk-run --model gpt-6.1-terra` and protected
