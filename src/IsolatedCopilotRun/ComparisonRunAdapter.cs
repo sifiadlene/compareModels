@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Text;
 using ComparisonCore;
@@ -69,6 +68,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
             {
                 Usage = usage?.ReportedCounts(),
                 RuntimeUsage = usage?.ReportedUnits(),
+                ReportedModels = usage?.ReportedModels() ?? default,
                 Cleanup = CleanupStatus.Verified,
                 Artifacts = artifacts,
                 CandidateIdentity = candidateIdentity,
@@ -79,19 +79,20 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             return new(RunOutcome.Cancelled, Usage: usage?.ReportedCounts(), Timing: agent?.Timing,
-                RuntimeUsage: usage?.ReportedUnits(), Cleanup: CleanupStatus.Verified, ReportedModels: agent?.ReportedModels ?? default);
+                RuntimeUsage: usage?.ReportedUnits(), Cleanup: CleanupStatus.Verified, ReportedModels: usage?.ReportedModels() ?? default);
         }
         catch (RunInfrastructureException exception)
         {
             return new(agent?.Outcome ?? (cancellationToken.IsCancellationRequested ? RunOutcome.Cancelled : RunOutcome.Error),
                 Usage: usage?.ReportedCounts(), Timing: agent?.Timing, RuntimeUsage: usage?.ReportedUnits(),
                 Cleanup: exception.Cleanup, Diagnostic: Join(agent?.Diagnostic, exception.Message),
-                ReportedModels: agent?.ReportedModels ?? default);
+                ReportedModels: usage?.ReportedModels() ?? default);
         }
         catch (Exception exception) when (exception is ComparisonBlockedException || ComparisonPreflight.IsInfrastructure(exception))
         {
             return new(RunOutcome.Error, Timing: agent?.Timing, Cleanup: CleanupStatus.Verified,
-                Diagnostic: $"The approved Run could not start ({exception.GetType().Name}).");
+                Diagnostic: $"The approved Run could not start ({exception.GetType().Name}).",
+                ReportedModels: usage?.ReportedModels() ?? default);
         }
     }
 
@@ -151,17 +152,14 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
         {
             var events = await session.GetEventsAsync(audit.Token);
             var tools = SdkRuntimeGate.ToolNames;
-            ImmutableArray<string> reported = [.. events.OfType<AssistantTurnEndEvent>()
-                .Select(item => item.Data.Model).OfType<string>().Where(model => model.Length > 0).Distinct(StringComparer.Ordinal)];
             if (guard.AdmittedInference && reply is not null
                 && SdkSlugifyRun.ObserveTurn(events, reply, request.Prompt, request.Configuration.Strategy.ModelId!, tools, [])
                     is { Terminal: true, ModelMismatch: false }
                 && SdkSlugifyRun.CountProviderHostedTools(events) == 0 && SdkSlugifyRun.CountNonHostToolRequests(events, tools) == 0)
             {
-                return new(RunOutcome.Finished, Timing: elapsed, ReportedModels: reported);
+                return new(RunOutcome.Finished, Timing: elapsed);
             }
-            return new(RunOutcome.Error, Timing: elapsed, Diagnostic: "The terminal response or tool and model restrictions were not verified.",
-                ReportedModels: reported);
+            return new(RunOutcome.Error, Timing: elapsed, Diagnostic: "The terminal response or tool and model restrictions were not verified.");
         }
         catch (Exception exception) when (exception is OperationCanceledException || ComparisonPreflight.IsInfrastructure(exception))
         {

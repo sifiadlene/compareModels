@@ -280,10 +280,10 @@ public sealed class HostControlsTests : IDisposable
         Sdk2Model[] catalog = [eligible, denied, utility, new Sdk2Model { Id = "unstated-tools" }];
 
         Assert.Same(eligible, SdkRuntimeGate.SelectModel(catalog, "eligible"));
-        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.SelectModel(catalog, "ELIGIBLE"));
-        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.SelectModel(catalog, "denied"));
-        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.SelectModel(catalog, "utility"));
-        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.SelectModel(catalog, "unstated-tools"));
+        Assert.Throws<ComparisonCore.ComparisonBlockedException>(() => SdkRuntimeGate.SelectModel(catalog, "ELIGIBLE"));
+        Assert.Throws<ComparisonCore.ComparisonBlockedException>(() => SdkRuntimeGate.SelectModel(catalog, "denied"));
+        Assert.Throws<ComparisonCore.ComparisonBlockedException>(() => SdkRuntimeGate.SelectModel(catalog, "utility"));
+        Assert.Throws<ComparisonCore.ComparisonBlockedException>(() => SdkRuntimeGate.SelectModel(catalog, "unstated-tools"));
         Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.SelectModel([eligible, eligible], "eligible"));
     }
 

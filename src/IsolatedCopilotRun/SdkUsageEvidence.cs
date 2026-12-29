@@ -13,9 +13,26 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedM
     private int _modelCalls;
     private readonly Dictionary<Guid, (UsageAttribution Tokens, long? NanoAiu)> _reported = [];
     private long? _checkpointNanoAiu;
+    private readonly List<string> _turnModels = [];
 
     public void Record(SessionEvent sessionEvent)
     {
+        if (sessionEvent is AssistantTurnEndEvent { Data.Model: { Length: > 0 } turnModel })
+        {
+            using (_gate.EnterScope())
+            {
+                // Runtime-supplied text: a value containing a registered secret is never kept and fails the attempt.
+                if (evidence.ContainsSecret(turnModel))
+                {
+                    _failureKind ??= nameof(SecretLeakException);
+                }
+                else if (!_turnModels.Contains(turnModel, StringComparer.Ordinal))
+                {
+                    _turnModels.Add(turnModel);
+                }
+            }
+            return;
+        }
 #pragma warning disable MCPSDK001 // The pinned SDK's Auto resolution event is evaluation-only.
         if (sessionEvent is not (AssistantUsageEvent or SessionAutoModeResolvedEvent or SessionUsageCheckpointEvent))
 #pragma warning restore MCPSDK001
@@ -99,6 +116,15 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedM
         using (_gate.EnterScope())
         {
             return (_matchingModel, _contradictedModel);
+        }
+    }
+
+    /// <summary>Distinct model IDs the runtime reported at turn end, collected as events arrive; never secret-bearing.</summary>
+    internal System.Collections.Immutable.ImmutableArray<string> ReportedModels()
+    {
+        using (_gate.EnterScope())
+        {
+            return [.. _turnModels];
         }
     }
 

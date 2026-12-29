@@ -284,6 +284,31 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         }
     }
 
+    [Fact]
+    public async Task RevalidationRefusesChangedSettingsBeforeEnvironmentOrModelWork()
+    {
+        var valid = ComparisonPreflight.Effective("first", new(ModelStrategyKind.Fixed, "gpt-6-luna"));
+        var second = ComparisonPreflight.Effective("second", new(ModelStrategyKind.Fixed, "gpt-6.1-terra"));
+        var task = new ComparisonCore.TaskDefinition("task", "pinned-commit", "Change the sample output", "missing-image", ComparisonPreflight.RunTimeout,
+            TimeSpan.FromMinutes(2), [new("acceptance", "python-line", Arguments: ["sample.py", "expected"])],
+            "missing-repository", "missing-baseline", PreparedState: "missing-state");
+        var preparation = new TaskPreparation(PreparationStatus.Ready, null, "pinned-commit", "missing-image", "missing-state", 0, 1);
+        foreach (var changed in new[]
+        {
+            second with { Strategy = new(ModelStrategyKind.Auto, null) },
+            second with { Strategy = new(ModelStrategyKind.Fixed, "gpt 6") },
+            second with { Tools = [.. second.Tools, "web_fetch"] },
+            second with { Tools = [.. second.Tools.Skip(1)] },
+            second with { Permissions = [.. second.Permissions.Skip(1)] },
+            second with { InitialContext = ["Extra instructions"] }
+        })
+        {
+            var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => new ComparisonPreflight("fixture-secret-not-a-credential")
+                .RevalidateAsync(new(task, [valid, changed], preparation), CancellationToken.None));
+            Assert.Equal("Configuration 'second' no longer matches a verified fixed-model setup.", refusal.Message);
+        }
+    }
+
     [WslFact]
     public async Task SetupRunsBeforeTimingAndEveryRunGetsTheSameRetainedStartingState()
     {

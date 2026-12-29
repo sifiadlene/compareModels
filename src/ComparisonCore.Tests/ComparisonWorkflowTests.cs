@@ -910,6 +910,40 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Assert.Contains("Not started", runs[1].Diagnostic);
     }
 
+    [Fact]
+    public async Task ExplicitUnverifiedCleanupStopsLaterRunsWithoutPreflight()
+    {
+        int dispatches = 0;
+        using var workflow = new ComparisonWorkflow(_history, new Executor((_, _) =>
+        {
+            dispatches++;
+            return Task.FromResult(new ExecutionResult(RunOutcome.Finished, Cleanup: CleanupStatus.Unverified));
+        }), NoEvaluation);
+        var comparison = workflow.CreateComparison([NewTask("t")], [Config("a"), Config("b")], repetitions: 1);
+
+        await workflow.ExecuteAsync(comparison.Id, 2);
+
+        Assert.Equal(1, dispatches);
+        Assert.Contains("Not started", workflow.GetRuns(comparison.Id)[1].Diagnostic);
+    }
+
+    [Fact]
+    public async Task RefusedReplacementWithdrawsThePreviousApproval()
+    {
+        int dispatches = 0;
+        using var workflow = new ComparisonWorkflow(_history, new Executor((_, _) =>
+        {
+            dispatches++;
+            return Task.FromResult(new ExecutionResult(RunOutcome.Finished));
+        }), NoEvaluation, new Preflight(Prepare));
+        var approved = await workflow.PrepareComparisonAsync(Strategies(Fixed("A", "model-a")));
+
+        await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareComparisonAsync(Strategies(Fixed("A", "model-a"), Fixed(" a ", "model-b"))));
+        await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.ExecuteAsync(approved.Id, approved.PlannedRunCount));
+
+        Assert.Equal(0, dispatches);
+    }
+
     private const string PinnedImage = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
         + "@sha256:2222222222222222222222222222222222222222222222222222222222222222";
 

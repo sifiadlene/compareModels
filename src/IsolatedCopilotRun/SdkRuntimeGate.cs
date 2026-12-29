@@ -545,6 +545,12 @@ internal static class SdkRuntimeGate
                 report["stage"] = "ModelRoutes";
                 await catalog(Strategies(list, Endpoints(await session.Rpc.Model.ListAsync(new SessionModelListRequest(), token))));
             }
+            discovery.ThrowIfFailed();
+            if (discovery.ModelCalls != 0)
+            {
+                throw new InvalidOperationException("Strategy discovery observed an unexpected request.");
+            }
+            report["modelRequests"] = 0;
             report["stage"] = "CatalogRead";
             return;
         }
@@ -598,7 +604,7 @@ internal static class SdkRuntimeGate
                 if (!Endpoints(await session.Rpc.Model.ListAsync(new SessionModelListRequest(), token)).TryGetValue(model, out var routes)
                     || !routes.Contains(ResponsesRoute))
                 {
-                    throw new InvalidOperationException(
+                    throw new ComparisonBlockedException(
                         $"The runtime catalog does not state that the model is served on {ResponsesRoute}, the only inference route the host guard verifies.");
                 }
                 report["modelRoute"] = ResponsesRoute;
@@ -801,10 +807,11 @@ internal static class SdkRuntimeGate
     internal static Model SelectModel(IEnumerable<Model> catalog, string id)
     {
         var model = catalog.SingleOrDefault(entry => entry.Id == id)
-            ?? throw new InvalidOperationException("The requested model is not available under the account policy.");
+            ?? throw new ComparisonBlockedException("The requested model is not available under the account policy.");
         if (Ineligible(model) is { } reason)
         {
-            throw new InvalidOperationException($"The requested model is not eligible: {reason}");
+            // A deliberate, user-safe refusal: the reason is fixed text and the catalog's policy state.
+            throw new ComparisonBlockedException($"The requested model is not eligible: {reason}");
         }
 
         return model;

@@ -98,6 +98,8 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        // A replacement attempt always withdraws the earlier approval, even when the replacement is refused.
+        Interlocked.Exchange(ref _pendingReview, null);
         if (preflight is null)
         {
             throw new ComparisonBlockedException("Comparison preflight is not configured.");
@@ -370,7 +372,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                     }
                     var cleanup = await ExecuteRunAsync(comparisonId, sequence, repetition, task, configuration,
                         comparison.RequiresPreflight, cancellationToken);
-                    if (comparison.RequiresPreflight && cleanup != CleanupStatus.Verified)
+                    if (cleanup == CleanupStatus.Unverified || (comparison.RequiresPreflight && cleanup != CleanupStatus.Verified))
                     {
                         stopped = "Not started: a previous Run's cleanup was not verified. Resolve it before running again.";
                     }
