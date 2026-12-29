@@ -33,6 +33,9 @@ internal sealed class ComparisonHistory : IDisposable
                     id TEXT PRIMARY KEY, comparison TEXT NOT NULL REFERENCES comparisons(id),
                     sequence INTEGER NOT NULL, payload TEXT NOT NULL, UNIQUE(comparison, sequence)
                 );
+                CREATE TABLE IF NOT EXISTS tasks (
+                    id TEXT PRIMARY KEY, payload TEXT NOT NULL
+                );
                 UPDATE runs SET payload = json_set(payload, '$.Outcome', $interrupted)
                 WHERE json_extract(payload, '$.Outcome') = $inProgress;
                 """, ("$interrupted", (int)RunOutcome.Interrupted), ("$inProgress", (int)RunOutcome.InProgress));
@@ -62,6 +65,16 @@ internal sealed class ComparisonHistory : IDisposable
             throw new InvalidOperationException("This Comparison has already started. Create a fresh Comparison to run again.");
         }
     }
+
+    public void Save(SavedTask task) =>
+        Write("INSERT INTO tasks(id, payload) VALUES($id, $payload) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload",
+            ("$id", Key(task.Id)), ("$payload", JsonSerializer.Serialize(task)));
+
+    public SavedTask? ReadTask(Guid id) =>
+        Read<SavedTask>("SELECT payload FROM tasks WHERE id = $id", ("$id", Key(id))).SingleOrDefault();
+
+    public ImmutableArray<SavedTask> ReadTasks() =>
+        Read<SavedTask>("SELECT payload FROM tasks ORDER BY rowid DESC");
 
     public void Add(Run run) =>
         Write("INSERT INTO runs(id, comparison, sequence, payload) VALUES($id, $comparison, $sequence, $payload)",

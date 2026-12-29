@@ -235,13 +235,69 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         File.WriteAllText(Path.Combine(fixture.Root, "sample.py"), "print('baseline')\n");
         var commit = fixture.Commit();
         var image = await ComparisonPreflight.PrepareImageAsync(output.WriteLine, deadline.Token);
-        var draft = new SingleRunDraft(fixture.Root, commit, "Change the sample output",
-            ComparisonPreflight.ImageIdentity(image), "python-line", ["sample.py", "expected"], ComparisonPreflight.ModelId);
+        var draft = new SingleRunDraft(new(fixture.Root, commit, "Change the sample output", "python3", "",
+            "python-line", ["sample.py", "expected"], new(ComparisonPreflight.RunTimeout)), ComparisonPreflight.ModelId);
 
-        var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(
+        var refusal = await Assert.ThrowsAsync<TaskPreparationException>(
             () => new ComparisonPreflight().PrepareAsync(draft, deadline.Token));
         Assert.Contains("Local prerequisites and baseline check verified.", refusal.Message);
         Assert.Contains("No model request was sent.", refusal.Message);
+        Assert.Equal((PreparationStatus.Ready, 1, ComparisonPreflight.ImageIdentity(image)),
+            (refusal.Preparation.Status, refusal.Preparation.BaselineExitCode, refusal.Preparation.Environment));
+    }
+
+    [Fact]
+    public async Task PreparationRefusesImageReferencesAndUnenforceableLimitsBeforeAnyWork()
+    {
+        var task = new TaskDraft("missing-repository", "HEAD", "Change the sample output", "python3", "",
+            "python-line", ["sample.py", "expected"], new(ComparisonPreflight.RunTimeout));
+        foreach (string reference in new[] { "python:3.12", "ghcr.io/owner/image", "debian@sha256:abc", "-o=evil" })
+        {
+            var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => new ComparisonPreflight()
+                .PrepareAsync(new(task with { Packages = reference }, ComparisonPreflight.ModelId), CancellationToken.None));
+            Assert.Contains("Image references", refusal.Message);
+        }
+        foreach (var limits in new TaskLimits[] { new(ComparisonPreflight.RunTimeout, CpuCount: 2), new(ComparisonPreflight.RunTimeout, MemoryMiB: 512) })
+        {
+            var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => new ComparisonPreflight()
+                .PrepareAsync(new(task with { Limits = limits }, ComparisonPreflight.ModelId), CancellationToken.None));
+            Assert.Contains("cannot enforce CPU or memory", refusal.Message);
+        }
+        Assert.Equal("python3 git=1:2.39", ComparisonPreflight.NormalizePackages("  python3\n git=1:2.39 "));
+    }
+
+    [WslFact]
+    public async Task SetupRunsBeforeTimingAndEveryRunGetsTheSameRetainedStartingState()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(12));
+        using var fixture = new GitFixture();
+        File.WriteAllText(Path.Combine(fixture.Root, "sample.py"), "from generated import message\nprint(message)\n");
+        var commit = fixture.Commit();
+        File.WriteAllText(Path.Combine(fixture.Root, "sample.py"), "print('uncommitted')\n");
+        var task = new TaskDraft(fixture.Root, commit, "Change the sample output", "python3",
+            "printf \"message = 'expected'\\n\" > generated.py", "python-line", ["sample.py", "expected"],
+            new(ComparisonPreflight.RunTimeout));
+
+        var first = (await Assert.ThrowsAsync<TaskPreparationException>(() => new ComparisonPreflight()
+            .PrepareAsync(new(task, ComparisonPreflight.ModelId), deadline.Token))).Preparation;
+        Assert.Equal((PreparationStatus.Ready, 0, 0), (first.Status, first.SetupExitCode, first.BaselineExitCode));
+        var second = (await Assert.ThrowsAsync<TaskPreparationException>(() => new ComparisonPreflight()
+            .PrepareAsync(new(task, ComparisonPreflight.ModelId), deadline.Token))).Preparation;
+        Assert.Equal(first.PreparedState, second.PreparedState);
+        Assert.Equal(first.Environment, second.Environment);
+
+        var state = await ComparisonPreflight.LoadPreparedStateAsync(first.PreparedState!, deadline.Token);
+        Assert.Equal("message = 'expected'\n", Encoding.UTF8.GetString(state.Files["generated.py"].Content));
+        Assert.Equal("from generated import message\nprint(message)\n", Encoding.UTF8.GetString(state.Files["sample.py"].Content));
+        Assert.Equal("print('uncommitted')\n", File.ReadAllText(Path.Combine(fixture.Root, "sample.py")));
+        Assert.False(File.Exists(Path.Combine(fixture.Root, "generated.py")));
+
+        var failed = (await Assert.ThrowsAsync<TaskPreparationException>(() => new ComparisonPreflight()
+            .PrepareAsync(new(task with { SetupCommand = "echo setup-diagnostic; exit 3" }, ComparisonPreflight.ModelId),
+                deadline.Token))).Preparation;
+        Assert.Equal((PreparationStatus.SetupFailed, 3, (int?)null), (failed.Status, failed.SetupExitCode, failed.BaselineExitCode));
+        Assert.Contains("setup-diagnostic", failed.Diagnostic);
+        Assert.Equal(first.Environment, failed.Environment);
     }
 
     private static ComparisonSnapshot Candidate(string source)

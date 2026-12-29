@@ -21,7 +21,12 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         return SaveComparison(new(Guid.NewGuid(), [.. tasks], [.. configurations], repetitions));
     }
 
-    public async Task<Comparison> PrepareSingleRunAsync(SingleRunDraft draft, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Prepares the Task and reviews one Run. The Task and its preparation result are saved even when the Run is
+    /// refused. Pass <paramref name="savedTaskId"/> to prepare a reopened Task again; its retained image digest is kept.
+    /// </summary>
+    public async Task<Comparison> PrepareSingleRunAsync(SingleRunDraft draft, Guid? savedTaskId = null,
+        CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (preflight is null)
@@ -33,20 +38,55 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            var retained = savedTaskId is { } id
+                ? _history.ReadTask(id) ?? throw new KeyNotFoundException($"No saved Task with ID {id}.") : null;
+            Guid taskId = savedTaskId ?? Guid.NewGuid();
             var preparing = new PendingReview();
             Interlocked.Exchange(ref _pendingReview, preparing);
-            var prepared = await preflight.PrepareAsync(draft, cancellationToken);
+            PreparedRun prepared;
+            try
+            {
+                prepared = await preflight.PrepareAsync(draft, cancellationToken);
+            }
+            catch (TaskPreparationException exception)
+            {
+                SaveTask(taskId, draft.Task, exception.Preparation, retained);
+                throw;
+            }
+            catch (ComparisonBlockedException exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                SaveTask(taskId, draft.Task, new(PreparationStatus.Blocked, exception.Message), retained);
+                throw;
+            }
             cancellationToken.ThrowIfCancellationRequested();
-            if (prepared.Task.RunTimeout != TimeSpan.FromMinutes(10) || prepared.Task.Checks.IsDefaultOrEmpty
+            var preparation = prepared.Preparation ?? new(PreparationStatus.Blocked);
+            string? refusal = prepared.Task.RunTimeout != TimeSpan.FromMinutes(10) || prepared.Task.Checks.IsDefaultOrEmpty
                 || prepared.Task.Checks.Length != 1
                 || string.IsNullOrWhiteSpace(prepared.Task.RepositoryPath)
                 || string.IsNullOrWhiteSpace(prepared.Task.BaselineIdentity)
                 || string.IsNullOrWhiteSpace(prepared.Task.Prompt)
                 || string.IsNullOrWhiteSpace(prepared.Task.Checks[0].Command)
-                || prepared.Configuration.Strategy is not { Kind: ModelStrategyKind.Fixed, ModelId: { Length: > 0 } })
+                || prepared.Configuration.Strategy is not { Kind: ModelStrategyKind.Fixed, ModelId: { Length: > 0 } }
+                    ? "Preflight did not produce one pinned, fixed-strategy Run with a protected check."
+                : draft.Task.Limits.CpuCount is not null || draft.Task.Limits.MemoryMiB is not null
+                    || draft.Task.Limits.RunTimeout != prepared.Task.RunTimeout
+                    ? "The Run cannot carry the requested CPU, memory, or execution limits. Clear them or match the supported limit."
+                : !IsImmutableEnvironment(prepared.Task.PreparedEnvironment)
+                    || preparation.Environment != prepared.Task.PreparedEnvironment
+                    ? "The prepared image is not pinned to an immutable digest. Use the app-owned package recipe."
+                : preparation.Status != PreparationStatus.Ready || preparation.BaselineExitCode is null
+                    ? "The baseline Evaluation did not complete, so the Task cannot launch."
+                : preparation.StartingCommit != prepared.Task.StartingCommit
+                    || string.IsNullOrWhiteSpace(preparation.PreparedState) || preparation.PreparedState != prepared.Task.PreparedState
+                    || (prepared.Task.SetupCommand ?? "") != draft.Task.SetupCommand
+                    ? "The prepared starting state was not retained for the reviewed Task."
+                : null;
+            if (refusal is not null)
             {
-                throw new ComparisonBlockedException("Preflight did not produce one pinned, fixed-strategy Run with a protected check.");
+                SaveTask(taskId, draft.Task, preparation with { Status = PreparationStatus.Blocked, Diagnostic = refusal }, retained);
+                throw new ComparisonBlockedException(refusal);
             }
+            SaveTask(taskId, draft.Task, preparation, retained);
 
             var comparison = SaveComparison(new(Guid.NewGuid(), [prepared.Task], [prepared.Configuration], 1,
                 RequiresPreflight: true));
@@ -63,6 +103,33 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
     }
 
     public void DiscardSingleRunReview() => Interlocked.Exchange(ref _pendingReview, null);
+
+    public ImmutableArray<SavedTask> GetSavedTasks()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _history.ReadTasks();
+    }
+
+    public SavedTask GetSavedTask(Guid taskId)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _history.ReadTask(taskId) ?? throw new KeyNotFoundException($"No saved Task with ID {taskId}.");
+    }
+
+    private void SaveTask(Guid id, TaskDraft draft, TaskPreparation preparation, SavedTask? retained)
+    {
+        // A recipe is mutable upstream (package archives change); a saved Task keeps the digest it first resolved to.
+        if (retained?.Preparation.Environment is { } pinned && preparation.Environment is { } resolved
+            && retained.Draft.Packages == draft.Packages && pinned != resolved)
+        {
+            throw new ComparisonBlockedException($"The Task's package recipe now resolves to {resolved}, not its retained image "
+                + $"{pinned}. The saved Task was not changed and no Run was prepared. Save it as a new Task to adopt the new image.");
+        }
+        _history.Save(new SavedTask(id, draft, preparation, DateTimeOffset.UtcNow));
+    }
+
+    private static bool IsImmutableEnvironment(string identity) =>
+        System.Text.RegularExpressions.Regex.IsMatch(identity, @"\Asha256:[0-9a-f]{64}@sha256:[0-9a-f]{64}\z");
 
     private Comparison SaveComparison(Comparison comparison)
     {
@@ -207,7 +274,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         {
             var execution = await executor.ExecuteAsync(
                 new(run.Id, task.StartingCommit, task.Prompt, task.PreparedEnvironment, task.RunTimeout, configuration,
-                    task.RepositoryPath, task.BaselineIdentity, task.AgentEnvironment), token);
+                    task.RepositoryPath, task.BaselineIdentity, task.AgentEnvironment, task.PreparedState), token);
             if (execution.Outcome is not (RunOutcome.Finished or RunOutcome.Error or RunOutcome.TimedOut or RunOutcome.Cancelled))
             {
                 throw new InvalidDataException("The executor returned no terminal Run outcome.");

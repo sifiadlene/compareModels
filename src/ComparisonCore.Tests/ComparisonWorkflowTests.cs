@@ -82,7 +82,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         var first = await workflow.PrepareSingleRunAsync(Draft);
         if (replace)
         {
-            await workflow.PrepareSingleRunAsync(Draft with { Prompt = "Edited after review" });
+            await workflow.PrepareSingleRunAsync(Draft with { Task = Draft.Task with { Prompt = "Edited after review" } });
         }
         else
         {
@@ -113,6 +113,114 @@ public sealed class ComparisonWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task ReopenedTaskKeepsItsInputsPreparationAndPreparedStartingState()
+    {
+        var draft = Draft with { Task = Draft.Task with { Limits = new(TimeSpan.FromMinutes(10)) } };
+        var requests = new List<ExecutionRequest>();
+        Guid comparisonId;
+        using (var workflow = new ComparisonWorkflow(_history, new Executor((request, _) =>
+            {
+                requests.Add(request);
+                return Task.FromResult(new ExecutionResult(RunOutcome.Error, Cleanup: CleanupStatus.Verified));
+            }), NoEvaluation, new Preflight(Prepare)))
+        {
+            comparisonId = (await workflow.PrepareSingleRunAsync(draft)).Id;
+            await workflow.ExecuteAsync(comparisonId, 1);
+        }
+
+        using var reopened = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
+        var saved = Assert.Single(reopened.GetSavedTasks());
+        Assert.Equal(saved.Preparation, reopened.GetSavedTask(saved.Id).Preparation);
+        Assert.Equal((draft.Task.RepositoryPath, draft.Task.Commit, draft.Task.Prompt, draft.Task.Packages, draft.Task.SetupCommand,
+            draft.Task.AcceptanceCommand, draft.Task.Limits), (saved.Draft.RepositoryPath, saved.Draft.Commit, saved.Draft.Prompt,
+            saved.Draft.Packages, saved.Draft.SetupCommand, saved.Draft.AcceptanceCommand, saved.Draft.Limits));
+        Assert.Equal(draft.Task.AcceptanceArguments, saved.Draft.AcceptanceArguments, StringComparer.Ordinal);
+        Assert.Equal(Ready(), saved.Preparation);
+        var request = Assert.Single(requests);
+        Assert.Equal((PinnedImage, "prepared-state", "pinned-commit"),
+            (request.PreparedEnvironment, request.PreparedState, request.StartingCommit));
+        var task = Assert.Single(reopened.GetComparison(comparisonId).Tasks);
+        Assert.Equal((draft.Task.SetupCommand, "prepared-state"), (task.SetupCommand, task.PreparedState));
+    }
+
+    [Fact]
+    public async Task MutableImageReferenceIsRefusedAndASavedTaskKeepsItsResolvedDigest()
+    {
+        const string rebuilt = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+            + "@sha256:4444444444444444444444444444444444444444444444444444444444444444";
+        string environment = "python:3.12";
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation,
+            new Preflight(draft => Prepare(draft, Ready(environment))));
+
+        var tagged = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareSingleRunAsync(Draft));
+        Assert.Contains("immutable digest", tagged.Message);
+        Assert.Empty(workflow.GetComparisons());
+        Assert.Equal(PreparationStatus.Blocked, Assert.Single(workflow.GetSavedTasks()).Preparation.Status);
+
+        environment = PinnedImage;
+        await workflow.PrepareSingleRunAsync(Draft);
+        var saved = workflow.GetSavedTasks()[0];
+        environment = rebuilt;
+        var changed = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareSingleRunAsync(Draft, saved.Id));
+        Assert.Contains("retained image", changed.Message);
+        Assert.Equal(PinnedImage, workflow.GetSavedTask(saved.Id).Preparation.Environment);
+        Assert.Single(workflow.GetComparisons());
+    }
+
+    [Fact]
+    public async Task SetupFailureIsRetainedOnTheTaskAndCannotCreateARun()
+    {
+        var failed = new TaskPreparation(PreparationStatus.SetupFailed, "Setup exited with status 2.", "pinned-commit", PinnedImage,
+            SetupExitCode: 2);
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation,
+            new Preflight(_ => throw new TaskPreparationException(failed)));
+
+        var refusal = await Assert.ThrowsAsync<TaskPreparationException>(() => workflow.PrepareSingleRunAsync(Draft));
+        Assert.Equal("Setup exited with status 2.", refusal.Message);
+        Assert.Empty(workflow.GetComparisons());
+        Assert.Equal(failed, Assert.Single(workflow.GetSavedTasks()).Preparation);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BaselineFailureCanLaunchButAnUnrunnableEvaluatorBlocksWithItsReason(bool thrown)
+    {
+        var unrunnable = new TaskPreparation(PreparationStatus.EvaluatorUnavailable,
+            "The protected Python launcher did not initialize. Add python3 to the Task packages.", "pinned-commit", PinnedImage,
+            "prepared-state", 0);
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(draft => thrown
+            ? throw new TaskPreparationException(unrunnable) : Prepare(draft, unrunnable)));
+
+        var refusal = await Assert.ThrowsAnyAsync<ComparisonBlockedException>(() => workflow.PrepareSingleRunAsync(Draft));
+        Assert.Contains(thrown ? "Add python3" : "baseline Evaluation did not complete", refusal.Message);
+        Assert.Empty(workflow.GetComparisons());
+        var saved = Assert.Single(workflow.GetSavedTasks());
+        Assert.Null(saved.Preparation.BaselineExitCode);
+        Assert.Equal(thrown ? PreparationStatus.EvaluatorUnavailable : PreparationStatus.Blocked, saved.Preparation.Status);
+
+        using var failing = new ComparisonWorkflow(Path.Combine(_history, "failing"), NoExecution, NoEvaluation,
+            new Preflight(draft => Prepare(draft, Ready(baselineExitCode: 1))));
+        Assert.Equal(1, (await failing.PrepareSingleRunAsync(Draft)).PlannedRunCount);
+        Assert.Equal(1, Assert.Single(failing.GetSavedTasks()).Preparation.BaselineExitCode);
+    }
+
+    [Theory]
+    [InlineData(2, null, 10)]
+    [InlineData(null, 2048, 10)]
+    [InlineData(null, null, 30)]
+    public async Task LimitsThatTheRunCannotCarryBlockLaunch(int? cpu, int? memory, int minutes)
+    {
+        var draft = Draft with { Task = Draft.Task with { Limits = new(TimeSpan.FromMinutes(minutes), cpu, memory) } };
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(Prepare));
+
+        var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareSingleRunAsync(draft));
+        Assert.Contains("limits", refusal.Message);
+        Assert.Empty(workflow.GetComparisons());
+        Assert.Equal(draft.Task.Limits, Assert.Single(workflow.GetSavedTasks()).Draft.Limits);
+    }
+
+    [Fact]
     public async Task ApprovedSingleRunUsesPinnedInputsAndReopensDifferentAgentAndCheckOutcomes()
     {
         Guid id;
@@ -123,7 +231,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         {
             dispatches++;
             Assert.Equal("pinned-commit", request.StartingCommit);
-            Assert.Equal(Draft.RepositoryPath, request.RepositoryPath);
+            Assert.Equal(Draft.Task.RepositoryPath, request.RepositoryPath);
             Assert.Equal("pinned-baseline", request.BaselineIdentity);
             Assert.Equal("fixture-model", request.Configuration.Strategy.ModelId);
             staging = Directory.CreateDirectory(Path.Combine(_history, "disposable-work")).FullName;
@@ -155,7 +263,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Assert.False(Directory.Exists(staging));
         var saved = Assert.Single(reopened.GetComparisons());
         Assert.True(saved.RequiresPreflight);
-        Assert.Equal(Draft.AcceptanceArguments, Assert.Single(Assert.Single(saved.Tasks).Checks).Arguments, StringComparer.Ordinal);
+        Assert.Equal(Draft.Task.AcceptanceArguments, Assert.Single(Assert.Single(saved.Tasks).Checks).Arguments, StringComparer.Ordinal);
         var run = Assert.Single(reopened.GetRuns(id));
         Assert.Equal(RunOutcome.Finished, run.AgentOutcome);
         Assert.Equal(CleanupStatus.Verified, run.Cleanup);
@@ -559,13 +667,22 @@ public sealed class ComparisonWorkflowTests : IDisposable
 
     private static Configuration Config(string id) => new(id, new(ModelStrategyKind.Fixed, "fake-model"), ["edit"], [], []);
 
-    private static SingleRunDraft Draft => new("fixture-path", "fixture-ref", "Implement the sample", "fixture image",
-        "trusted-check", ["sample.py", "expected"], "fixture-model");
+    private const string PinnedImage = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        + "@sha256:2222222222222222222222222222222222222222222222222222222222222222";
 
-    private static PreparedRun Prepare(SingleRunDraft draft) => new(
-        new("one-task", "pinned-commit", draft.Prompt, "pinned-image", TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(2),
-            [new("acceptance", draft.AcceptanceCommand, Arguments: draft.AcceptanceArguments)], draft.RepositoryPath, "pinned-baseline"),
-        new("one-configuration", new(ModelStrategyKind.Fixed, draft.ModelId), ["edit"], ["blocked"], []));
+    private static SingleRunDraft Draft => new(new("fixture-path", "fixture-ref", "Implement the sample", "python3",
+        "python3 -m compileall -q .", "trusted-check", ["sample.py", "expected"], new(TimeSpan.FromMinutes(10))), "fixture-model");
+
+    private static TaskPreparation Ready(string environment = PinnedImage, int baselineExitCode = 1) =>
+        new(PreparationStatus.Ready, null, "pinned-commit", environment, "prepared-state", 0, baselineExitCode);
+
+    private static PreparedRun Prepare(SingleRunDraft draft) => Prepare(draft, Ready());
+
+    private static PreparedRun Prepare(SingleRunDraft draft, TaskPreparation preparation) => new(
+        new("one-task", "pinned-commit", draft.Task.Prompt, preparation.Environment ?? PinnedImage, TimeSpan.FromMinutes(10),
+            TimeSpan.FromMinutes(2), [new("acceptance", draft.Task.AcceptanceCommand, Arguments: draft.Task.AcceptanceArguments)],
+            draft.Task.RepositoryPath, "pinned-baseline", SetupCommand: draft.Task.SetupCommand, PreparedState: preparation.PreparedState),
+        new("one-configuration", new(ModelStrategyKind.Fixed, draft.ModelId), ["edit"], ["blocked"], []), preparation);
 
     private static TaskDefinition NewTask(string id, params AcceptanceCheck[] checks) =>
         new(id, $"commit-{id}", "Controlled prompt", "fixture", TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(1), [.. checks]);

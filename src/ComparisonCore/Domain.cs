@@ -19,7 +19,8 @@ public sealed record AcceptanceCheck(string Id, string Command, bool Withheld = 
 public sealed record TaskDefinition(
     string Id, string StartingCommit, string Prompt, string PreparedEnvironment,
     TimeSpan RunTimeout, TimeSpan EvaluationTimeout, ImmutableArray<AcceptanceCheck> Checks,
-    string? RepositoryPath = null, string? BaselineIdentity = null, string? AgentEnvironment = null);
+    string? RepositoryPath = null, string? BaselineIdentity = null, string? AgentEnvironment = null,
+    string? SetupCommand = null, string? PreparedState = null);
 
 public sealed record Comparison(
     Guid Id, ImmutableArray<TaskDefinition> Tasks, ImmutableArray<Configuration> Configurations, int Repetitions,
@@ -29,19 +30,43 @@ public sealed record Comparison(
     public int PlannedRunCount => checked(Tasks.Length * Configurations.Length * Repetitions);
 }
 
-public sealed record SingleRunDraft(string RepositoryPath, string Commit, string Prompt, string PreparedEnvironment,
-    string AcceptanceCommand, ImmutableArray<string> AcceptanceArguments, string ModelId);
+/// <summary>CPU and memory are recorded as requested; a backend that cannot enforce them must refuse launch.</summary>
+public sealed record TaskLimits(TimeSpan RunTimeout, int? CpuCount = null, int? MemoryMiB = null);
 
-public sealed record PreparedRun(TaskDefinition Task, Configuration Configuration);
+/// <summary>Reusable Task inputs. <paramref name="Packages"/> is the app-owned image recipe, not an image reference.</summary>
+public sealed record TaskDraft(string RepositoryPath, string Commit, string Prompt, string Packages, string SetupCommand,
+    string AcceptanceCommand, ImmutableArray<string> AcceptanceArguments, TaskLimits Limits);
+
+public sealed record SingleRunDraft(TaskDraft Task, string ModelId);
+
+public enum PreparationStatus { Ready, SetupFailed, EvaluatorUnavailable, Blocked }
+
+/// <summary>
+/// Task preparation evidence. A Ready preparation has a runnable baseline; its exit code may be nonzero when the
+/// check fails on the starting commit. EvaluatorUnavailable means the check itself could not run.
+/// </summary>
+public sealed record TaskPreparation(PreparationStatus Status, string? Diagnostic = null, string? StartingCommit = null,
+    string? Environment = null, string? PreparedState = null, int? SetupExitCode = null, int? BaselineExitCode = null);
+
+public sealed record SavedTask(Guid Id, TaskDraft Draft, TaskPreparation Preparation, DateTimeOffset PreparedAt);
+
+public sealed record PreparedRun(TaskDefinition Task, Configuration Configuration, TaskPreparation? Preparation = null);
 
 public interface ISingleRunPreflight
 {
-    // Preflight may inspect and evaluate a baseline but never submit a model request.
+    // Preflight may prepare a Task and evaluate its baseline but never submit a model request.
     Task<PreparedRun> PrepareAsync(SingleRunDraft draft, CancellationToken cancellationToken);
     Task RevalidateAsync(PreparedRun run, CancellationToken cancellationToken);
 }
 
-public sealed class ComparisonBlockedException(string message) : InvalidOperationException(message);
+public class ComparisonBlockedException(string message) : InvalidOperationException(message);
+
+/// <summary>Refuses a Run review while retaining what Task preparation established.</summary>
+public sealed class TaskPreparationException(TaskPreparation preparation, string? message = null)
+    : ComparisonBlockedException(message ?? preparation.Diagnostic ?? $"Task preparation ended as {preparation.Status}.")
+{
+    public TaskPreparation Preparation { get; } = preparation;
+}
 
 public enum CleanupStatus { Verified, Unverified }
 
@@ -98,7 +123,8 @@ public sealed record Run(
 
 public sealed record ExecutionRequest(
     Guid RunId, string StartingCommit, string Prompt, string PreparedEnvironment, TimeSpan Timeout,
-    Configuration Configuration, string? RepositoryPath = null, string? BaselineIdentity = null, string? AgentEnvironment = null);
+    Configuration Configuration, string? RepositoryPath = null, string? BaselineIdentity = null, string? AgentEnvironment = null,
+    string? PreparedState = null);
 
 public sealed record RunArtifacts(string? CodePatch = null, string? Transcript = null);
 public sealed record ExecutionResult(

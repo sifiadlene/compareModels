@@ -22,7 +22,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
                 throw new ComparisonBlockedException("The verified Run requires a ten-minute limit.");
             }
             var inputs = await preflight.RecheckAsync(request.RepositoryPath, request.StartingCommit, request.BaselineIdentity,
-                request.PreparedEnvironment, request.AgentEnvironment, request.Configuration, cancellationToken);
+                request.PreparedEnvironment, request.AgentEnvironment, request.PreparedState, request.Configuration, cancellationToken);
             await preflight.WithVerifiedSessionAsync(request.RunId, inputs.TaskImage, inputs.AgentImage, inputs.WslVersion, inputs.Snapshot,
                 async (session, collected, guard) =>
                 {

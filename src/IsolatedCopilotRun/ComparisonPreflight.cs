@@ -8,7 +8,7 @@ using MxcTaskNetwork;
 
 namespace IsolatedCopilotRun;
 
-public sealed class ComparisonPreflight : ISingleRunPreflight
+public sealed partial class ComparisonPreflight : ISingleRunPreflight
 {
     private const string ImageRepository = "comparemodels-comparison-python";
     public const string ModelId = "gpt-6.1-terra";
@@ -43,21 +43,32 @@ public sealed class ComparisonPreflight : ISingleRunPreflight
 
     public async Task<PreparedRun> PrepareAsync(SingleRunDraft draft, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(draft.Prompt) || string.IsNullOrWhiteSpace(draft.PreparedEnvironment)
-            || draft.ModelId != ModelId)
+        var task = draft.Task;
+        if (string.IsNullOrWhiteSpace(task.Prompt) || draft.ModelId != ModelId)
         {
-            throw new ComparisonBlockedException($"Supply a coding prompt and prepared image identity. Only {ModelId} is verified.");
+            throw new ComparisonBlockedException($"Supply a coding prompt. Only {ModelId} is verified.");
         }
+        if (task.Limits.CpuCount is not null || task.Limits.MemoryMiB is not null)
+        {
+            throw new ComparisonBlockedException("The stable MXC 1.3.0 WSLc backend cannot enforce CPU or memory limits, so the Task "
+                + "cannot launch with them. Clear both limits; the ten-minute execution limit is enforced.");
+        }
+        if (task.Limits.RunTimeout != RunTimeout)
+        {
+            throw new ComparisonBlockedException("Only the verified ten-minute execution limit is supported.");
+        }
+        string packages = NormalizePackages(task.Packages);
+        ValidateSetup(task.SetupCommand);
 
-        var check = new AcceptanceCheck("acceptance", draft.AcceptanceCommand, Arguments: draft.AcceptanceArguments);
+        var check = new AcceptanceCheck("acceptance", task.AcceptanceCommand, Arguments: task.AcceptanceArguments);
         ProtectedLineEvaluation.Validate(check);
         if (SdkRuntimeGate.IsConfiguredCredential(_credential) &&
-            new[] { draft.RepositoryPath, draft.Commit, draft.Prompt, draft.PreparedEnvironment }
+            new[] { task.RepositoryPath, task.Commit, task.Prompt, task.Packages, task.SetupCommand }
                 .Concat(check.Arguments).Any(value => value.Contains(_credential!, StringComparison.Ordinal)))
         {
             throw new ComparisonBlockedException("The draft contains the configured Copilot credential.");
         }
-        var (commit, baseline) = await ComparisonGitSource.ReadAsync(draft.RepositoryPath, draft.Commit, cancellationToken);
+        var (commit, baseline) = await ComparisonGitSource.ReadAsync(task.RepositoryPath, task.Commit, cancellationToken);
         if (!baseline.Contains(check.Arguments[0]))
         {
             throw new ComparisonBlockedException("The protected acceptance command's script is not in the selected commit.");
@@ -70,27 +81,54 @@ public sealed class ComparisonPreflight : ISingleRunPreflight
         }
         try
         {
-            var image = await LoadTaskImageAsync(draft.PreparedEnvironment, cancellationToken);
+            PreparedImage image;
+            try
+            {
+                image = await RunImages.PrepareTaskImageAsync(packages, ImageRepository, _ => { }, cancellationToken);
+            }
+            catch (Exception exception) when (IsInfrastructure(exception))
+            {
+                throw new TaskPreparationException(new(PreparationStatus.Blocked,
+                    $"The Task image could not be built from packages '{packages}' ({exception.GetType().Name}). "
+                    + "Check the Debian package names; building needs network access to the package archive.", commit));
+            }
+            string environment = ImageIdentity(image);
             var wslVersion = await VerifyPlatformAsync(cancellationToken);
             string identity = baseline.GetIdentity();
-            var report = await ProtectedLineEvaluation.EvaluateAsync(image, baseline, identity, check, cancellationToken, baseline: true);
+            var (state, setupExit, setupFailure) = await RunSetupAsync(image, baseline, task.SetupCommand, cancellationToken);
+            if (state is null)
+            {
+                throw new TaskPreparationException(new(PreparationStatus.SetupFailed, setupFailure, commit, environment,
+                    SetupExitCode: setupExit));
+            }
+            string prepared = state.GetIdentity();
+            if (prepared != identity)
+            {
+                await RetainPreparedStateAsync(state, prepared, cancellationToken);
+            }
+            var report = await ProtectedLineEvaluation.EvaluateAsync(image, state, prepared, check, cancellationToken, baseline: true);
             if (report.ExitCode is null)
             {
-                throw new ComparisonBlockedException(report.Diagnostic ?? "The protected baseline check could not run.");
+                throw new TaskPreparationException(new(PreparationStatus.EvaluatorUnavailable,
+                    $"The protected baseline check could not run: {report.Diagnostic ?? "no result"} "
+                    + "Fix the Task packages or acceptance check before launching. No model request was sent.",
+                    commit, environment, prepared, setupExit));
             }
+            var preparation = new TaskPreparation(PreparationStatus.Ready, report.Diagnostic, commit, environment, prepared,
+                setupExit, report.ExitCode);
             if (!SdkRuntimeGate.IsConfiguredCredential(_credential))
             {
-                throw new ComparisonBlockedException("Local prerequisites and baseline check verified. "
+                throw new TaskPreparationException(preparation, "Local prerequisites and baseline check verified. "
                     + $"Set {SdkRuntimeGate.GitHubTokenVariable} for the app process before starting it. No model request was sent.");
             }
             var agent = await ReadPreparedAgentAsync(cancellationToken);
             await WithVerifiedSessionAsync(Guid.NewGuid(), image, agent, wslVersion, null, null, cancellationToken);
-            return new(new("task", commit, draft.Prompt, draft.PreparedEnvironment,
-                    TimeSpan.FromMinutes(10), ProtectedLineEvaluation.Timeout, [check], Path.GetFullPath(draft.RepositoryPath),
-                    identity, ImageIdentity(agent)),
+            return new(new("task", commit, task.Prompt, environment, RunTimeout, ProtectedLineEvaluation.Timeout, [check],
+                    Path.GetFullPath(task.RepositoryPath), identity, ImageIdentity(agent), task.SetupCommand, prepared),
                 new("fixed-enterprise", new(ModelStrategyKind.Fixed, ModelId), [.. SdkRuntimeGate.ToolNames],
                     ["Task networking blocked", "Agent GitHub sign-in only; guarded Enterprise inference",
-                     "No web, MCP, or auto-continuation", "No host mounts, host tools, or publication"], []));
+                     "No web, MCP, or auto-continuation", "No host mounts, host tools, or publication"], []),
+                preparation);
         }
         catch (RunInfrastructureException exception)
         {
@@ -102,6 +140,130 @@ public sealed class ComparisonPreflight : ISingleRunPreflight
         }
     }
 
+    internal static readonly TimeSpan RunTimeout = TimeSpan.FromMinutes(10);
+    internal static readonly TimeSpan SetupTimeout = TimeSpan.FromMinutes(5);
+
+    /// <summary>Accepts only Debian package names (optionally pinned with =version) for the app-owned image recipe.</summary>
+    internal static string NormalizePackages(string packages)
+    {
+        string[] names = packages.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (names.Length > 64 || names.Any(name => !PackageName().IsMatch(name)))
+        {
+            throw new ComparisonBlockedException("Supply Debian package names, optionally as name=version. Image references, "
+                + "tags, and registries are not accepted: the app builds each Task on its own digest-pinned base image.");
+        }
+        return string.Join(' ', names);
+    }
+
+    internal static void ValidateSetup(string setup)
+    {
+        if (setup.Length > 4096 || setup.Contains('\0'))
+        {
+            throw new ComparisonBlockedException("The setup command must be at most 4096 characters.");
+        }
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"\A[a-z0-9][a-z0-9.+-]{0,99}(=[A-Za-z0-9.+:~-]{1,100})?\z",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
+    private static partial System.Text.RegularExpressions.Regex PackageName();
+
+    /// <summary>Runs setup once as the confined, network-denied workload and returns the resulting workspace.</summary>
+    private static async Task<(ComparisonSnapshot? State, int? ExitCode, string? Diagnostic)> RunSetupAsync(
+        PreparedImage image, ComparisonSnapshot baseline, string setup, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(setup))
+        {
+            return (baseline, null, null);
+        }
+        var ledger = new RunLedger($"cm5-comparison-{Guid.NewGuid():N}", "Task setup");
+        try
+        {
+            using var role = await MxcExecutor.ProvisionAsync(image, MxcRoles.DeniedNetwork, cancellationToken,
+                ledger: ledger, role: "task-setup");
+            await IsolationChecks.VerifyExecutorAsync(role, cancellationToken);
+            await role.SeedArchiveAsync(baseline.ToArchive(), cancellationToken, asWorkload: true);
+            ExecutorProcessResult result;
+            try
+            {
+                result = await role.RunToolAsync(["/opt/sandbox/confine-workspace", "bash", "/bin/bash", "-c", setup],
+                    null, SetupTimeout, cancellationToken);
+            }
+            finally
+            {
+                await role.KillWorkloadAsync();
+            }
+            if (result.Status != "completed")
+            {
+                return (null, null, result.Status == "timeout"
+                    ? $"Setup exceeded its {SetupTimeout.TotalMinutes:0}-minute limit." : "Setup produced more output than the app retains.");
+            }
+            if (result.ExitCode == 91 && result.Output.Contains("confine-workspace: unavailable", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("The setup workspace confinement is unavailable.");
+            }
+            if (result.ExitCode != 0)
+            {
+                string tail = result.Output.Length > 2000 ? result.Output[^2000..] : result.Output;
+                return (null, result.ExitCode, $"Setup exited with status {result.ExitCode}. Setup runs without network access "
+                    + $"as the workload user; install tools through the Task packages.\n{tail.TrimEnd()}");
+            }
+            try
+            {
+                var state = await ComparisonSnapshot.FromArchiveAsync(
+                    await role.CaptureAsync(cancellationToken, ComparisonSnapshot.MaxTarSize), cancellationToken);
+                return (state, 0, null);
+            }
+            catch (InvalidDataException)
+            {
+                return (null, 0, $"The prepared workspace has unsupported files or exceeds {ComparisonSnapshot.MaxFiles} files "
+                    + $"or {ComparisonSnapshot.MaxBytes / (1024 * 1024)} MiB.");
+            }
+        }
+        finally
+        {
+            if (!ledger.Close())
+            {
+                throw new RunInfrastructureException(
+                    "Task setup release was not verified. Resolve the app's outstanding role ledger.", CleanupStatus.Unverified);
+            }
+        }
+    }
+
+    private static string PreparedStatePath(string identity) =>
+        Path.Combine(RunImages.CacheDirectory, "prepared", identity + ".tar");
+
+    private static async Task RetainPreparedStateAsync(ComparisonSnapshot state, string identity, CancellationToken token)
+    {
+        string path = PreparedStatePath(identity);
+        if (File.Exists(path))
+        {
+            return;
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string partial = $"{path}.{Guid.NewGuid():N}.partial";
+        await File.WriteAllBytesAsync(partial, state.ToArchive(), token);
+        File.Move(partial, path, overwrite: true);
+    }
+
+    internal static async Task<ComparisonSnapshot> LoadPreparedStateAsync(string identity, CancellationToken token)
+    {
+        byte[] archive;
+        try
+        {
+            archive = await File.ReadAllBytesAsync(PreparedStatePath(identity), token);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new ComparisonBlockedException("The Task's prepared starting state is missing. Prepare the Task again.");
+        }
+        var state = await ComparisonSnapshot.FromArchiveAsync(archive, token);
+        if (state.GetIdentity() != identity)
+        {
+            throw new ComparisonBlockedException("The Task's retained starting state no longer matches its identity. Prepare the Task again.");
+        }
+        return state;
+    }
+
     public async Task RevalidateAsync(PreparedRun run, CancellationToken cancellationToken)
     {
         try
@@ -109,22 +271,23 @@ public sealed class ComparisonPreflight : ISingleRunPreflight
             var task = run.Task;
             ProtectedLineEvaluation.Validate(task.Checks.Single());
             await RecheckAsync(task.RepositoryPath, task.StartingCommit, task.BaselineIdentity, task.PreparedEnvironment,
-                task.AgentEnvironment, run.Configuration, cancellationToken);
+                task.AgentEnvironment, task.PreparedState, run.Configuration, cancellationToken);
         }
-        catch (Exception exception) when (IsInfrastructure(exception))
+        catch (Exception exception) when (IsInfrastructure(exception) || exception is InvalidDataException)
         {
             throw new ComparisonBlockedException($"Run prerequisites changed or could not be verified ({exception.GetType().Name}). No model request was sent.");
         }
     }
 
+    /// <summary>Verifies the pinned inputs and returns the retained prepared starting state as the Run snapshot.</summary>
     internal async Task<(ComparisonSnapshot Snapshot, PreparedImage TaskImage, PreparedImage AgentImage, Version WslVersion)> RecheckAsync(
-        string? path, string commit, string? baseline, string taskImage, string? agentImage, Configuration configuration,
-        CancellationToken token)
+        string? path, string commit, string? baseline, string taskImage, string? agentImage, string? preparedState,
+        Configuration configuration, CancellationToken token)
     {
         if (configuration.Strategy != new ModelStrategy(ModelStrategyKind.Fixed, ModelId)
             || !configuration.Tools.SequenceEqual(SdkRuntimeGate.ToolNames)
             || !SdkRuntimeGate.IsConfiguredCredential(_credential)
-            || path is null || baseline is null || agentImage is null)
+            || path is null || baseline is null || agentImage is null || preparedState is null)
         {
             throw new ComparisonBlockedException("The fixed strategy or pinned Run prerequisites are no longer available.");
         }
@@ -134,31 +297,41 @@ public sealed class ComparisonPreflight : ISingleRunPreflight
         {
             throw new ComparisonBlockedException("The pinned Git snapshot no longer matches the approved identity.");
         }
+        var state = preparedState == baseline ? resolved.Snapshot : await LoadPreparedStateAsync(preparedState, token);
         var task = await LoadTaskImageAsync(taskImage, token);
         var agent = await ReadPreparedAgentAsync(token);
         if (ImageIdentity(agent) != agentImage)
         {
             throw new ComparisonBlockedException("The prepared agent image no longer matches the approved identity.");
         }
-        return (resolved.Snapshot, task, agent, wslVersion);
+        return (state, task, agent, wslVersion);
     }
 
+    /// <summary>Loads a cached Task image by its retained digest identity; the recipe is never resolved again.</summary>
     internal static async Task<PreparedImage> LoadTaskImageAsync(string identity, CancellationToken token)
     {
-        PreparedImage image;
-        try
+        int separator = identity.IndexOf('@');
+        string directory = Path.Combine(RunImages.CacheDirectory, "images");
+        if (separator > 0 && Directory.Exists(directory))
         {
-            image = await RunImages.PrepareTaskImageAsync("python3", ImageRepository, _ => { }, token, cacheOnly: true);
+            foreach (string idPath in Directory.EnumerateFiles(directory, ImageRepository + "-*.tar.id"))
+            {
+                string tarPath = idPath[..^".id".Length];
+                if ((await File.ReadAllTextAsync(idPath, token)).Trim() != identity[..separator] || !File.Exists(tarPath))
+                {
+                    continue;
+                }
+                string name = Path.GetFileNameWithoutExtension(tarPath);
+                var image = new PreparedImage($"{ImageRepository}:{name[(ImageRepository.Length + 1)..]}", identity[..separator],
+                    tarPath, await RunImages.HashFileAsync(tarPath, token));
+                if (ImageIdentity(image) == identity)
+                {
+                    return image;
+                }
+            }
         }
-        catch (FileNotFoundException)
-        {
-            throw new ComparisonBlockedException("The app's prepared Python image is missing. Run prepare-comparison-image first.");
-        }
-        if (ImageIdentity(image) != identity)
-        {
-            throw new ComparisonBlockedException("The prepared image identity does not match the app cache.");
-        }
-        return image;
+        throw new ComparisonBlockedException("The Task's prepared image is no longer in the app cache with its retained digest. "
+            + "Prepare the Task again; a rebuilt image is a new Task environment.");
     }
 
     private static async Task<PreparedImage> ReadPreparedAgentAsync(CancellationToken token)
