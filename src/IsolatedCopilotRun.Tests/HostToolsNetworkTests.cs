@@ -152,8 +152,8 @@ public sealed class HostToolsNetworkTests(ITestOutputHelper output)
         Assert.Null(TaskNetworkPolicy.GetUnsupportedReason());
         string root = Directory.CreateTempSubdirectory("icr-service-network-").FullName;
         var image = await SdkRuntimeGate.PrepareImageAsync(Path.Combine(root, "image"), token);
-        var (address, _) = await new ServiceAllowlist(SdkRuntimeGate.ServiceHosts)
-            .ResolveAsync(SdkRuntimeGate.ServiceHosts[^1], token);
+        var (address, _) = await new ServiceAllowlist([SdkRuntimeGate.InferenceHost])
+            .ResolveAsync(SdkRuntimeGate.InferenceHost, token);
         Assert.NotNull(address);
         await using var proxy = new AllowlistProxy(EndpointAllowlist.Parse(["192.0.2.1:443"]),
             new ServiceAllowlist(SdkRuntimeGate.ServiceHosts));
@@ -167,15 +167,13 @@ public sealed class HostToolsNetworkTests(ITestOutputHelper output)
             diagnostics = agent.Diagnostics;
         }
         var observed = SdkRuntimeGate.VerifyObservations(diagnostics, "Agent service",
-            SdkRuntimeGate.ServiceHosts.Select((_, i) => ($"svc_{i}", "HTTP/1.1 200"))
-                .Concat([("svc_port", "HTTP/1.1 403"), ("svc_unknown", "HTTP/1.1 403"), ("svc_ipv4", "HTTP/1.1 403")])
-                .ToDictionary(),
-            ["svc_direct_service", "svc_direct_public", "svc_direct_ipv6", "svc_dns"]);
+            SdkRuntimeGate.ServiceExpectations(), SdkRuntimeGate.ServiceRefusals);
         output.WriteLine($"agent observations: {observed}");
         output.WriteLine(SdkRuntimeGate.SummarizeDecisions(proxy.Decisions).ToJsonString());
         SdkRuntimeGate.VerifyServiceDecisions(proxy.Decisions);
         Assert.All(SdkRuntimeGate.ServiceHosts, host => Assert.Contains(proxy.Decisions,
             d => d.Allowed && d.Host == host && d.ResolvedAddress is not null));
+        Assert.Contains(proxy.Decisions, d => !d.Allowed && d.Host == SdkRuntimeGate.InferenceHost);
 
         var executorImage = await RunImages.PrepareTaskImageAsync("", "comparemodels-task-hosttools", output.WriteLine, token);
         var executor = await MxcExecutor.ProvisionAsync(executorImage, MxcRoles.DeniedNetwork, token);

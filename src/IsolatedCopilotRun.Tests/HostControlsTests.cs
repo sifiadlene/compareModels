@@ -129,23 +129,22 @@ public sealed class HostControlsTests : IDisposable
 
     [Theory]
     [InlineData("enterprise", false, "https://api.enterprise.githubcopilot.com", null)]
+    [InlineData("enterprise", true, "https://api.enterprise.githubcopilot.com", null)]
     [InlineData("business", false, "https://api.enterprise.githubcopilot.com", "plan is 'business'")]
     [InlineData(null, false, "https://api.enterprise.githubcopilot.com", "plan is 'unreadable'")]
-    [InlineData("enterprise", true, "https://api.enterprise.githubcopilot.com", "MCP policy is Enabled")]
-    [InlineData("enterprise", null, "https://api.enterprise.githubcopilot.com", "MCP policy is Unreadable")]
-    [InlineData("enterprise", false, "https://api.individual.githubcopilot.com", "'api.individual.githubcopilot.com' is not a pinned")]
-    [InlineData("enterprise", false, "http://api.enterprise.githubcopilot.com", "is not a pinned")]
-    [InlineData("enterprise", false, null, "'unreadable' is not a pinned")]
-    public void SdkPreflight_BlocksUnlessAccountPolicyIsReadableAndRestricted(
+    [InlineData("enterprise", false, "https://api.individual.githubcopilot.com", "'api.individual.githubcopilot.com' is not the pinned")]
+    [InlineData("enterprise", false, "http://api.enterprise.githubcopilot.com", "is not the pinned")]
+    [InlineData("enterprise", false, null, "'unreadable' is not the pinned")]
+    public void SdkPreflight_RecordsMcpEntitlementAndBlocksUnlessPlanAndApiHostArePinned(
         string? plan, bool? mcpEnabled, string? api, string? blockedFragment)
     {
         var (policy, blocked) = SdkRuntimeGate.AccountPolicy(plan, mcpEnabled, api);
 
         Assert.Equal(plan, policy["copilotPlan"]?.GetValue<string>());
+        Assert.Equal(mcpEnabled == true ? "Enabled" : "Disabled", policy["mcpEnabled"]!.GetValue<string>());
         if (blockedFragment is null)
         {
             Assert.Null(blocked);
-            Assert.Equal("Disabled", policy["mcpEnabled"]!.GetValue<string>());
         }
         else
         {
@@ -154,15 +153,41 @@ public sealed class HostControlsTests : IDisposable
     }
 
     [Fact]
-    public void SdkPreflight_BlocksUnlessSessionMcpAndHostedWebSearchAreReadAsDisabled()
+    public void InferenceGuard_ForwardsOnlyHostFunctionToolsToThePinnedApiHost()
     {
-        Assert.Null(SdkRuntimeGate.SessionPolicy(false, new Dictionary<string, bool> { ["NATIVE_WEB_SEARCH"] = false }).Blocked);
-        Assert.Contains("third-party MCP",
-            SdkRuntimeGate.SessionPolicy(true, new Dictionary<string, bool> { ["NATIVE_WEB_SEARCH"] = false }).Blocked);
-        Assert.Contains("is Enabled",
-            SdkRuntimeGate.SessionPolicy(false, new Dictionary<string, bool> { ["NATIVE_WEB_SEARCH"] = true }).Blocked);
-        Assert.Contains("is Unreadable", SdkRuntimeGate.SessionPolicy(false, new Dictionary<string, bool>()).Blocked);
-        Assert.Contains("is Unreadable", SdkRuntimeGate.SessionPolicy(false, null).Blocked);
+        string[] tools = ["bash", "view"];
+        var api = new Uri("https://api.enterprise.githubcopilot.com/chat/completions");
+        byte[] Body(string json) => System.Text.Encoding.UTF8.GetBytes(json);
+
+        Assert.Equal(("bash,view", (string?)null), InferenceGuard.Inspect(api,
+            Body("""{"tools":[{"type":"function","function":{"name":"view"}},{"type":"function","name":"bash"}]}"""),
+            SdkRuntimeGate.InferenceHost, tools));
+        Assert.Equal(("", (string?)null), InferenceGuard.Inspect(api, [], SdkRuntimeGate.InferenceHost, tools));
+        Assert.Null(InferenceGuard.Inspect(api, Body("""{"messages":[]}"""), SdkRuntimeGate.InferenceHost, tools).Refusal);
+        foreach (var (url, json, fragment) in new[]
+        {
+            (api, """{"tools":[{"type":"web_search"}]}""", "tool type 'web_search'"),
+            (api, """{"tools":[{"type":"mcp","server_label":"github"}]}""", "tool type 'mcp'"),
+            (api, """{"tools":[{"type":"function","name":"web_fetch"}]}""", "tool 'web_fetch' is not host-owned"),
+            (api, """{"tools":[{"type":"function","function":{"name":"github-mcp-server-search"}}]}""", "is not host-owned"),
+            (api, """{"web_search_options":{}}""", "web_search_options"),
+            (api, """{"tools":{}}""", "not an array"),
+            (api, "not json", "not JSON"),
+            (new Uri("https://example.com/chat/completions"), "{}", "not the pinned"),
+            (new Uri("http://api.enterprise.githubcopilot.com/models"), "", "not the pinned")
+        })
+        {
+            Assert.Contains(fragment, InferenceGuard.Inspect(url, Body(json), SdkRuntimeGate.InferenceHost, tools).Refusal);
+        }
+    }
+
+    [Fact]
+    public void SdkPreflight_RecordsSessionMcpAndHostedWebSearchPolicy()
+    {
+        var policy = SdkRuntimeGate.SessionPolicy(true, new Dictionary<string, bool> { ["NATIVE_WEB_SEARCH"] = false });
+        Assert.Equal("Enabled", policy["thirdPartyMcp"]!.GetValue<string>());
+        Assert.Equal("Disabled", policy["nativeWebSearch"]!.GetValue<string>());
+        Assert.Equal("Unreadable", SdkRuntimeGate.SessionPolicy(false, null)["nativeWebSearch"]!.GetValue<string>());
     }
 
     [Fact]

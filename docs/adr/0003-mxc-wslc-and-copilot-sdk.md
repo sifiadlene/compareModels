@@ -41,10 +41,20 @@ host isolation, network enforcement, or hard billing limits.
   destinations and records denied connection metadata without request
   contents or credentials.
 * Amended by issue #70: the authenticated agent alone may also `CONNECT` on
-  TCP 443 to a pinned list of exact Copilot service hostnames. The proxy
-  resolves each name on the host and connects only to a public IPv4 answer,
-  so the workload still has no DNS. Task endpoints stay IPv4 CIDR and port
-  only, and the executor and Evaluation stay network-denied.
+  TCP 443 to a pinned list of exact Copilot service hostnames
+  (`api.github.com`). The proxy resolves each name on the host and connects
+  only to a public IPv4 answer, so the workload still has no DNS. Task
+  endpoints stay IPv4 CIDR and port only, and the executor and Evaluation stay
+  network-denied.
+* Amended by issue #70: the runtime's model-layer requests are routed through
+  the SDK request handler to a host-side inference guard, the only path to the
+  account's Copilot API host. The guard forwards a request only to that pinned
+  host over HTTPS and only when it offers nothing but the host-owned function
+  tools. Provider-hosted web search and MCP are therefore unavailable whatever
+  the account policy, which the project can't change. The account MCP
+  entitlement and the web-search flag are recorded as evidence, not gates.
+  Inference egress moves from the agent proxy to the host process; the runtime
+  and executor stay isolated.
 * Import validated image archives or use pre-warmed images so a cache miss
   cannot pull outside sandbox policy.
 * Use the .NET Microsoft Copilot SDK 2.x in Empty mode. Host the Copilot

@@ -62,10 +62,39 @@ Research: `.copilot-tracking/research/2026-12-28/issue-70-research.md`.
   executor. The executor had no proxy variables, no default route and no
   non-loopback IPv6 address.
 
+## Authenticated preflight 1 (user, Blocked by design at AccountPolicy)
+
+* The runtime authenticated with `COPILOT_GITHUB_TOKEN`. The account reported plan
+  `enterprise`, API host `api.enterprise.githubcopilot.com`, and MCP
+  **Enabled**. No model request was sent.
+* Proxy: `api.github.com:443` was allowed and used for authentication. The
+  remaining `api.github.com` connections and the single
+  `api.enterprise.githubcopilot.com` connection were reachability probes, not
+  runtime traffic. Only the probe controls were denied. The agent and executor
+  were both cleaned up.
+* The user can't change the account policy and won't ask an admin to.
+
+## Design update (user-directed: no policy change required)
+
+* `InferenceGuard` (new): a `CopilotRequestHandler` receives every model-layer
+  request. It forwards only to the API host over HTTPS on 443, and only when
+  every offered tool is a host-owned function tool. It refuses `web_search`,
+  MCP, other tool types, `web_search_options`, non-JSON bodies, and
+  WebSocket. Decisions go to `inferenceRequests`; any refusal fails the
+  attempt.
+* The agent's pinned hosts are now just `api.github.com`. The API host
+  (`InferenceHost`) is refused to the agent, which the `svc_inference=403`
+  probe checks; this also blocks remote GitHub MCP at the network.
+* `AccountPolicy` gates only on plan and API host; MCP entitlement is
+  recorded. `SessionPolicy` is recorded only.
+* ADR 0003, the README and the tests have been updated.
+
 ## Pending (requires the user's credential)
 
-* Authenticated `sdk-preflight --model gpt-6.1-terra`: discover or confirm
-  the pinned hosts from `serviceDestinations`, and record the policy evidence.
+* Rerun authenticated `sdk-preflight --model gpt-6.1-terra` under the design
+  update. Expect `inferenceRequests` to show the catalog request. If the
+  built-in GitHub MCP server shows up as configured, the zero-configured check
+  will report it.
 * A separately approved `sdk-run --model gpt-6.1-terra` and protected
   Evaluation.
 * Run evidence in ADR 0003 and a final WSLc suite run on the delivery
