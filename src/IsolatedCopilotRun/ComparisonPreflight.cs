@@ -71,9 +71,9 @@ public sealed class ComparisonPreflight : ISingleRunPreflight
         try
         {
             var image = await LoadTaskImageAsync(draft.PreparedEnvironment, cancellationToken);
-            await VerifyPlatformAsync(cancellationToken);
+            var wslVersion = await VerifyPlatformAsync(cancellationToken);
             string identity = baseline.GetIdentity();
-            var report = await ProtectedLineEvaluation.EvaluateAsync(image, baseline, identity, check, cancellationToken);
+            var report = await ProtectedLineEvaluation.EvaluateAsync(image, baseline, identity, check, cancellationToken, baseline: true);
             if (report.ExitCode is null)
             {
                 throw new ComparisonBlockedException(report.Diagnostic ?? "The protected baseline check could not run.");
@@ -84,9 +84,9 @@ public sealed class ComparisonPreflight : ISingleRunPreflight
                     + $"Set {SdkRuntimeGate.GitHubTokenVariable} for the app process before starting it. No model request was sent.");
             }
             var agent = await ReadPreparedAgentAsync(cancellationToken);
-            await WithVerifiedSessionAsync(Guid.NewGuid(), image, agent, null, null, cancellationToken);
+            await WithVerifiedSessionAsync(Guid.NewGuid(), image, agent, wslVersion, null, null, cancellationToken);
             return new(new("task", commit, draft.Prompt, draft.PreparedEnvironment,
-                    TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(2), [check], Path.GetFullPath(draft.RepositoryPath),
+                    TimeSpan.FromMinutes(10), ProtectedLineEvaluation.Timeout, [check], Path.GetFullPath(draft.RepositoryPath),
                     identity, ImageIdentity(agent)),
                 new("fixed-enterprise", new(ModelStrategyKind.Fixed, ModelId), [.. SdkRuntimeGate.ToolNames],
                     ["Task networking blocked", "Agent GitHub sign-in only; guarded Enterprise inference",
@@ -117,7 +117,7 @@ public sealed class ComparisonPreflight : ISingleRunPreflight
         }
     }
 
-    internal async Task<(ComparisonSnapshot Snapshot, PreparedImage TaskImage, PreparedImage AgentImage)> RecheckAsync(
+    internal async Task<(ComparisonSnapshot Snapshot, PreparedImage TaskImage, PreparedImage AgentImage, Version WslVersion)> RecheckAsync(
         string? path, string commit, string? baseline, string taskImage, string? agentImage, Configuration configuration,
         CancellationToken token)
     {
@@ -128,7 +128,7 @@ public sealed class ComparisonPreflight : ISingleRunPreflight
         {
             throw new ComparisonBlockedException("The fixed strategy or pinned Run prerequisites are no longer available.");
         }
-        await VerifyPlatformAsync(token);
+        var wslVersion = await VerifyPlatformAsync(token);
         var resolved = await ComparisonGitSource.ReadAsync(path, commit, token);
         if (resolved.Commit != commit || resolved.Snapshot.GetIdentity() != baseline)
         {
@@ -140,7 +140,7 @@ public sealed class ComparisonPreflight : ISingleRunPreflight
         {
             throw new ComparisonBlockedException("The prepared agent image no longer matches the approved identity.");
         }
-        return (resolved.Snapshot, task, agent);
+        return (resolved.Snapshot, task, agent, wslVersion);
     }
 
     internal static async Task<PreparedImage> LoadTaskImageAsync(string identity, CancellationToken token)
@@ -173,7 +173,7 @@ public sealed class ComparisonPreflight : ISingleRunPreflight
         }
     }
 
-    private static async Task VerifyPlatformAsync(CancellationToken token)
+    private static async Task<Version> VerifyPlatformAsync(CancellationToken token)
     {
         if (TaskNetworkPolicy.GetUnsupportedReason() is { } reason)
         {
@@ -189,13 +189,15 @@ public sealed class ComparisonPreflight : ISingleRunPreflight
         {
             throw new ComparisonBlockedException("WSL 3.0.5 or later is required and could not be verified.");
         }
+        return wsl;
     }
 
     internal static bool IsInfrastructure(Exception exception) => exception is MxcException or IOException or TimeoutException
         or System.ComponentModel.Win32Exception or UnauthorizedAccessException or RemoteRpcException or SecretLeakException
         || exception is InvalidOperationException and not ComparisonBlockedException;
 
-    internal async Task WithVerifiedSessionAsync(Guid id, PreparedImage task, PreparedImage agent, ComparisonSnapshot? baseline,
+    internal async Task WithVerifiedSessionAsync(Guid id, PreparedImage task, PreparedImage agent, Version wslVersion,
+        ComparisonSnapshot? baseline,
         Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit, CancellationToken token,
         Func<MxcExecutor, EvidenceStore, CancellationToken, Task>? capture = null)
     {
@@ -211,7 +213,13 @@ public sealed class ComparisonPreflight : ISingleRunPreflight
         var evidence = new EvidenceStore(paths.Evidence);
         evidence.AddSecret(credential);
         var ledger = new RunLedger($"cm5-comparison-{id:N}", paths.Evidence);
-        var report = new JsonObject { ["stage"] = "ExecutorSetup" };
+        var report = new JsonObject
+        {
+            ["stage"] = "ExecutorSetup",
+            ["windows"] = Environment.OSVersion.Version.ToString(),
+            ["wsl"] = wslVersion.ToString(),
+            ["mxc"] = MxcPlatform.NativeVersion.ToString()
+        };
         using var setup = CancellationTokenSource.CreateLinkedTokenSource(token);
         setup.CancelAfter(TimeSpan.FromMinutes(3));
         try
@@ -237,18 +245,27 @@ public sealed class ComparisonPreflight : ISingleRunPreflight
         }
         finally
         {
-            if (ledger.HasUnreleasedRoles)
-            {
-                throw new RunInfrastructureException("MXC role release was not verified. Check the outstanding role ledger.",
-                    CleanupStatus.Unverified);
-            }
+            CompleteSession(paths, ledger, evidence, report, retainReport: submit is not null);
+        }
+    }
+
+    internal static void CompleteSession(RunPaths paths, RunLedger ledger, EvidenceStore evidence, JsonObject report,
+        bool retainReport)
+    {
+        string? cleanupFailure = null;
+        if (ledger.HasUnreleasedRoles)
+        {
+            cleanupFailure = "MXC role release was not verified. Check the outstanding role ledger.";
+        }
+        else
+        {
             try
             {
                 if (Directory.Exists(paths.Work))
                 {
                     Directory.Delete(paths.Work, recursive: true);
                 }
-                if (submit is null)
+                if (!retainReport)
                 {
                     Directory.Delete(paths.Root, recursive: true);
                 }
@@ -256,22 +273,37 @@ public sealed class ComparisonPreflight : ISingleRunPreflight
             }
             catch (Exception exception) when (IsInfrastructure(exception))
             {
-                ledger.Start("session-storage");
-                throw new RunInfrastructureException($"Comparison session storage could not be removed ({exception.GetType().Name}).",
-                    CleanupStatus.Unverified);
-            }
-            if (submit is not null)
-            {
+                cleanupFailure = $"Comparison session storage could not be removed ({exception.GetType().Name}).";
                 try
                 {
-                    evidence.WriteJson("session.json", report);
+                    ledger.Start("session-storage");
                 }
-                catch (Exception exception) when (IsInfrastructure(exception))
+                catch (Exception ledgerError) when (IsInfrastructure(ledgerError))
                 {
-                    throw new RunInfrastructureException($"Comparison session evidence could not be saved ({exception.GetType().Name}).",
-                        CleanupStatus.Verified);
+                    cleanupFailure += $" The outstanding ledger could not be updated ({ledgerError.GetType().Name}).";
                 }
             }
+        }
+
+        var cleanup = cleanupFailure is null ? CleanupStatus.Verified : CleanupStatus.Unverified;
+        if (retainReport || cleanupFailure is not null)
+        {
+            report["cleanup"] = cleanup.ToString();
+            report["cleanupDiagnostic"] = cleanupFailure;
+            try
+            {
+                Directory.CreateDirectory(paths.Evidence);
+                evidence.WriteJson("session.json", report);
+            }
+            catch (Exception exception) when (IsInfrastructure(exception))
+            {
+                string diagnostic = $"Comparison session evidence could not be saved ({exception.GetType().Name}).";
+                throw new RunInfrastructureException(cleanupFailure is null ? diagnostic : $"{cleanupFailure} {diagnostic}", cleanup);
+            }
+        }
+        if (cleanupFailure is not null)
+        {
+            throw new RunInfrastructureException(cleanupFailure, cleanup);
         }
     }
 }

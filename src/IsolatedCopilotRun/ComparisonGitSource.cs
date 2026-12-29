@@ -93,11 +93,28 @@ internal static class ComparisonGitSource
         throw new ComparisonBlockedException("Install Git for Windows and make git.exe available on PATH.");
     }
 
-    private static Process Start(string git, string gitDirectory, params string[] args)
+    internal static async Task<byte[]> DiffAsync(string scratch, int limit, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        try
+        {
+            using var process = Start(FindGit(), Path.Combine(scratch, ".git"), scratch,
+                "diff", "--no-index", "--no-prefix", "--no-color", "--no-ext-diff", "--no-textconv",
+                "--no-renames", "--text", "--unified=3", "--", "before", "after");
+            return await ReadOutputAsync(process, limit, 1, "The Git diff exceeds the retained limit.", deadline.Token);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw new InvalidDataException("Computing the retained Git diff timed out.");
+        }
+    }
+
+    private static Process Start(string git, string gitDirectory, string directory, params string[] args)
     {
         var start = new ProcessStartInfo(git)
         {
-            WorkingDirectory = Environment.SystemDirectory,
+            WorkingDirectory = directory,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardInput = true,
@@ -122,7 +139,13 @@ internal static class ComparisonGitSource
     private static async Task<byte[]> QueryAsync(string git, string gitDirectory, int limit, CancellationToken token,
         params string[] args)
     {
-        using var process = Start(git, gitDirectory, args);
+        using var process = Start(git, gitDirectory, Environment.SystemDirectory, args);
+        return await ReadOutputAsync(process, limit, 0, "The Git metadata exceeds the snapshot limit.", token);
+    }
+
+    private static async Task<byte[]> ReadOutputAsync(Process process, int limit, int expectedExitCode,
+        string limitMessage, CancellationToken token)
+    {
         process.StandardInput.Close();
         var error = process.StandardError.BaseStream.CopyToAsync(Stream.Null, token);
         try
@@ -135,11 +158,11 @@ internal static class ComparisonGitSource
             {
                 if (output.Length + read > limit)
                 {
-                    throw new InvalidDataException("The Git metadata exceeds the snapshot limit.");
+                    throw new InvalidDataException(limitMessage);
                 }
                 output.Write(buffer, 0, read);
             }
-            await CompleteAsync(process, error, token);
+            await CompleteAsync(process, error, token, expectedExitCode);
             return output.ToArray();
         }
         finally
@@ -151,7 +174,7 @@ internal static class ComparisonGitSource
     private static async Task<ComparisonSnapshot> ReadFilesAsync(string git, string gitDirectory, string[] entries, int hashLength,
         CancellationToken token)
     {
-        using var process = Start(git, gitDirectory, "cat-file", "--batch");
+        using var process = Start(git, gitDirectory, Environment.SystemDirectory, "cat-file", "--batch");
         var input = process.StandardInput;
         input.NewLine = "\n";
         var stream = process.StandardOutput.BaseStream;
@@ -218,13 +241,13 @@ internal static class ComparisonGitSource
         }
     }
 
-    private static async Task CompleteAsync(Process process, Task error, CancellationToken token)
+    private static async Task CompleteAsync(Process process, Task error, CancellationToken token, int expectedExitCode = 0)
     {
         await process.WaitForExitAsync(token);
         await error;
-        if (process.ExitCode != 0)
+        if (process.ExitCode != expectedExitCode)
         {
-            throw new IOException("Git could not read the local object database.");
+            throw new IOException("Git did not complete the local snapshot operation.");
         }
     }
 

@@ -232,15 +232,21 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                 && !task.Checks.IsEmpty && execution.Cleanup != CleanupStatus.Unverified
                 && (!prepared || (execution.Cleanup == CleanupStatus.Verified && hasCandidate)))
             {
+                var priorCleanup = run.Cleanup;
+                if (prepared)
+                {
+                    run = run with { Cleanup = CleanupStatus.Unverified };
+                    _history.Save(run);
+                }
                 try
                 {
                     var reports = await evaluator.EvaluateAsync(
                         new(run.Id, task, patch, execution.CandidateIdentity, execution.CandidateArchive), token);
-                    run = run with { Evaluation = EvaluationResult.FromReports(task.Checks, reports) };
+                    run = run with { Evaluation = EvaluationResult.FromReports(task.Checks, reports), Cleanup = priorCleanup };
                 }
                 catch (RunInfrastructureException exception)
                 {
-                    run = run with { Evaluation = new([], exception.Message), Cleanup = exception.Cleanup ?? run.Cleanup };
+                    run = run with { Evaluation = new([], exception.Message), Cleanup = exception.Cleanup ?? priorCleanup };
                 }
             }
             token.ThrowIfCancellationRequested();

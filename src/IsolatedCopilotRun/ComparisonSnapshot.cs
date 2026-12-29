@@ -75,7 +75,8 @@ internal sealed partial class ComparisonSnapshot
         return archive.ToArray();
     }
 
-    public static async Task<ComparisonSnapshot> FromArchiveAsync(byte[] archive, CancellationToken token)
+    public static async Task<ComparisonSnapshot> FromArchiveAsync(byte[] archive, CancellationToken token,
+        ComparisonSnapshot? baseline = null)
     {
         if (archive.Length > MaxTarSize)
         {
@@ -91,9 +92,18 @@ internal sealed partial class ComparisonSnapshot
                 continue;
             }
             if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile)
-                || !SupportsPath(path) || entry.Length > MaxBytes - snapshot._size)
+                || !SupportsPath(path))
             {
-                throw new InvalidDataException("The captured project contains an unsupported file or exceeds the size limit.");
+                throw new InvalidDataException("The captured project contains an unsupported file.");
+            }
+            if (baseline is not null && !baseline.Contains(path) && path.EndsWith(".pyc", StringComparison.Ordinal)
+                && path.Split('/')[..^1].Contains("__pycache__", StringComparer.Ordinal))
+            {
+                continue;
+            }
+            if (entry.Length > MaxBytes - snapshot._size)
+            {
+                throw new InvalidDataException("The captured project exceeds the size limit.");
             }
             byte[] content = new byte[entry.Length];
             if (content.Length != 0)

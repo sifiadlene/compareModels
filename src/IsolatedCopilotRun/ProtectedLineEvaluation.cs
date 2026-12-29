@@ -1,9 +1,19 @@
+using System.Diagnostics;
 using ComparisonCore;
 
 namespace IsolatedCopilotRun;
 
 internal static class ProtectedLineEvaluation
 {
+    internal static readonly TimeSpan Timeout = TimeSpan.FromMinutes(2);
+    private const string RunScript = """
+        import os, runpy, sys
+        script = sys.argv[1]
+        sys.argv[:] = [script]
+        sys.path.insert(0, os.path.dirname(script))
+        runpy.run_path(script, run_name="__main__")
+        """;
+
     internal const string Command = "python-line";
 
     public static void Validate(AcceptanceCheck check)
@@ -19,7 +29,7 @@ internal static class ProtectedLineEvaluation
     }
 
     public static async Task<CommandReport> EvaluateAsync(PreparedImage image, ComparisonSnapshot snapshot, string identity,
-        AcceptanceCheck check, CancellationToken cancellationToken)
+        AcceptanceCheck check, CancellationToken cancellationToken, bool baseline = false)
     {
         Validate(check);
         if (!StringComparer.Ordinal.Equals(snapshot.GetIdentity(), identity))
@@ -33,9 +43,11 @@ internal static class ProtectedLineEvaluation
         }
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(TimeSpan.FromMinutes(2));
+        long started = Stopwatch.GetTimestamp();
+        deadline.CancelAfter(Timeout);
         var token = deadline.Token;
         var ledger = new RunLedger($"cm5-comparison-{Guid.NewGuid():N}", "Protected Comparison Evaluation");
+        bool scriptStarted = false;
         try
         {
             using var evaluator = await MxcExecutor.ProvisionAsync(image, MxcRoles.DeniedNetwork, token,
@@ -55,16 +67,23 @@ internal static class ProtectedLineEvaluation
                 return new(check.Id, null, Diagnostic: "The staged Evaluation project did not match its frozen identity.");
             }
 
-            var ready = await RunPythonAsync(evaluator, token, "-c", "print('comparison-ready')");
+            var ready = await RunPythonAsync(evaluator, TimeSpan.FromSeconds(5), token, "-c", "print('comparison-ready')");
             if (ready is not { Status: "completed", ExitCode: 0, Output: "comparison-ready\n" })
             {
                 return new(check.Id, null, Diagnostic: "The protected Python launcher did not initialize.");
             }
 
-            var result = await RunPythonAsync(evaluator, token, "/workspace/" + script);
+            // Leave time for the guest to report its deadline and terminate descendants before the host cancels the role.
+            var remaining = Timeout - Stopwatch.GetElapsedTime(started) - TimeSpan.FromSeconds(2);
+            if (remaining < TimeSpan.FromSeconds(1))
+            {
+                return new(check.Id, null, Diagnostic: "Protected Evaluation exceeded its setup deadline.");
+            }
+            scriptStarted = true;
+            var result = await RunPythonAsync(evaluator, remaining, token, "-c", RunScript, "/workspace/" + script);
             if (result.Status != "completed")
             {
-                return new(check.Id, null, Diagnostic: result.Status == "timeout"
+                return new(check.Id, baseline ? null : 1, Diagnostic: result.Status == "timeout"
                     ? "The acceptance command timed out." : "The acceptance command did not produce bounded output.");
             }
             bool passed = result.ExitCode == 0 && result.Output == check.Arguments[1] + "\n";
@@ -72,7 +91,7 @@ internal static class ProtectedLineEvaluation
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return new(check.Id, null, Diagnostic: "Protected Evaluation exceeded its deadline.");
+            return new(check.Id, !baseline && scriptStarted ? 1 : null, Diagnostic: "Protected Evaluation exceeded its deadline.");
         }
         finally
         {
@@ -84,14 +103,14 @@ internal static class ProtectedLineEvaluation
         }
     }
 
-    private static async Task<ExecutorProcessResult> RunPythonAsync(MxcExecutor evaluator, CancellationToken token,
+    private static async Task<ExecutorProcessResult> RunPythonAsync(MxcExecutor evaluator, TimeSpan timeout, CancellationToken token,
         params string[] arguments)
     {
         try
         {
             return await evaluator.RunToolAsync(
                 ["/opt/sandbox/confine-workspace", "bash", "/usr/bin/python3", "-I", "-B", .. arguments],
-                null, TimeSpan.FromSeconds(5), token);
+                null, timeout, token);
         }
         finally
         {

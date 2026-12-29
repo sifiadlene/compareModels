@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Text;
+using System.Text.Json.Nodes;
 using ComparisonCore;
 using Xunit;
 using Xunit.Abstractions;
@@ -52,7 +54,7 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
 
         var candidate = await ComparisonSnapshot.FromArchiveAsync(original.ToArchive(), CancellationToken.None);
         Assert.Equal(original.GetIdentity(), candidate.GetIdentity());
-        Assert.Equal("", ComparisonPatch.Create(candidate, candidate));
+        Assert.Equal("", await ComparisonPatch.CreateAsync(candidate, candidate, CancellationToken.None));
         Assert.Equal("""
             diff --git a/added.txt b/added.txt
             new file mode 100755
@@ -70,10 +72,10 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
             diff --git a/sample.py b/sample.py
             --- a/sample.py
             +++ b/sample.py
-            @@ -1,1 +1,1 @@
+            @@ -1 +1 @@
             -print('baseline')
             +print('expected')
-            """.ReplaceLineEndings("\n") + "\n", ComparisonPatch.Create(baseline, candidate));
+            """.ReplaceLineEndings("\n") + "\n", await ComparisonPatch.CreateAsync(baseline, candidate, CancellationToken.None));
 
         var check = new AcceptanceCheck("fixture", "python-line", Arguments: ["sample.py", "expected"]);
         var image = new PreparedImage("must-not-provision", "unused", "unused", "unused");
@@ -82,7 +84,69 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         Assert.Contains("identity", report.Diagnostic);
 
         candidate.Add("binary", new(false, [0]));
-        Assert.Throws<InvalidDataException>(() => ComparisonPatch.Create(baseline, candidate));
+        await Assert.ThrowsAsync<InvalidDataException>(() => ComparisonPatch.CreateAsync(baseline, candidate, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ContextualPatchReconstructsALargeFileAndPreservesItsRawBytes()
+    {
+        using var fixture = new GitFixture();
+        const string head = "# ";
+        string contents = string.Concat(Enumerable.Range(0, 12_000)
+            .Select(index => $"{head}{index:D5} {new string('x', 49)}\r\n")) + "print('before')";
+        string edited = contents.Replace("print('before')", "print('after')", StringComparison.Ordinal);
+        string file = Path.Combine(fixture.Root, "sample.py");
+        File.WriteAllText(file, contents);
+        fixture.Commit();
+        var before = Candidate(contents);
+        var after = Candidate(edited);
+        var patch = await ComparisonPatch.CreateAsync(before, after, CancellationToken.None);
+        Assert.True(patch.Length < 1024);
+        var patchPath = Path.Combine(fixture.Root, "diff.patch");
+        File.WriteAllText(patchPath, patch);
+        fixture.Git("apply", "--check", patchPath);
+        fixture.Git("apply", patchPath);
+        Assert.Equal(Encoding.UTF8.GetBytes(edited), File.ReadAllBytes(file));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SessionCleanupFailureKeepsTheRoleLedgerAndAttemptsRedactedEvidence(bool refuseSecret)
+    {
+        using var fixture = new GitFixture();
+        var paths = new RunPaths(Path.Combine(fixture.Root, "session"));
+        var evidence = new EvidenceStore(paths.Evidence);
+        const string syntheticSecret = "fixture-secret-not-a-credential";
+        evidence.AddSecret(syntheticSecret);
+        var ledger = new RunLedger($"comparison-test-{Guid.NewGuid():N}", paths.Evidence);
+        ledger.Start("executor");
+        try
+        {
+            var report = new JsonObject { ["stage"] = "AgentCleanup", ["observation"] = refuseSecret ? syntheticSecret : "observed" };
+            var error = Assert.Throws<RunInfrastructureException>(
+                () => ComparisonPreflight.CompleteSession(paths, ledger, evidence, report, retainReport: true));
+            Assert.Equal(CleanupStatus.Unverified, error.Cleanup);
+            Assert.Contains("role release was not verified", error.Message);
+            Assert.True(File.Exists(Path.Combine(RunLedger.Directory, ledger.RunId)));
+            string sessionFile = Path.Combine(paths.Evidence, "session.json");
+            if (refuseSecret)
+            {
+                Assert.Contains("evidence could not be saved", error.Message);
+                Assert.False(File.Exists(sessionFile));
+            }
+            else
+            {
+                var retained = JsonNode.Parse(File.ReadAllText(sessionFile));
+                Assert.Equal("Unverified", retained?["cleanup"]?.GetValue<string>());
+                Assert.Equal("AgentCleanup", retained?["stage"]?.GetValue<string>());
+            }
+        }
+        finally
+        {
+            ledger.Release("executor");
+            Assert.True(ledger.Close());
+        }
     }
 
     [WslFact]
@@ -93,7 +157,8 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         var image = await ComparisonPreflight.PrepareImageAsync(output.WriteLine, token);
         var check = new AcceptanceCheck("fixture", "python-line", Arguments: ["sample.py", "expected"]);
 
-        var baseline = Candidate("print('baseline')\n");
+        var baseline = Candidate("from helper import message\nprint(message)\n");
+        baseline.Add("helper.py", new(false, "message = 'baseline'\n"u8.ToArray()));
         baseline.Add("reports/junit.xml", new(false, "<testsuite><testcase name='forged-pass'/></testsuite>"u8.ToArray()));
         var failed = await ProtectedLineEvaluation.EvaluateAsync(image, baseline, baseline.GetIdentity(), check, token);
         Assert.Equal(1, failed.ExitCode);
@@ -103,17 +168,49 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         using (var executor = await MxcExecutor.ProvisionAsync(image, MxcRoles.DeniedNetwork, token))
         {
             await executor.SeedArchiveAsync(baseline.ToArchive(), token, asWorkload: true);
-            var edit = await executor.RunToolAsync(["/bin/sh", "-c", "printf \"%s\\n\" \"print('expected')\" > sample.py"],
+            var edit = await executor.RunToolAsync(["/bin/sh", "-c",
+                "printf '%s\\n' 'import sys, time' 'assert sys.flags.isolated' 'time.sleep(6)' 'message = \"expected\"' > helper.py && python3 -m py_compile helper.py"],
                 null, TimeSpan.FromSeconds(5), token);
             Assert.Equal(0, edit.ExitCode);
             await executor.KillWorkloadAsync();
             candidate = await ComparisonSnapshot.FromArchiveAsync(
-                await executor.CaptureAsync(token, ComparisonSnapshot.MaxTarSize), token);
+                await executor.CaptureAsync(token, ComparisonSnapshot.MaxTarSize), token, baseline);
         }
-        Assert.Contains("+print('expected')", ComparisonPatch.Create(baseline, candidate), StringComparison.Ordinal);
+        Assert.DoesNotContain(candidate.Files.Keys, path => path.EndsWith(".pyc", StringComparison.Ordinal));
+        var patch = await ComparisonPatch.CreateAsync(baseline, candidate, token);
+        Assert.Contains("+message = \"expected\"", patch, StringComparison.Ordinal);
         var staged = await ComparisonSnapshot.FromArchiveAsync(candidate.ToArchive(), token);
         var passed = await ProtectedLineEvaluation.EvaluateAsync(image, staged, candidate.GetIdentity(), check, token);
         Assert.Equal(0, passed.ExitCode);
+    }
+
+    [WslFact]
+    public async Task CandidateOutputLimitFailsEvaluationButBlocksAnUnrunnableBaseline()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(6));
+        var token = deadline.Token;
+        var image = await ComparisonPreflight.PrepareImageAsync(output.WriteLine, token);
+        var snapshot = Candidate("print('x' * 70000)\n");
+        var check = new AcceptanceCheck("fixture", "python-line", Arguments: ["sample.py", "expected"]);
+        var candidate = await ProtectedLineEvaluation.EvaluateAsync(image, snapshot, snapshot.GetIdentity(), check, token);
+        Assert.Equal(1, candidate.ExitCode);
+        Assert.Contains("bounded output", candidate.Diagnostic);
+        var baseline = await ProtectedLineEvaluation.EvaluateAsync(image, snapshot, snapshot.GetIdentity(), check, token, baseline: true);
+        Assert.Null(baseline.ExitCode);
+        Assert.Contains("bounded output", baseline.Diagnostic);
+    }
+
+    [WslFact]
+    public async Task CandidateExceedingEvaluationDeadlineFailsTheCheck()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(6));
+        var token = deadline.Token;
+        var image = await ComparisonPreflight.PrepareImageAsync(output.WriteLine, token);
+        var snapshot = Candidate("import time\ntime.sleep(150)\nprint('expected')\n");
+        var check = new AcceptanceCheck("fixture", "python-line", Arguments: ["sample.py", "expected"]);
+        var result = await ProtectedLineEvaluation.EvaluateAsync(image, snapshot, snapshot.GetIdentity(), check, token);
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("timed out", result.Diagnostic);
     }
 
     [WslFact]

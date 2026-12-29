@@ -56,8 +56,16 @@ is `python-line`: give the tracked relative `.py` path, then the expected
 single line, one argument per line. The app scores the standalone script's
 exit and exact output (including diagnostics) separately from the Task
 workspace; it does not execute arbitrary shell acceptance commands or
-trust JUnit files from the candidate. The snapshot uses committed blobs only
-and rejects symlinks, submodules, and unsupported paths.
+trust JUnit files from the candidate. Python runs in isolated mode and can
+import modules from the checked script's directory. Evaluation has a
+two-minute budget; a candidate that exceeds the execution or output limit
+fails the check, while an unrunnable baseline blocks approval.
+
+The baseline uses committed blobs only and rejects symlinks, submodules,
+and unsupported paths. Capture excludes only newly generated `.pyc` files
+under `__pycache__` before computing both the diff and Evaluation identity.
+The retained text diff uses contextual hunks and is limited to 1 MiB;
+unsupported binary changes cannot be retained.
 
 Preflight sends no prompt. A runnable baseline may fail its assertion. The
 app also verifies that the Enterprise account can use the fixed

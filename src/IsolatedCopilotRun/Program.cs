@@ -21,7 +21,8 @@ switch (command)
             Console.WriteLine($"Prepared image identity: {ComparisonPreflight.ImageIdentity(image)}");
             return 0;
         }
-        catch (Exception exception) when (exception is IOException or InvalidOperationException or OperationCanceledException)
+        catch (Exception exception) when (ComparisonPreflight.IsInfrastructure(exception)
+            || exception is HttpRequestException or InvalidDataException or OperationCanceledException)
         {
             Console.Error.WriteLine($"Image preparation did not complete: {exception.Message}");
             return 1;

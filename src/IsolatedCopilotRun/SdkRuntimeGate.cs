@@ -249,6 +249,7 @@ internal static class SdkRuntimeGate
     {
         string sdk = typeof(CopilotClient).Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "";
+        report["sdk"] = sdk;
         string connectionToken = NewSecret("conn");
         evidence.AddSecret(connectionToken);
         report["executorPrivilege"] = await IsolationChecks.VerifyExecutorAsync(executor, cancellationToken);

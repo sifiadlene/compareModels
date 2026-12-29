@@ -23,7 +23,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
             }
             var inputs = await preflight.RecheckAsync(request.RepositoryPath, request.StartingCommit, request.BaselineIdentity,
                 request.PreparedEnvironment, request.AgentEnvironment, request.Configuration, cancellationToken);
-            await preflight.WithVerifiedSessionAsync(request.RunId, inputs.TaskImage, inputs.AgentImage, inputs.Snapshot,
+            await preflight.WithVerifiedSessionAsync(request.RunId, inputs.TaskImage, inputs.AgentImage, inputs.WslVersion, inputs.Snapshot,
                 async (session, collected, guard) =>
                 {
                     usage = collected;
@@ -39,10 +39,14 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
                     {
                         await executor.KillWorkloadAsync();
                         var candidate = await ComparisonSnapshot.FromArchiveAsync(
-                            await executor.CaptureAsync(token, ComparisonSnapshot.MaxTarSize), token);
-                        string patch = ComparisonPatch.Create(inputs.Snapshot, candidate);
-                        if (evidence.ContainsSecret(patch) || candidate.Files.Values.Any(
+                            await executor.CaptureAsync(token, ComparisonSnapshot.MaxTarSize), token, inputs.Snapshot);
+                        if (candidate.Files.Values.Any(
                             file => evidence.ContainsSecret(Encoding.UTF8.GetString(file.Content))))
+                        {
+                            throw new SecretLeakException("candidate");
+                        }
+                        string patch = await ComparisonPatch.CreateAsync(inputs.Snapshot, candidate, token);
+                        if (evidence.ContainsSecret(patch))
                         {
                             throw new SecretLeakException("candidate");
                         }
@@ -78,9 +82,9 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
         }
         catch (RunInfrastructureException exception)
         {
-            return new(cancellationToken.IsCancellationRequested ? RunOutcome.Cancelled : RunOutcome.Error,
+            return new(agent?.Outcome ?? (cancellationToken.IsCancellationRequested ? RunOutcome.Cancelled : RunOutcome.Error),
                 Usage: usage?.ReportedCounts(), Timing: agent?.Timing, RuntimeUsage: usage?.ReportedUnits(),
-                Cleanup: exception.Cleanup, Diagnostic: exception.Message);
+                Cleanup: exception.Cleanup, Diagnostic: Join(agent?.Diagnostic, exception.Message));
         }
         catch (Exception exception) when (exception is ComparisonBlockedException || ComparisonPreflight.IsInfrastructure(exception))
         {
