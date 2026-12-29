@@ -89,12 +89,28 @@ Research: `.copilot-tracking/research/2026-12-28/issue-70-research.md`.
   recorded. `SessionPolicy` is recorded only.
 * ADR 0003, the README and the tests have been updated.
 
+## Authenticated preflights 2 and 3 (user, 2026-12-29)
+
+* Preflight 2 was Blocked at `SessionPolicy` because reading
+  `NATIVE_WEB_SEARCH` raised `RemoteRpcException`. Commit `514ada2` records
+  an unreadable session setting instead of blocking.
+* Preflight 3 **Passed**: `modelRequests` 0, inference NotSent, cleanup
+  Complete.
+  * `inferenceRequests`: only `GET /meta` on `api.enterprise.githubcopilot.com`,
+    allowed.
+  * Agent: `api.github.com:443` allowed (4 CONNECTs). The API host, port 80,
+    `example.com` and a bare IPv4 address were refused. `svc_inference` got
+    403.
+  * Task: no proxy, no routes and no IPv6. Direct connections were refused
+    and DNS failed.
+  * Exactly the 6 host tools. MCP: 0 configured before and after
+    initialization, 0 materialized.
+  * `sessionPolicy`: `thirdPartyMcp` Enabled. `nativeWebSearch` was
+    Unreadable (RPC -32603).
+  * Account: plan `enterprise`, MCP Enabled; recorded only.
+
 ## Pending (requires the user's credential)
 
-* Rerun authenticated `sdk-preflight --model gpt-6.1-terra` under the design
-  update. Expect `inferenceRequests` to show the catalog request. If the
-  built-in GitHub MCP server shows up as configured, the zero-configured check
-  will report it.
 * A separately approved `sdk-run --model gpt-6.1-terra` and protected
   Evaluation.
 * Run evidence in ADR 0003 and a final WSLc suite run on the delivery
