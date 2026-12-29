@@ -2,6 +2,9 @@ using System.Text.Json;
 using Xunit;
 using Xunit.Abstractions;
 
+// Concurrent MXC WSLc roles intermittently fail container creation (HRESULT 0x80004005).
+[assembly: CollectionBehavior(DisableTestParallelization = true)]
+
 namespace IsolatedCopilotRun.Tests;
 
 public sealed class WslFactAttribute : FactAttribute

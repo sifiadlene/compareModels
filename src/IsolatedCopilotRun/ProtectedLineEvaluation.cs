@@ -73,8 +73,9 @@ internal static class ProtectedLineEvaluation
                 return new(check.Id, null, Diagnostic: "The protected Python launcher did not initialize.");
             }
 
-            // Leave time for the guest to report its deadline and terminate descendants before the host cancels the role.
-            var remaining = Timeout - Stopwatch.GetElapsedTime(started) - TimeSpan.FromSeconds(2);
+            // Leave time for the guest to report its deadline and terminate descendants before the host cancels the role;
+            // under load, WSLc exec round trips can take several seconds.
+            var remaining = Timeout - Stopwatch.GetElapsedTime(started) - TimeSpan.FromSeconds(15);
             if (remaining < TimeSpan.FromSeconds(1))
             {
                 return new(check.Id, null, Diagnostic: "Protected Evaluation exceeded its setup deadline.");
