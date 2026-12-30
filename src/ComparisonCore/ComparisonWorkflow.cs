@@ -422,6 +422,10 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         if (note is not null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(note);
+            if (IsCredential(note))
+            {
+                throw new UnsafeDraftException("The human review contains the configured Copilot credential, so it was not saved.");
+            }
         }
         _history.SetHumanReview(runId, note);
     }

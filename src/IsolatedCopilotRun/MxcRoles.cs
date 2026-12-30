@@ -810,8 +810,12 @@ public sealed class MxcExecutor : IDisposable
     /// Runs one host-owned tool argv as the workload user from <c>/workspace</c>. The guest enforces the deadline and
     /// kills every workload process afterwards; output from both streams is bounded in bytes.
     /// </summary>
-    public async Task<ExecutorProcessResult> RunToolAsync(
-        IReadOnlyList<string> commandLine, string? standardInput, TimeSpan timeout, CancellationToken cancellationToken)
+    public Task<ExecutorProcessResult> RunToolAsync(
+        IReadOnlyList<string> commandLine, string? standardInput, TimeSpan timeout, CancellationToken cancellationToken) =>
+        RunToolAsync(commandLine, standardInput, timeout, cancellationToken, requireUtf8: false);
+
+    internal async Task<ExecutorProcessResult> RunToolAsync(
+        IReadOnlyList<string> commandLine, string? standardInput, TimeSpan timeout, CancellationToken cancellationToken, bool requireUtf8)
     {
         int seconds = Math.Max(1, (int)Math.Ceiling(timeout.TotalSeconds));
         var (exitCode, stdout, stderr) = await ExecAsync(["/bin/bash", "-c", ToolScript, "tool", seconds.ToString(), .. commandLine],
@@ -833,7 +837,9 @@ public sealed class MxcExecutor : IDisposable
             throw new InvalidOperationException("The executor tool wrapper did not complete.");
         }
 
-        return new("completed", int.Parse(status.Groups[1].Value), Encoding.UTF8.GetString(stdout));
+        return requireUtf8 && !System.Text.Unicode.Utf8.IsValid(stdout)
+            ? new("invalid-utf8", null, "")
+            : new("completed", int.Parse(status.Groups[1].Value), Encoding.UTF8.GetString(stdout));
     }
 
     public async Task KillWorkloadAsync()

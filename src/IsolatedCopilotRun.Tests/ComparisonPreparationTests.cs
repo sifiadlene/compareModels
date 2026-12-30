@@ -283,6 +283,22 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
     }
 
     [WslFact]
+    public async Task ProtectedMultilineCheckDoesNotConfuseInvalidUtf8WithAUnicodeReplacementCharacter()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(6));
+        var token = deadline.Token;
+        var image = await ComparisonPreflight.PrepareImageAsync(output.WriteLine, token);
+        var check = new AcceptanceCheck("fixture", "python-lines", Arguments: ["sample.py", "\uFFFD", "ok"]);
+        var candidate = Candidate("import sys\nsys.stdout.buffer.write(b'\\xff\\nok\\n')\n");
+
+        var result = await ProtectedLineEvaluation.EvaluateAsync(image, candidate, candidate.GetIdentity(), check, token);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("not valid UTF-8", result.Diagnostic);
+        Assert.Null(result.JUnitXml);
+    }
+
+    [WslFact]
     public async Task EachRunExecutorStartsFromTheRetainedStateWithoutAnEarlierRunsChanges()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(8));

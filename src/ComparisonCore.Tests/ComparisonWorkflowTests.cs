@@ -807,6 +807,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         using (var workflow = new ComparisonWorkflow(_history, Returns(new(RunOutcome.Finished, Artifacts: new(""))),
             Evaluate(_ => [new("build", 0), new("tests", 1, """
                 <testsuite><testcase name="passes" classname="Suite"/><testcase name="fails"><failure message="process exited nonzero"/></testcase>
+                <testcase name="errors"><error>fixture did not start</error></testcase>
                 <testcase name="skips"><skipped/></testcase></testsuite>
                 """), new("bad-report", 0, "<not-junit/>"), new("undeclared", 0)])))
         {
@@ -825,6 +826,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Assert.Contains("tests (withheld): Failed", text);
         Assert.Contains("Suite.passes: Passed", text);
         Assert.Contains("fails: Failed - process exited nonzero", text);
+        Assert.Contains("errors: Failed - fixture did not start", text);
         Assert.Contains("skips: Skipped", text);
         Assert.Contains("missing: Could not execute", text);
         Assert.Contains("bad-report: Invalid report", text);
@@ -1069,6 +1071,25 @@ public sealed class ComparisonWorkflowTests : IDisposable
 
         reopened.SetHumanReview(saved.Id, null);
         Assert.Null(Assert.Single(reopened.GetRuns(id)).HumanReview);
+    }
+
+    [Fact]
+    public async Task HumanReviewContainingTheConfiguredCredentialIsRefusedWithoutReplacingTheNote()
+    {
+        Guid id;
+        using (var workflow = new ComparisonWorkflow(_history, Returns(new(RunOutcome.Finished)), NoEvaluation))
+        {
+            var comparison = workflow.CreateComparison([NewTask("t")], [Config("a")], repetitions: 1);
+            id = comparison.Id;
+            await workflow.ExecuteAsync(id, comparison.PlannedRunCount);
+        }
+
+        using var reopened = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(Prepare, Secret: "fake-token"));
+        var run = Assert.Single(reopened.GetRuns(id));
+        reopened.SetHumanReview(run.Id, "Existing review");
+        var refusal = Assert.Throws<UnsafeDraftException>(() => reopened.SetHumanReview(run.Id, "Do not retain fake-token"));
+        Assert.DoesNotContain("fake-token", refusal.Message);
+        Assert.Equal("Existing review", Assert.Single(reopened.GetRuns(id)).HumanReview);
     }
 
     [Fact]

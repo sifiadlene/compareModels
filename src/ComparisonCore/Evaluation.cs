@@ -164,8 +164,9 @@ public sealed record EvaluationResult(ImmutableArray<CommandResult> Commands, st
             throw new InvalidDataException("The JUnit report contains an invalid test case.");
         }
         var outcome = outcomes.Length == 0 ? null : outcomes[0];
+        string? diagnostic = (string?)outcome?.Attribute("message") ?? outcome?.Value.Trim();
         return new(name, (string?)element.Attribute("classname"), outcome is null ? TestOutcome.Passed
             : outcome.Name == "skipped" ? TestOutcome.Skipped : TestOutcome.Failed,
-            (string?)outcome?.Attribute("message"));
+            string.IsNullOrWhiteSpace(diagnostic) ? null : diagnostic);
     }
 }

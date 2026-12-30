@@ -354,6 +354,10 @@ public sealed partial class MainWindow : Window
             ReviewNote.Text = note ?? "";
             ReviewStatus.Text = note is null ? "Human review cleared." : "Human review saved.";
         }
+        catch (UnsafeDraftException exception)
+        {
+            ReviewStatus.Text = exception.Message;
+        }
         catch (Exception exception)
         {
             ReviewStatus.Text = $"Could not save the human review ({exception.GetType().Name}).";
