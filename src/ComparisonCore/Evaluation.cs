@@ -12,7 +12,7 @@ public enum CommandOutcome { Passed, Failed, NotRun, InvalidReport }
 public enum TestOutcome { Passed, Failed, Skipped }
 
 public sealed record CommandReport(string CheckId, int? ExitCode, string? JUnitXml = null, string? Diagnostic = null);
-public sealed record TestResult(string Name, string? ClassName, TestOutcome Outcome);
+public sealed record TestResult(string Name, string? ClassName, TestOutcome Outcome, string? Diagnostic = null);
 
 public sealed record CommandResult(
     string CheckId, bool Withheld, int? ExitCode, CommandOutcome Outcome,
@@ -61,6 +61,10 @@ public sealed record EvaluationResult(ImmutableArray<CommandResult> Commands, st
             {
                 string name = test.ClassName is null ? test.Name : $"{test.ClassName}.{test.Name}";
                 text.Append($"\n  {name}: {test.Outcome}");
+                if (test.Diagnostic is not null)
+                {
+                    text.Append($" - {test.Diagnostic}");
+                }
             }
         }
         return text.ToString();
@@ -112,8 +116,20 @@ public sealed record EvaluationResult(ImmutableArray<CommandResult> Commands, st
                 throw new InvalidDataException("Expected a JUnit testsuite or testsuites element.");
             }
 
-            ImmutableArray<TestResult> tests = [.. root!.Descendants("testcase").Select(ParseTest)];
-            if (tests.IsEmpty)
+            var tests = ImmutableArray.CreateBuilder<TestResult>();
+            foreach (var element in root!.Descendants())
+            {
+                if (element.Name == "testsuites" || (element.Name == "testsuite"
+                    && element.Parent != root && element.Parent?.Name != "testsuite"))
+                {
+                    throw new InvalidDataException("The JUnit report contains a misnested test suite.");
+                }
+                if (element.Name == "testcase")
+                {
+                    tests.Add(ParseTest(element));
+                }
+            }
+            if (tests.Count == 0)
             {
                 throw new InvalidDataException("The JUnit report has no test cases.");
             }
@@ -123,10 +139,10 @@ public sealed record EvaluationResult(ImmutableArray<CommandResult> Commands, st
                     && ((long.TryParse((string?)suite.Attribute("failures"), out long failures) && failures > 0)
                         || (long.TryParse((string?)suite.Attribute("errors"), out long errors) && errors > 0)))))
             {
-                return new(check.Id, check.Withheld, exitCode, CommandOutcome.InvalidReport, tests,
+                return new(check.Id, check.Withheld, exitCode, CommandOutcome.InvalidReport, tests.ToImmutable(),
                     "The command or JUnit summary reported failure without a corresponding failed JUnit case.");
             }
-            return new(check.Id, check.Withheld, exitCode, outcome, tests, report.Diagnostic);
+            return new(check.Id, check.Withheld, exitCode, outcome, tests.ToImmutable(), report.Diagnostic);
         }
         catch (XmlException)
         {
@@ -143,13 +159,13 @@ public sealed record EvaluationResult(ImmutableArray<CommandResult> Commands, st
         string? name = (string?)element.Attribute("name");
         var outcomes = element.Elements().Where(child =>
             child.Name == "failure" || child.Name == "error" || child.Name == "skipped").ToArray();
-        if (string.IsNullOrWhiteSpace(name) || element.Parent?.Name != "testsuite"
-            || element.Ancestors().Any(parent => parent.Name != "testsuite" && parent.Name != "testsuites")
-            || outcomes.Length > 1)
+        if (string.IsNullOrWhiteSpace(name) || element.Parent?.Name != "testsuite" || outcomes.Length > 1)
         {
             throw new InvalidDataException("The JUnit report contains an invalid test case.");
         }
-        return new(name, (string?)element.Attribute("classname"), outcomes.Length == 0 ? TestOutcome.Passed
-            : outcomes[0].Name == "skipped" ? TestOutcome.Skipped : TestOutcome.Failed);
+        var outcome = outcomes.Length == 0 ? null : outcomes[0];
+        return new(name, (string?)element.Attribute("classname"), outcome is null ? TestOutcome.Passed
+            : outcome.Name == "skipped" ? TestOutcome.Skipped : TestOutcome.Failed,
+            (string?)outcome?.Attribute("message"));
     }
 }

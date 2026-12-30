@@ -28,7 +28,7 @@
                     <TextBox x:Name="Setup" Header="Setup command (bash, runs once without network before timing)" AcceptsReturn="True"
                              TextChanged="DraftChanged" />
                     <TextBox x:Name="CheckCommand" Header="Protected acceptance command" TextChanged="DraftChanged" />
-                    <TextBox x:Name="CheckArguments" Header="Check arguments (script path, then each expected output line)" AcceptsReturn="True"
+                    <TextBox x:Name="CheckArguments" Header="Check arguments (script path, then expected output; trailing blank lines count)" AcceptsReturn="True"
                              TextChanged="DraftChanged" />
                     <CheckBox x:Name="WithholdCheck" Content="Mark this check as withheld" Click="WithholdCheck_Click" />
                     <TextBox x:Name="CpuLimit" Header="CPU limit (cores; not enforceable on this backend, leave blank)" TextChanged="DraftChanged" />

@@ -806,7 +806,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Guid id;
         using (var workflow = new ComparisonWorkflow(_history, Returns(new(RunOutcome.Finished, Artifacts: new(""))),
             Evaluate(_ => [new("build", 0), new("tests", 1, """
-                <testsuite><testcase name="passes" classname="Suite"/><testcase name="fails"><failure/></testcase>
+                <testsuite><testcase name="passes" classname="Suite"/><testcase name="fails"><failure message="process exited nonzero"/></testcase>
                 <testcase name="skips"><skipped/></testcase></testsuite>
                 """), new("bad-report", 0, "<not-junit/>"), new("undeclared", 0)])))
         {
@@ -824,7 +824,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Assert.Contains("build: Passed", text);
         Assert.Contains("tests (withheld): Failed", text);
         Assert.Contains("Suite.passes: Passed", text);
-        Assert.Contains("fails: Failed", text);
+        Assert.Contains("fails: Failed - process exited nonzero", text);
         Assert.Contains("skips: Skipped", text);
         Assert.Contains("missing: Could not execute", text);
         Assert.Contains("bad-report: Invalid report", text);
@@ -847,12 +847,31 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Assert.Equal(CommandOutcome.InvalidReport, Assert.Single(evaluation.Commands).Outcome);
     }
 
+    [Fact]
+    public async Task DeeplyNestedJUnitSuitesPreserveIndividualCases()
+    {
+        string report = "<testsuites>" + string.Concat(Enumerable.Repeat("<testsuite>", 2048))
+            + string.Concat(Enumerable.Repeat("<testcase name='nested'/>", 1000))
+            + string.Concat(Enumerable.Repeat("</testsuite>", 2048)) + "</testsuites>";
+        using var workflow = new ComparisonWorkflow(_history, Returns(new(RunOutcome.Finished, Artifacts: new(""))),
+            Evaluate(_ => [new("tests", 0, report)]));
+        var comparison = workflow.CreateComparison([NewTask("t", new AcceptanceCheck("tests", "test"))],
+            [Config("a")], repetitions: 1);
+
+        await workflow.ExecuteAsync(comparison.Id, comparison.PlannedRunCount);
+
+        var evaluation = Assert.IsType<EvaluationResult>(Assert.Single(workflow.GetRuns(comparison.Id)).Evaluation);
+        Assert.Equal(Correctness.Passed, evaluation.Correctness);
+        Assert.Equal(1000, Assert.Single(evaluation.Commands).Tests.Length);
+    }
+
     [Theory]
     [InlineData("<testsuite>", false)]
     [InlineData("<!DOCTYPE testsuite [<!ENTITY name 'fake'>]><testsuite><testcase name='&name;'/></testsuite>", false)]
     [InlineData("<testsuite/>", false)]
     [InlineData("<testsuite><testcase name='x'><failure/><skipped/></testcase></testsuite>", false)]
     [InlineData("<testsuites><testcase name='x'/></testsuites>", false)]
+    [InlineData("<testsuite><testsuites><testsuite><testcase name='x'/></testsuite></testsuites></testsuite>", false)]
     [InlineData("<testsuite><testcase/></testsuite>", false)]
     [InlineData(null, true)]
     [InlineData(null, false)]

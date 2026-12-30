@@ -215,7 +215,7 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         }, second =>
         {
             Assert.Equal("Output line 2", (string?)second.Attribute("name"));
-            Assert.NotNull(second.Element("failure"));
+            Assert.Contains("missing or different", (string?)second.Element("failure")?.Attribute("message"));
         });
     }
 
@@ -233,22 +233,30 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         var token = deadline.Token;
         var image = await ComparisonPreflight.PrepareImageAsync(output.WriteLine, token);
         var check = new AcceptanceCheck("fixture", "python-lines", Arguments: ["sample.py", "first", "second"]);
-        foreach (var (script, passes) in new[]
+        foreach (var (script, failure) in new (string Script, string? Failure)[]
         {
-            ("print('first\\nsecond')\n", true),
-            ("print('first\\nsecond\\nextra')\n", false),
-            ("print('first\\nsecond')\nraise SystemExit(3)\n", false),
-            ("print('first\\nsecond', end='')\n", false)
+            ("print('first\\nsecond')\n", null),
+            ("print('first\\nsecond\\nextra')\n", "This line matched"),
+            ("print('first\\nsecond')\nraise SystemExit(3)\n", "This line matched"),
+            ("print('first\\nsecond', end='')\n", "missing or different")
         })
         {
             var candidate = Candidate(script);
             var result = await ProtectedLineEvaluation.EvaluateAsync(image, candidate, candidate.GetIdentity(), check, token);
 
-            Assert.Equal(passes ? 0 : 1, result.ExitCode);
+            Assert.Equal(failure is null ? 0 : 1, result.ExitCode);
             var cases = System.Xml.Linq.XDocument.Parse(Assert.IsType<string>(result.JUnitXml)).Root!.Elements("testcase").ToArray();
             Assert.Equal(2, cases.Length);
             Assert.Null(cases[0].Element("failure"));
-            Assert.Equal(passes, cases[1].Element("failure") is null);
+            string? diagnostic = (string?)cases[1].Element("failure")?.Attribute("message");
+            if (failure is null)
+            {
+                Assert.Null(diagnostic);
+            }
+            else
+            {
+                Assert.Contains(failure, diagnostic);
+            }
         }
     }
 

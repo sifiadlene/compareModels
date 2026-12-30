@@ -121,11 +121,12 @@ internal static class ProtectedLineEvaluation
             var test = new XElement("testcase", new XAttribute("name", $"Output line {index + 1}"));
             if (index >= output.Length - 1 || output[index] != check.Arguments[index + 1])
             {
-                test.Add(new XElement("failure", "The expected output line was missing or different."));
+                test.Add(new XElement("failure", new XAttribute("message", "The expected output line was missing or different.")));
             }
             else if (index == count - 1 && (output.Length != count + 1 || output[^1].Length != 0 || result.ExitCode != 0))
             {
-                test.Add(new XElement("failure", "The script returned extra output or did not exit successfully."));
+                test.Add(new XElement("failure", new XAttribute("message",
+                    "This line matched, but the script returned extra output or did not exit successfully.")));
             }
             suite.Add(test);
         }

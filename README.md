@@ -104,7 +104,9 @@ from the automated results.
 Protected Evaluation supports `python-line` for one command-level result
 and `python-lines` for individual JUnit results. Enter the tracked relative
 ASCII `.py` path without spaces, followed by the expected output, one
-argument per line. `python-lines` accepts one to eight expected lines,
+argument per line. All blank expectation lines count, including trailing
+blank lines added by pressing Enter after the last value.
+`python-lines` accepts one to eight expected lines,
 each up to 4096 characters without control characters and at most 64 KiB
 total in UTF-8 including newlines. The app scores the standalone script's
 exit and exact output in a fresh role and generates JUnit from the frozen
