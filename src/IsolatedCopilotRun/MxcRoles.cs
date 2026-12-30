@@ -683,7 +683,9 @@ public sealed class MxcExecutor : IDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         // The one container that appears across provisioning is this role's, known before any fallible setup step.
-        var before = ledger is null ? null : await Task.Run(WslcInventory.Containers, CancellationToken.None);
+        // The read is bounded and creates nothing, so a cancelled caller stops waiting for it.
+        var before = ledger is null ? null
+            : await Task.Run(WslcInventory.Containers, CancellationToken.None).WaitAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         ledger?.Start(role);
         ContainerId provisioned;
