@@ -660,6 +660,35 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Assert.Single(restarted.GetRuns(id));
     }
 
+    [Fact]
+    public async Task RecoveryKeepsAReportedModelAndWarningWithoutInventingUsage()
+    {
+        Guid comparisonId;
+        using (var workflow = new ComparisonWorkflow(_history,
+            new Executor((_, _) => throw new IOException("Execution stopped before returning a result.")), NoEvaluation))
+        {
+            var comparison = workflow.CreateComparison([NewTask("task")], [Config("a")], repetitions: 1);
+            comparisonId = comparison.Id;
+            await Assert.ThrowsAsync<IOException>(() => workflow.ExecuteAsync(comparisonId, 1));
+        }
+
+        const string warning = "Saved usage evidence could not be fully recovered.";
+        var executor = NoExecution with
+        {
+            Recovered = new(RunOutcome.Interrupted, ReportedModels: ["observed"], Diagnostic: warning)
+        };
+        using (var restarted = new ComparisonWorkflow(_history, executor, NoEvaluation))
+        {
+            var run = Assert.Single(restarted.GetRuns(comparisonId));
+            Assert.Equal(RunOutcome.Interrupted, run.Outcome);
+            Assert.Equal("observed", Assert.Single(run.Models!.ModelIds));
+            Assert.Null(run.Usage);
+            Assert.Equal(warning, run.Diagnostic);
+        }
+        using var reopenedAgain = new ComparisonWorkflow(_history, executor, NoEvaluation);
+        Assert.Equal(warning, Assert.Single(reopenedAgain.GetRuns(comparisonId)).Diagnostic);
+    }
+
     [Theory]
     [InlineData(false, null, CleanupStatus.Unverified, RunOutcome.Error)]
     [InlineData(false, CleanupStatus.Verified, CleanupStatus.Verified, RunOutcome.Error)]
@@ -1671,8 +1700,12 @@ public sealed class ComparisonWorkflowTests : IDisposable
 
     private sealed record Executor(Func<ExecutionRequest, CancellationToken, Task<ExecutionResult>> Run) : IRunExecutor
     {
+        public ExecutionResult? Recovered { get; init; }
+
         public Task<ExecutionResult> ExecuteAsync(ExecutionRequest request, CancellationToken cancellationToken) =>
             Run(request, cancellationToken);
+
+        public ExecutionResult? RecoverTelemetry(Guid runId) => Recovered;
     }
 
     private sealed record Evaluator(Func<EvaluationRequest, IReadOnlyList<CommandReport>> Run) : IRunEvaluator

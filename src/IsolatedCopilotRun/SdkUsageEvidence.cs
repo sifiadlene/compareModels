@@ -28,7 +28,7 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedM
         {
             Events?.Report(new(RunEventKind.Session, sessionEvent.Type));
         }
-        if (sessionEvent is AssistantTurnEndEvent { Data.Model: { Length: > 0 } turnModel })
+        if (retainRaw && sessionEvent is AssistantTurnEndEvent { Data.Model: { Length: > 0 } turnModel })
         {
             using (_gate.EnterScope())
             {
@@ -45,7 +45,8 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedM
             return;
         }
 #pragma warning disable MCPSDK001 // The pinned SDK's Auto resolution event is evaluation-only.
-        if (sessionEvent is not (AssistantUsageEvent or SessionAutoModeResolvedEvent or SessionUsageCheckpointEvent))
+        if (sessionEvent is not (AssistantUsageEvent or SessionAutoModeResolvedEvent or SessionUsageCheckpointEvent
+            or AssistantTurnEndEvent { Data.Model: { Length: > 0 } }))
 #pragma warning restore MCPSDK001
         {
             return;
@@ -104,6 +105,11 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedM
             && Count(checkpoint.Data.TotalNanoAiu) is long nanoAiu)
         {
             _checkpointNanoAiu = nanoAiu;
+        }
+        else if (sessionEvent is AssistantTurnEndEvent { Data.Model: { Length: > 0 } model }
+            && !_turnModels.Contains(model, StringComparer.Ordinal))
+        {
+            _turnModels.Add(model);
         }
     }
 

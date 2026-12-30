@@ -356,10 +356,11 @@ unsandboxed fallback.
   The SDK 2 gate records usage, Auto resolution, and usage checkpoints as
   they arrive at its callback, preserving the SDK event and its reported
   fields rather than the original wire payload. The gate's probe uses
-  `usage.jsonl`; Comparison Runs use `comparison-usage-events.jsonl` and ignore
-  replayed event IDs. Recovery reads this journal without launching a Run;
-  if the journal ends in a damaged record it keeps the preceding measurements
-  and records a diagnostic. The paired `session.json` identifies the observed SDK
+  `usage.jsonl`; Comparison Runs use `comparison-usage-events.jsonl`, also record
+  model observations from turn-end events, and ignore replayed event IDs.
+  Recovery reads this journal without launching a Run; if it encounters a damaged
+  record it keeps the preceding evidence and adds a warning to any existing
+  diagnostic. The paired `session.json` identifies the observed SDK
   and runtime versions (currently 2.0.16 and 1.0.129). The Comparison adapter
   labels these counts partial because the session does not prove complete
   routing or delegated usage; no requested Model fills a missing identity.

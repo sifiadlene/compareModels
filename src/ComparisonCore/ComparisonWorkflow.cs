@@ -609,11 +609,23 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                         continue;
                     }
                     var usage = recovered.Usage?.WithoutInvalidCounts();
+                    var diagnostic = run.Diagnostic;
+                    if (recovered.Diagnostic is { } warning)
+                    {
+                        if (diagnostic is null)
+                        {
+                            diagnostic = warning;
+                        }
+                        else if (diagnostic != warning && !diagnostic.EndsWith("\n" + warning, StringComparison.Ordinal))
+                        {
+                            diagnostic += "\n" + warning;
+                        }
+                    }
                     history.Save(run with
                     {
                         Usage = usage, RuntimeUsage = recovered.RuntimeUsage, Timing = recovered.Timing,
                         Models = ModelAttribution.From(usage, recovered.ReportedModels),
-                        Diagnostic = run.Diagnostic ?? recovered.Diagnostic
+                        Diagnostic = diagnostic
                     });
                 }
                 var recorded = runs.Select(run => run.Sequence).ToHashSet();

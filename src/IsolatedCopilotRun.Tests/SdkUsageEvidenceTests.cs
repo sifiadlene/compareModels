@@ -175,9 +175,10 @@ public sealed class SdkUsageEvidenceTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RestartRecoversPartialUsageFromInterruptedExecutionWithoutDispatchingAgain(bool truncated)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task RestartRecoversPartialUsageFromInterruptedExecutionWithoutDispatchingAgain(bool truncated, bool noMeasurements)
     {
         Guid comparisonId;
         var adapter = new ComparisonRunAdapter(new ComparisonPreflight());
@@ -186,13 +187,23 @@ public sealed class SdkUsageEvidenceTests : IDisposable
             _recoveryRoot = Path.Combine(RunPaths.RunsRoot, $"comparison-{request.RunId:N}");
             var evidence = new EvidenceStore(new RunPaths(_recoveryRoot).Evidence);
             var usage = new SdkUsageEvidence(evidence, retainRaw: false);
-            var call = CreateEvent("assistant.usage",
-                """{"model":"fixed","inputTokens":3,"outputTokens":0,"duration":250,"copilotUsage":{"totalNanoAiu":7}}""");
-            usage.Record(call);
-            evidence.AppendLine(SdkUsageEvidence.ComparisonJournal, call.ToJson());
+            if (!noMeasurements)
+            {
+                var call = CreateEvent("assistant.usage",
+                    """{"model":"","inputTokens":3,"outputTokens":0,"duration":250,"copilotUsage":{"totalNanoAiu":7}}""");
+                usage.Record(call);
+                evidence.AppendLine(SdkUsageEvidence.ComparisonJournal, call.ToJson());
+            }
+            usage.Record(CreateEvent("assistant.turn_end", """{"turnId":"1","model":"observed"}"""));
             if (truncated)
             {
-                File.AppendAllText(Assert.Single(Directory.GetFiles(evidence.Directory)), "{\"type\":");
+                File.AppendAllText(Path.Combine(evidence.Directory, SdkUsageEvidence.ComparisonJournal), "{\"type\":");
+            }
+            if (noMeasurements)
+            {
+                using var lockedEvents = File.Open(Path.Combine(_root, "artifacts", request.RunId.ToString("N"), "events.jsonl"),
+                    FileMode.Open, FileAccess.Read, FileShare.None);
+                request.Events!.Report(new(ComparisonCore.RunEventKind.Session, "assistant.usage"));
             }
         }), adapter))
         {
@@ -205,29 +216,49 @@ public sealed class SdkUsageEvidenceTests : IDisposable
             Assert.Null(Assert.Single(workflow.GetRuns(comparisonId)).Usage);
         }
 
-        using var restarted = new ComparisonCore.ComparisonWorkflow(_root, adapter, adapter);
-        var run = Assert.Single(restarted.GetRuns(comparisonId));
-        Assert.Equal(ComparisonCore.RunOutcome.Interrupted, run.Outcome);
-        Assert.Null(run.AgentOutcome);
-        Assert.Null(run.Timing?.AgentElapsed);
-        Assert.Equal(TimeSpan.FromMilliseconds(250), run.Timing?.ApiDuration);
-        Assert.Equal(3L, run.Usage?.InputTokens);
-        Assert.Equal(0L, run.Usage?.OutputTokens);
-        Assert.Equal(ComparisonCore.UsageCompleteness.Partial, run.Usage?.Completeness);
-        Assert.Equal("fixed", Assert.Single(run.Models!.ModelIds));
-        Assert.Equal(7m, run.RuntimeUsage?.Quantity);
-        Assert.True(run.RuntimeUsage?.IsPartial);
-        if (truncated)
+        string? diagnostic;
+        using (var restarted = new ComparisonCore.ComparisonWorkflow(_root, adapter, adapter))
         {
-            Assert.Contains("usage evidence could not be fully recovered", run.Diagnostic);
+            var run = Assert.Single(restarted.GetRuns(comparisonId));
+            Assert.Equal(ComparisonCore.RunOutcome.Interrupted, run.Outcome);
+            Assert.Null(run.AgentOutcome);
+            Assert.Null(run.Timing?.AgentElapsed);
+            Assert.Equal("observed", Assert.Single(run.Models!.ModelIds));
+            if (noMeasurements)
+            {
+                Assert.Null(run.Usage);
+                Assert.Null(run.RuntimeUsage);
+            }
+            else
+            {
+                Assert.Equal(TimeSpan.FromMilliseconds(250), run.Timing?.ApiDuration);
+                Assert.Equal(3L, run.Usage?.InputTokens);
+                Assert.Equal(0L, run.Usage?.OutputTokens);
+                Assert.Equal(ComparisonCore.UsageCompleteness.Partial, run.Usage?.Completeness);
+                Assert.Equal(ComparisonCore.UsageCompleteness.Partial, run.Models.Completeness);
+                Assert.Equal(7m, run.RuntimeUsage?.Quantity);
+                Assert.True(run.RuntimeUsage?.IsPartial);
+            }
+            diagnostic = run.Diagnostic;
+            if (truncated)
+            {
+                Assert.Contains("usage evidence could not be fully recovered", diagnostic);
+                if (noMeasurements)
+                {
+                    Assert.Contains("Some execution events could not be saved.", diagnostic);
+                }
+            }
+            else
+            {
+                Assert.Null(diagnostic);
+            }
+            var refusal = await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.ExecuteAsync(comparisonId, 1));
+            Assert.Contains("already started", refusal.Message);
+            Assert.Equal(run.Id, Assert.Single(restarted.GetRuns(comparisonId)).Id);
         }
-        else
-        {
-            Assert.Null(run.Diagnostic);
-        }
-        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.ExecuteAsync(comparisonId, 1));
-        Assert.Contains("already started", refusal.Message);
-        Assert.Equal(run.Id, Assert.Single(restarted.GetRuns(comparisonId)).Id);
+
+        using var reopenedAgain = new ComparisonCore.ComparisonWorkflow(_root, adapter, adapter);
+        Assert.Equal(diagnostic, Assert.Single(reopenedAgain.GetRuns(comparisonId)).Diagnostic);
     }
 
     private sealed class InterruptedExecutor(Action<ComparisonCore.ExecutionRequest> record) : ComparisonCore.IRunExecutor
