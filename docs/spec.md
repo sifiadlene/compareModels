@@ -754,7 +754,9 @@ in-flight exec. Stop, deprovision, and exec then report `NotProvisioned`, and
 `wslc list` in every `mxc-wslc-daemon-*` session no longer shows the
 container; release now accepts that state as verified only with this
 independent absence check, and an unrelated control container kept working.
-A cancelled Run therefore keeps no code diff, and neither does a Run whose
+A Run cancelled before its candidate is captured therefore keeps no code diff
+(one cancelled during Evaluation keeps the diff captured before it), and neither
+does a Run whose
 execution limit stops a tool call in flight; its diagnostic says so, and it
 gets no Evaluation. The agent workload is killed
 when it does not exit within 30 seconds and its WSLc session must then be
@@ -780,7 +782,10 @@ already ended with its creator process; the executor container remained until
 the next process's check released it, removed the marker, and an unrelated
 control container kept working.
 
-Live smoke (WinUI, authenticated): a two-Run Comparison was cancelled with
+Live smoke (WinUI, authenticated with the user's Copilot account; app built
+from this branch with Copilot SDK 2.0.16, MXC 1.3.0, WSL 3.0.5; evidence kept
+in that machine's local app history, not in the repository): a two-Run
+Comparison was cancelled with
 "Cancel Run" during Run 1's agent turn. Run 1 recorded the turn start, abort,
 release, and a Cancelled end; Run 2 then started, streamed tool and session
 events, and Finished. The ledger was empty afterwards and the cancelled Run

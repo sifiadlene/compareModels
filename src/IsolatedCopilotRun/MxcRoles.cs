@@ -215,6 +215,7 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
                 }
                 var roles = lines.Skip(3).Select(line => line.Split(' ', 3)).ToArray();
                 if (lines.Length < 3 || lines[0] != Format || lines[1].Split(' ') is not ["owner", var pid, var started]
+                    || !lines[2].StartsWith("evidence ", StringComparison.Ordinal)
                     || !int.TryParse(pid, out int owner) || !long.TryParse(started, out long ticks)
                     || roles.Length == 0 || roles.Any(role => role is not ["role", _, { Length: > 0 }])
                     || isOwnerAlive(owner, ticks))
@@ -435,6 +436,20 @@ public sealed class MxcExecutor : IDisposable
     /// <summary>The WSLc container ID (the guest hostname), used to verify release independently of MXC.</summary>
     internal string? Container => _container;
 
+    /// <summary>Containers added since <paramref name="before"/>; an unreadable inventory leaves identification to the hostname probe.</summary>
+    private static string[] AddedContainers(HashSet<string> before)
+    {
+        try
+        {
+            return [.. WslcInventory.Containers().Except(before)];
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or TimeoutException or IOException
+            or System.ComponentModel.Win32Exception)
+        {
+            return [];
+        }
+    }
+
     /// <summary>Provisions and starts a role, then creates an empty in-guest <c>/workspace</c> owned by <paramref name="workspaceOwner"/>.</summary>
     public static async Task<MxcExecutor> ProvisionAsync(
         PreparedImage image, NetworkPolicy network, CancellationToken cancellationToken, string workspaceOwner = "1000:1000",
@@ -443,6 +458,7 @@ public sealed class MxcExecutor : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         // The one container that appears across provisioning is this role's, known before any fallible setup step.
         var before = ledger is null ? null : await Task.Run(WslcInventory.Containers, CancellationToken.None);
+        cancellationToken.ThrowIfCancellationRequested();
         ledger?.Start(role);
         ContainerId provisioned;
         try
@@ -463,7 +479,7 @@ public sealed class MxcExecutor : IDisposable
         var executor = new MxcExecutor(provisioned, ledger, role);
         try
         {
-            if (before is not null && WslcInventory.Containers().Except(before).ToArray() is [var added])
+            if (before is not null && AddedContainers(before) is [var added])
             {
                 executor._container = added;
                 ledger!.Identify(role, $"executor {executor.Id.Value} {added}");
@@ -683,22 +699,48 @@ public sealed class MxcExecutor : IDisposable
         return false;
     }
 
-    /// <summary>Runs one MXC call for at most a minute; a stalled call is reported as a backend error.</summary>
+    private static readonly Lock StalledGate = new();
+    private static Task? _stalled;
+
+    /// <summary>
+    /// Runs one MXC call for at most a minute; a stalled call is reported as a backend error. While a stalled call is
+    /// still running, later calls fail at once rather than overlap it.
+    /// </summary>
     private static ErrorCode Bounded(Action action)
     {
-        var call = Task.Run(() =>
+        Task<ErrorCode> call;
+        lock (StalledGate)
         {
-            try
+            if (_stalled is { IsCompleted: false })
             {
-                action();
-                return ErrorCode.Success;
+                return ErrorCode.BackendError;
             }
-            catch (MxcException exception)
+            call = Task.Run(() =>
             {
-                return exception.Code is ErrorCode.Success ? ErrorCode.BackendError : exception.Code;
-            }
-        });
-        return call.Wait(TimeSpan.FromMinutes(1)) ? call.Result : ErrorCode.BackendError;
+                try
+                {
+                    action();
+                    return ErrorCode.Success;
+                }
+                catch (MxcException exception)
+                {
+                    return exception.Code is ErrorCode.Success ? ErrorCode.BackendError : exception.Code;
+                }
+                catch (Exception exception) when (ComparisonPreflight.IsInfrastructure(exception))
+                {
+                    return ErrorCode.BackendError;
+                }
+            });
+        }
+        if (call.Wait(TimeSpan.FromMinutes(1)))
+        {
+            return call.Result;
+        }
+        lock (StalledGate)
+        {
+            _stalled = call;
+        }
+        return ErrorCode.BackendError;
     }
 
     private async Task<CommandOutput> OutputAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken)

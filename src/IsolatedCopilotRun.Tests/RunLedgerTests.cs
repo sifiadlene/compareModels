@@ -75,6 +75,7 @@ public sealed class RunLedgerTests : IDisposable
     [InlineData("")]
     [InlineData("cm-ledger 2\nowner 1 2\n")]
     [InlineData("cm-ledger 2\nowner 1 2\nevidence e\n")]
+    [InlineData("cm-ledger 2\nowner 1 2\nrole executor executor wslc:1 c\nrole agent agent cm5-x\n")]
     [InlineData("executor\nagent\n")]
     [InlineData("cm-ledger 2\nowner x 2\nevidence e\nrole executor wslc:1 c\n")]
     public void TornOrUnknownMarkerKeepsBlocking(string content)

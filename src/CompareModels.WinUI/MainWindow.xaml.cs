@@ -300,6 +300,36 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>Loads only the chosen Run's events, off the UI thread.</summary>
+    private async void EventRun_SelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (_workflow is not { } workflow || EventRun.SelectedItem is not RunChoice choice)
+        {
+            return;
+        }
+        RunEvents.Text = "Loading…";
+        string text;
+        try
+        {
+            var events = await Task.Run(() => workflow.GetEvents(choice.Id));
+            text = events.IsEmpty ? "Not recorded."
+                : string.Join("\n", events.Select(item => $"{item.Time.ToLocalTime():HH:mm:ss} {Describe(item)}"));
+        }
+        catch (Exception exception)
+        {
+            text = $"Could not read the Run's events ({exception.GetType().Name}).";
+        }
+        if (EventRun.SelectedItem == choice)
+        {
+            RunEvents.Text = text;
+        }
+    }
+
+    private sealed record RunChoice(Guid Id, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
     private void CancelRun_Click(object sender, RoutedEventArgs args)
     {
         if (_workflow?.CancelCurrentRun() == true)
@@ -480,6 +510,7 @@ public sealed partial class MainWindow : Window
     private void HistoryChanged(object sender, SelectionChangedEventArgs args)
     {
         Diff.Text = "Not available.";
+        EventRun.ItemsSource = null;
         RunEvents.Text = "Not available.";
         ResultText.Text = "";
         if (_workflow is not { } workflow || History.SelectedItem is not HistoryItem item)
@@ -492,7 +523,6 @@ public sealed partial class MainWindow : Window
             var comparison = item.Comparison;
             var text = new StringBuilder(Describe(comparison)).Append('\n').Append(Settings(comparison.Configurations));
             var diffs = new StringBuilder();
-            var allEvents = new StringBuilder();
             var runs = workflow.GetRuns(comparison.Id).OrderBy(run => run.Sequence).ToArray();
             foreach (var run in runs)
             {
@@ -502,10 +532,6 @@ public sealed partial class MainWindow : Window
                     $"\nEvaluation: {Display(run.Evaluation?.Status)}\nCorrectness: {Display(run.Evaluation?.Correctness)}" +
                     $"\nAgent elapsed: {Display(run.Timing?.AgentElapsed)}\nCleanup: {Display(run.Cleanup)}" +
                     $"\nCandidate snapshot: {Display(run.CandidateIdentity)}");
-                var events = workflow.GetEvents(run.Id);
-                text.Append(events.IsEmpty ? "\nEvents: Not recorded." : $"\nEvents: {events.Length}, listed under Run events.");
-                allEvents.Append($"=== {RunLabel(comparison, run)} ===\n")
-                    .Append(events.IsEmpty ? "Not recorded." : string.Join("\n", events.Select(Describe))).Append("\n\n");
                 if (run.Diagnostic is { } diagnostic)
                 {
                     text.Append($"\n{diagnostic}");
@@ -559,7 +585,9 @@ public sealed partial class MainWindow : Window
             else
             {
                 Diff.Text = diffs.ToString().TrimEnd();
-                RunEvents.Text = allEvents.ToString().TrimEnd();
+                var choices = runs.Select(run => new RunChoice(run.Id, RunLabel(comparison, run))).ToArray();
+                EventRun.ItemsSource = choices;
+                EventRun.SelectedItem = choices[0];
             }
             ResultText.Text = text.ToString();
         }

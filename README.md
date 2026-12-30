@@ -87,7 +87,8 @@ prompts, arguments, or output), and each Run keeps them in history.
 "Cancel Run" ends only the active Run: its tools stop, its roles are
 released, and the next Run starts only if that release was verified.
 "Stop Comparison" ends the whole Comparison. A cancelled Run keeps its
-usage, timing, events, and session evidence but no code diff; a Run that
+usage, timing, events, and session evidence; it has no code diff unless it was
+cancelled during Evaluation, after capture. A Run that
 reaches its execution limit during a tool call likewise has no diff or
 Evaluation. "Rerun this
 Comparison" prepares a fresh Comparison from the selected one's saved Tasks,
@@ -96,7 +97,7 @@ is resumed. If the app exits while it owns MXC roles, the next check releases
 only the containers and agent sessions recorded for that exited process and
 records them under `active-mxc-roles\recovered`; a leftover whose roles were
 never identified still blocks new Runs until it is inspected. History lists
-every event of each Run under "Run events".
+every event of the Run chosen under "Run events for", loaded on demand.
 
 The initial check command
 is `python-line`: give the tracked relative `.py` path, then the expected

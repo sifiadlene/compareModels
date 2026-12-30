@@ -74,6 +74,8 @@
                         AutomationProperties.AutomationId="ComparisonRerun" />
                 <TextBlock x:Name="ResultText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                            AutomationProperties.AutomationId="ComparisonResult" />
+                <ComboBox x:Name="EventRun" Header="Run events for" SelectionChanged="EventRun_SelectionChanged"
+                          AutomationProperties.AutomationId="ComparisonEventRun" />
                 <TextBox x:Name="RunEvents" Header="Run events" Text="Not available." IsReadOnly="True"
                          AcceptsReturn="True" MaxHeight="280" ScrollViewer.VerticalScrollBarVisibility="Auto"
                          AutomationProperties.AutomationId="ComparisonRunEvents" />
