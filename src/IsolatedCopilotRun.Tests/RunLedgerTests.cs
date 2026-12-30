@@ -121,6 +121,22 @@ public sealed class RunLedgerTests : IDisposable
     }
 
     [Fact]
+    public void ReportThatCannotBeSavedKeepsTheMarkerAndEndsTheReservation()
+    {
+        var ledger = Ledger();
+        ledger.Start("executor", Executor);
+        File.WriteAllText(Path.Combine(_root, "recovered"), "not a directory");
+
+        Assert.ThrowsAny<IOException>(() => Recover(ownerAlive: false));
+        Assert.True(File.Exists(Path.Combine(_root, ledger.RunId)));
+        Assert.False(File.Exists(Path.Combine(_root, ledger.RunId + ".reserved")));
+
+        File.Delete(Path.Combine(_root, "recovered"));
+        Assert.Null(Recover(ownerAlive: false));
+        Assert.Equal([Executor, Executor], _released);
+    }
+
+    [Fact]
     public void MarkerReplacedBeforeItsOwnerExitedKeepsBlocking()
     {
         var ledger = Ledger();

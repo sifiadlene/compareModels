@@ -343,19 +343,27 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
                     blocking ??= name;
                     continue;
                 }
-                string recovered = System.IO.Directory.CreateDirectory(Path.Combine(directory, "recovered")).FullName;
-                string target = Path.Combine(recovered, name + ".json");
-                string partial = $"{target}.{Guid.NewGuid():N}.partial";
-                File.WriteAllText(partial, new JsonObject
+                // Every release returned, so the reservation ends even when saving the report fails; the marker then
+                // stays and a later check retries.
+                try
                 {
-                    ["marker"] = name,
-                    ["ownerProcess"] = owner,
-                    ["recoveredAt"] = DateTimeOffset.UtcNow,
-                    ["roles"] = released
-                }.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
-                File.Move(partial, target, overwrite: true);
-                File.Delete(marker);
-                File.Delete(marker + Reserved);
+                    string recovered = System.IO.Directory.CreateDirectory(Path.Combine(directory, "recovered")).FullName;
+                    string target = Path.Combine(recovered, name + ".json");
+                    string partial = $"{target}.{Guid.NewGuid():N}.partial";
+                    File.WriteAllText(partial, new JsonObject
+                    {
+                        ["marker"] = name,
+                        ["ownerProcess"] = owner,
+                        ["recoveredAt"] = DateTimeOffset.UtcNow,
+                        ["roles"] = released
+                    }.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                    File.Move(partial, target, overwrite: true);
+                    File.Delete(marker);
+                }
+                finally
+                {
+                    File.Delete(marker + Reserved);
+                }
             }
             return blocking;
         }
