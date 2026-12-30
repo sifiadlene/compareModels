@@ -102,7 +102,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
     /// </summary>
     public Task<Comparison> PrepareComparisonAsync(ComparisonDraft draft, Guid? savedTaskId = null,
         CancellationToken cancellationToken = default) =>
-        PrepareComparisonAsync(draft, savedTaskId, WithdrawReview(), cancellationToken);
+        PrepareComparisonAsync(draft, savedTaskId, WithdrawReview(), cancellationToken, useSavedDraft: false);
 
     /// <summary>
     /// A replacement attempt always withdraws the earlier approval, even when the replacement is refused. Installing its
@@ -116,7 +116,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
     }
 
     private async Task<Comparison> PrepareComparisonAsync(ComparisonDraft draft, Guid? savedTaskId, PendingReview preparing,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool useSavedDraft)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (preflight is null)
@@ -158,6 +158,11 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                 ? _history.ReadTask(id) ?? throw new KeyNotFoundException($"No saved Task with ID {id}.") : null;
             var included = others.Select(other => _history.ReadTask(other)
                 ?? throw new KeyNotFoundException($"No saved Task with ID {other}.")).ToArray();
+            if (useSavedDraft)
+            {
+                // A rerun uses the saved Task as it is now, read under the gate, so it cannot overwrite a newer edit.
+                draft = draft with { Task = retained!.Draft };
+            }
             var (first, configurations) = await PrepareTaskAsync(draft, savedTaskId ?? Guid.NewGuid(), retained, cancellationToken);
             List<TaskDefinition> tasks = [first];
             foreach (var other in included)
@@ -402,7 +407,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         var draft = new ComparisonDraft(tasks[0]!.Draft,
             [.. comparison.Configurations.Select(configuration => new ConfigurationDraft(configuration.Id, configuration.Strategy))],
             Repetitions: comparison.Repetitions, OtherTasks: [.. tasks.Skip(1).Select(task => task!.Id)]);
-        return PrepareComparisonAsync(draft, tasks[0]!.Id, preparing, cancellationToken);
+        return PrepareComparisonAsync(draft, tasks[0]!.Id, preparing, cancellationToken, useSavedDraft: true);
     }
 
     /// <summary>Saves human review text on a terminal Run. Pass null to clear it.</summary>

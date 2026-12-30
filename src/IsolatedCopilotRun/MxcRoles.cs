@@ -952,29 +952,30 @@ public sealed class MxcExecutor : IDisposable
     }
 
     private static readonly Lock StalledGate = new();
-    private static readonly List<Task> Stalled = [];
+    private static readonly List<(Task Call, long Started)> InFlight = [];
+    private static readonly TimeSpan CallLimit = TimeSpan.FromMinutes(1);
 
-    /// <summary>A task that ends when every timed-out native call of this process has returned, or null when none is running.</summary>
+    /// <summary>A task that ends when every in-flight native call of this process has returned, or null when none is running.</summary>
     internal static Task? PendingStalledCalls()
     {
         lock (StalledGate)
         {
-            Stalled.RemoveAll(task => task.IsCompleted);
-            return Stalled.Count == 0 ? null : Task.WhenAll(Stalled);
+            InFlight.RemoveAll(entry => entry.Call.IsCompleted);
+            return InFlight.Count == 0 ? null : Task.WhenAll(InFlight.Select(entry => entry.Call));
         }
     }
 
     /// <summary>
-    /// Runs one MXC call for at most a minute; a stalled call is reported as a backend error. While a stalled call is
-    /// still running, later calls fail at once rather than overlap it.
+    /// Runs one MXC call for at most a minute; a stalled call is reported as a backend error. Every call is registered
+    /// before it starts, and while any call has outlived its bound, later calls fail at once rather than overlap it.
     /// </summary>
     private static ErrorCode Bounded(Action action)
     {
         Task<ErrorCode> call;
         lock (StalledGate)
         {
-            Stalled.RemoveAll(task => task.IsCompleted);
-            if (Stalled.Count != 0)
+            InFlight.RemoveAll(entry => entry.Call.IsCompleted);
+            if (InFlight.Any(entry => Stopwatch.GetElapsedTime(entry.Started) >= CallLimit))
             {
                 return ErrorCode.BackendError;
             }
@@ -994,16 +995,9 @@ public sealed class MxcExecutor : IDisposable
                     return ErrorCode.BackendError;
                 }
             });
+            InFlight.Add((call, Stopwatch.GetTimestamp()));
         }
-        if (call.Wait(TimeSpan.FromMinutes(1)))
-        {
-            return call.Result;
-        }
-        lock (StalledGate)
-        {
-            Stalled.Add(call);
-        }
-        return ErrorCode.BackendError;
+        return call.Wait(CallLimit) ? call.Result : ErrorCode.BackendError;
     }
 
     private async Task<CommandOutput> OutputAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken)
