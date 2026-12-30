@@ -111,42 +111,63 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
     /// <summary>Records a role before it is provisioned, with its identity when it is already known.</summary>
     public void Start(string role, string identity = "")
     {
-        _active[role] = identity;
-        Write();
+        lock (_active)
+        {
+            _active[role] = identity;
+            Write();
+        }
     }
 
     /// <summary>Records the identity of a started role, which recovery needs to release only that resource.</summary>
     public void Identify(string role, string identity)
     {
-        _active[role] = identity;
-        Write();
+        lock (_active)
+        {
+            _active[role] = identity;
+            Write();
+        }
     }
 
     /// <summary>Records a role whose release was verified.</summary>
     public void Release(string role)
     {
-        if (_active.Remove(role) && _active.Count != 0)
+        lock (_active)
         {
-            Write();
+            if (_active.Remove(role) && _active.Count != 0)
+            {
+                Write();
+            }
         }
     }
 
-    internal bool HasUnreleasedRoles => _active.Count != 0;
+    internal bool HasUnreleasedRoles
+    {
+        get
+        {
+            lock (_active)
+            {
+                return _active.Count != 0;
+            }
+        }
+    }
 
     /// <summary>Removes the marker when every started role was released; otherwise keeps it and returns false.</summary>
     public bool Close()
     {
-        if (HasUnreleasedRoles)
+        lock (_active)
         {
-            return false;
-        }
+            if (_active.Count != 0)
+            {
+                return false;
+            }
 
-        if (File.Exists(Marker))
-        {
-            File.Delete(Marker);
-        }
+            if (File.Exists(Marker))
+            {
+                File.Delete(Marker);
+            }
 
-        return true;
+            return true;
+        }
     }
 
     private void Write()
@@ -439,6 +460,39 @@ public sealed class MxcExecutor : IDisposable
     /// <summary>True once an exec failed or was cancelled, after which MXC may have destroyed the role.</summary>
     internal bool IsLost => _lost;
 
+    /// <summary>
+    /// Owns a container whose provisioning finished after its caller stopped waiting: it is identified, released, and the
+    /// ledger closed when that leaves no role. Anything unverified keeps the role recorded, so later Runs stay blocked.
+    /// </summary>
+    private static void ReleaseLate(Task<ContainerId> provisioning, HashSet<string>? before, RunLedger? ledger, string role)
+    {
+        try
+        {
+            if (!provisioning.IsCompletedSuccessfully)
+            {
+                if (before is not null && WslcInventory.Containers().SetEquals(before))
+                {
+                    ledger!.Release(role);
+                    ledger.Close();
+                }
+                return;
+            }
+            var executor = new MxcExecutor(provisioning.Result, ledger, role);
+            if (before is not null && AddedContainers(before) is [var added])
+            {
+                executor._container = added;
+                ledger!.Identify(role, $"executor {executor.Id.Value} {added}");
+            }
+            executor.Dispose();
+            ledger?.Close();
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or TimeoutException or IOException
+            or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            // The role stays recorded and blocking.
+        }
+    }
+
     /// <summary>Containers added since <paramref name="before"/>; an unreadable inventory leaves identification to the hostname probe.</summary>
     private static string[] AddedContainers(HashSet<string> before)
     {
@@ -464,15 +518,22 @@ public sealed class MxcExecutor : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         ledger?.Start(role);
         ContainerId provisioned;
+        // Provisioning cannot be interrupted, so a caller that stops waiting hands the late container to ReleaseLate.
+        var provisioning = Task.Run(() => MxcLifecycle.ProvisionContainer(new WslcProvisionRequest
+        {
+            Image = image.Tag,
+            ImageTarPath = image.TarPath,
+            Network = network,
+        }).ContainerId, CancellationToken.None);
         try
         {
-            // Provisioning cannot be interrupted; cancellation is honored once its container can be released.
-            provisioned = (await Task.Run(() => MxcLifecycle.ProvisionContainer(new WslcProvisionRequest
-            {
-                Image = image.Tag,
-                ImageTarPath = image.TarPath,
-                Network = network,
-            }), CancellationToken.None)).ContainerId;
+            provisioned = await provisioning.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            _ = provisioning.ContinueWith(late => ReleaseLate(late, before, ledger, role), CancellationToken.None,
+                TaskContinuationOptions.None, TaskScheduler.Default);
+            throw;
         }
         catch (Exception) when (before is not null && WslcInventory.Containers().SetEquals(before))
         {
@@ -660,7 +721,8 @@ public sealed class MxcExecutor : IDisposable
 
     internal readonly record struct ReleaseResult(bool Stopped, bool Deprovisioned, bool Gone, bool Absent)
     {
-        public bool Verified => Stopped && Deprovisioned && Gone && Absent;
+        // Stop fails for a container that never started; independent absence after deprovisioning is the proof of release.
+        public bool Verified => Deprovisioned && Gone && Absent;
     }
 
     /// <summary>Releases a provisioned sandbox by its MXC and WSLc identities; every step is bounded.</summary>
@@ -703,7 +765,7 @@ public sealed class MxcExecutor : IDisposable
     }
 
     private static readonly Lock StalledGate = new();
-    private static Task? _stalled;
+    private static readonly List<Task> Stalled = [];
 
     /// <summary>
     /// Runs one MXC call for at most a minute; a stalled call is reported as a backend error. While a stalled call is
@@ -714,7 +776,8 @@ public sealed class MxcExecutor : IDisposable
         Task<ErrorCode> call;
         lock (StalledGate)
         {
-            if (_stalled is { IsCompleted: false })
+            Stalled.RemoveAll(task => task.IsCompleted);
+            if (Stalled.Count != 0)
             {
                 return ErrorCode.BackendError;
             }
@@ -741,7 +804,7 @@ public sealed class MxcExecutor : IDisposable
         }
         lock (StalledGate)
         {
-            _stalled = call;
+            Stalled.Add(call);
         }
         return ErrorCode.BackendError;
     }

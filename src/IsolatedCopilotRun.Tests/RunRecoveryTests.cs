@@ -114,6 +114,39 @@ public sealed class RunRecoveryTests(ITestOutputHelper output) : IDisposable
     }
 
     [WslFact]
+    public async Task CancellingDuringProvisioningReleasesTheLateContainer()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        var token = timeout.Token;
+        var image = await ImageAsync(token);
+        var before = WslcInventory.Containers();
+        var ledger = new RunLedger($"cm5-test-{Guid.NewGuid():N}", Path.Combine(_root, "evidence"), _root);
+        string marker = Path.Combine(_root, ledger.RunId);
+        using var cancel = new CancellationTokenSource();
+        var cancelOnStart = Task.Run(async () =>
+        {
+            while (!File.Exists(marker))
+            {
+                await Task.Delay(10, token);
+            }
+            cancel.Cancel();
+        }, token);
+
+        var stopped = Stopwatch.StartNew();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            MxcExecutor.ProvisionAsync(image, MxcRoles.DeniedNetwork, cancel.Token, ledger: ledger));
+        output.WriteLine($"Provisioning stopped waiting after {stopped.Elapsed}.");
+        await cancelOnStart;
+        while (!ledger.Close())
+        {
+            await Task.Delay(500, token);
+        }
+        output.WriteLine($"Late container released after {stopped.Elapsed}.");
+        Assert.False(File.Exists(marker));
+        Assert.Empty(WslcInventory.Containers().Except(before));
+    }
+
+    [WslFact]
     public async Task AgentSessionIsListedWhileRunningAndAbsentAfterRelease()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));

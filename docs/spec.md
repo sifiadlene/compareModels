@@ -767,7 +767,14 @@ role's executor container or agent session. An executor is identified as the
 single container that appears in the MXC daemon sessions across its
 provisioning, before any fallible setup step, and its hostname must then match
 that identity; a provisioning failure that added no container is released at
-once. A later check releases only those recorded resources of an owner that
+once. A Run cancelled while provisioning is still in flight stops waiting at
+once; the container that provisioning creates later is identified, released,
+and its ledger closed, or the role stays recorded and keeps blocking. Release
+is verified by deprovisioning, MXC reporting `NotProvisioned`, and independent
+absence from the WSLc inventory; a stop that fails because the container never
+started does not count against it (measured: such a stop returns "is not
+running" while the other three checks pass). A later check releases only those
+recorded resources of an owner that
 has exited: it terminates a still-listed `cm5-` agent session before checking
 its absence and accepts a WSLc inventory only in its known format. It writes
 the result under `active-mxc-roles\recovered`. A leftover whose owner is
