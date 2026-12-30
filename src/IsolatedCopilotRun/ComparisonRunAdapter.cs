@@ -20,6 +20,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
         using var toolStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (!TaskLimits.IsSupportedRunTimeout(request.Timeout))
             {
                 throw new ComparisonBlockedException("The Run's execution limit is outside the supported range.");
@@ -70,7 +71,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
             {
                 throw new RunInfrastructureException("The approved Run did not reach submission.", CleanupStatus.Verified);
             }
-            return (usage?.WithTelemetry(agent) ?? agent) with
+            return WithTelemetry(agent) with
             {
                 Cleanup = CleanupStatus.Verified,
                 Artifacts = artifacts,

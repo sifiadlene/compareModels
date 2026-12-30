@@ -90,6 +90,22 @@ public sealed class SdkUsageEvidenceTests : IDisposable
         Assert.Equal(2, File.ReadAllLines(Path.Combine(_root, "comparison-usage.jsonl")).Length);
     }
 
+    [Theory]
+    [InlineData(true, ComparisonCore.RunOutcome.Cancelled)]
+    [InlineData(false, ComparisonCore.RunOutcome.Error)]
+    public async Task RunStoppedBeforeAdmissionDoesNotInventTelemetry(bool cancelled, ComparisonCore.RunOutcome expected)
+    {
+        var adapter = new ComparisonRunAdapter(new ComparisonPreflight());
+        var request = new ComparisonCore.ExecutionRequest(Guid.NewGuid(), "commit", "prompt", "environment",
+            TimeSpan.FromMinutes(1), ComparisonPreflight.Effective("config", new(ComparisonCore.ModelStrategyKind.Fixed, "fixed")));
+        var result = await adapter.ExecuteAsync(request, new CancellationToken(cancelled));
+
+        Assert.Equal(expected, result.Outcome);
+        Assert.Null(result.Usage);
+        Assert.Null(result.RuntimeUsage);
+        Assert.Null(result.Timing);
+    }
+
     [Fact]
     public void ComparisonCallbackReportsIndependentTimingWithoutInventingMultiCallLatency()
     {
