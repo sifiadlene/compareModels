@@ -109,24 +109,36 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
     public static string? FindLeftover() => RecoverLeftovers(Directory, ReleaseRecorded, IsOwnerAlive);
 
     /// <summary>Records a role before it is provisioned, with its identity when it is already known.</summary>
-    public void Start(string role, string identity = "")
+    public void Start(string role, string identity = "") => Record(role, identity);
+
+    /// <summary>Records a role and rewrites the marker; a failed write leaves the in-memory record as it was.</summary>
+    private void Record(string role, string identity)
     {
         lock (_active)
         {
+            bool had = _active.TryGetValue(role, out var previous);
             _active[role] = identity;
-            Write();
+            try
+            {
+                Write();
+            }
+            catch
+            {
+                if (had)
+                {
+                    _active[role] = previous!;
+                }
+                else
+                {
+                    _active.Remove(role);
+                }
+                throw;
+            }
         }
     }
 
     /// <summary>Records the identity of a started role, which recovery needs to release only that resource.</summary>
-    public void Identify(string role, string identity)
-    {
-        lock (_active)
-        {
-            _active[role] = identity;
-            Write();
-        }
-    }
+    public void Identify(string role, string identity) => Record(role, identity);
 
     /// <summary>Records a role whose release was verified.</summary>
     public void Release(string role)
@@ -213,6 +225,7 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
             Format, $"owner {Environment.ProcessId} {self.StartTime.ToUniversalTime().Ticks}", $"evidence {evidence}"
         };
         lines.AddRange(_active.Select(role => $"role {role.Key} {role.Value}".TrimEnd()));
+        lines.Add(End);
         string partial = $"{Marker}.{Guid.NewGuid():N}.partial";
         File.WriteAllText(partial, string.Join('\n', lines) + "\n");
         if (File.Exists(Marker))
@@ -256,7 +269,7 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
         if (serial is null)
         {
             // Another process is recovering or claiming roles and did not finish in time; fail closed.
-            return "recovery.lock";
+            throw new TimeoutException("MXC role recovery is busy in another process. Wait and try again.");
         }
         {
             string? blocking = null;
@@ -282,8 +295,9 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
                     blocking ??= name;
                     continue;
                 }
-                var roles = lines.Skip(3).Select(line => line.Split(' ', 3)).ToArray();
-                if (lines.Length < 3 || lines[0] != Format || lines[1].Split(' ') is not ["owner", var pid, var started]
+                // The end line proves the record is complete, so truncation at a role boundary keeps blocking.
+                var roles = lines.Skip(3).SkipLast(1).Select(line => line.Split(' ', 3)).ToArray();
+                if (lines.Length < 5 || lines[^1] != End || lines[0] != Format || lines[1].Split(' ') is not ["owner", var pid, var started]
                     || !lines[2].StartsWith("evidence ", StringComparison.Ordinal)
                     || !int.TryParse(pid, out int owner) || !long.TryParse(started, out long ticks)
                     || roles.Length == 0 || roles.Any(role => role is not ["role", _, { Length: > 0 } identity]
@@ -362,11 +376,12 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
     }
 
     private const string Reserved = ".reserved";
+    private const string End = "end";
 
     /// <summary>A torn record is refused: an executor needs its MXC ID and full hex container, an agent its own session name.</summary>
     private static bool IsCompleteIdentity(string marker, string identity) =>
         Regex.IsMatch(identity, @"\Aexecutor wslc:\S+ [0-9a-f]{12,64}\z")
-        || Regex.IsMatch(identity, $@"\Aagent {Regex.Escape(marker)}-[a-z]+\z");
+        || Regex.IsMatch(identity, $@"\Aagent {Regex.Escape(marker)}-(agent|token)\z");
 
     /// <summary>The file's lines, or null when it is missing or cannot be read.</summary>
     private static string[]? ReadLines(string path)

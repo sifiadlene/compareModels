@@ -64,7 +64,7 @@ public sealed class RunLedgerTests : IDisposable
         Ledger("cm5-comparison-a").Start("executor", Executor);
         // Left by another, exited process.
         File.WriteAllText(Path.Combine(_root, "cm5-comparison-b"),
-            "cm-ledger 2\nowner 1 2\nevidence e\nrole agent agent cm5-comparison-b-agent\n");
+            "cm-ledger 2\nowner 1 2\nevidence e\nrole agent agent cm5-comparison-b-agent\nend\n");
 
         Assert.Equal("cm5-comparison-a", Recover(ownerAlive: false, identity => identity != Executor));
 
@@ -78,8 +78,10 @@ public sealed class RunLedgerTests : IDisposable
     {
         Ledger("cm5-comparison-a").Start("executor");
 
-        Assert.Throws<InvalidOperationException>(() => Ledger("cm5-comparison-b").Start("executor"));
+        var refused = Ledger("cm5-comparison-b");
+        Assert.Throws<InvalidOperationException>(() => refused.Start("executor"));
         Assert.False(File.Exists(Path.Combine(_root, "cm5-comparison-b")));
+        Assert.True(refused.Close());
     }
 
     [Fact]
@@ -143,7 +145,9 @@ public sealed class RunLedgerTests : IDisposable
     [InlineData("cm-ledger 2\nowner 1 2\nevidence e\n")]
     [InlineData("cm-ledger 2\nowner 1 2\nrole executor executor wslc:1 c\nrole agent agent cm5-x\n")]
     [InlineData("executor\nagent\n")]
-    [InlineData("cm-ledger 2\nowner 1 2\nevidence e\nrole agent agent cm5-\n")]
+    [InlineData("cm-ledger 2\nowner 1 2\nevidence e\nrole agent agent cm5-\nend\n")]
+    [InlineData("cm-ledger 2\nowner 1 2\nevidence e\nrole agent agent cm5-torn-agen\nend\n")]
+    [InlineData("cm-ledger 2\nowner 1 2\nevidence e\nrole executor executor wslc:1 0123456789ab\n")]
     [InlineData("cm-ledger 2\nowner 1 2\nevidence e\nrole executor executor wslc:1 0123\n")]
     [InlineData("cm-ledger 2\nowner x 2\nevidence e\nrole executor wslc:1 c\n")]
     public void TornOrUnknownMarkerKeepsBlocking(string content)
