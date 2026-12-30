@@ -230,16 +230,9 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
         {
             return null;
         }
-        using var serial = new Mutex(false, @"Local\compareModels-mxc-role-ledger");
-        try
-        {
-            serial.WaitOne();
-        }
-        catch (AbandonedMutexException)
-        {
-            // The previous holder exited; the ledger files themselves are rewritten atomically.
-        }
-        try
+        // A lock file in the shared ledger directory serializes recovery across processes and Windows sessions; the OS
+        // releases it when its holder exits.
+        using var serial = AcquireRecoveryLock(directory);
         {
             string? blocking = null;
             foreach (string marker in System.IO.Directory.EnumerateFiles(directory, "cm5-*").Order(StringComparer.Ordinal))
@@ -249,10 +242,12 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
                 {
                     continue;
                 }
-                // Another process whose native release of this marker's roles is still running owns it until that ends.
-                if (ReadLines(marker + Reserved) is [var reservation] && reservation.Split(' ') is ["owner", var rpid, var rstarted]
-                    && int.TryParse(rpid, out int reserver) && long.TryParse(rstarted, out long rticks)
-                    && isOwnerAlive(reserver, rticks))
+                // Another process whose native release of this marker's roles is still running owns it until that ends; a
+                // reservation that cannot be read or parsed blocks too.
+                if (File.Exists(marker + Reserved)
+                    && !(ReadLines(marker + Reserved) is [var reservation] && reservation.Split(' ') is ["owner", var rpid, var rstarted]
+                        && int.TryParse(rpid, out int reserver) && long.TryParse(rstarted, out long rticks)
+                        && !isOwnerAlive(reserver, rticks)))
                 {
                     blocking ??= name;
                     continue;
@@ -312,12 +307,25 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
                 }.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
                 File.Move(partial, target, overwrite: true);
                 File.Delete(marker);
+                File.Delete(marker + Reserved);
             }
             return blocking;
         }
-        finally
+    }
+
+    private static FileStream AcquireRecoveryLock(string directory)
+    {
+        string path = Path.Combine(directory, "recovery.lock");
+        while (true)
         {
-            serial.ReleaseMutex();
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                Thread.Sleep(100);
+            }
         }
     }
 
@@ -619,8 +627,9 @@ public sealed class MxcExecutor : IDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            ledger?.Track(provisioning.ContinueWith(late => ReleaseLate(late, before, ledger, role), CancellationToken.None,
-                TaskContinuationOptions.None, TaskScheduler.Default));
+            var late = provisioning.ContinueWith(late => ReleaseLate(late, before, ledger, role), CancellationToken.None,
+                TaskContinuationOptions.None, TaskScheduler.Default);
+            ledger?.Track(late);
             throw;
         }
         catch (Exception) when (before is not null && WslcInventory.Containers().SetEquals(before))

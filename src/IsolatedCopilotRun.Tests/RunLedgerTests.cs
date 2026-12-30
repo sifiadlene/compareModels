@@ -109,6 +109,21 @@ public sealed class RunLedgerTests : IDisposable
 
         Assert.Null(Recover(ownerAlive: false));
         Assert.Equal([Executor], _released);
+        Assert.False(File.Exists(Path.Combine(_root, ledger.RunId + ".reserved")));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("owner x 8\n")]
+    [InlineData("owner 7\n")]
+    public void UnreadableReservationKeepsBlocking(string content)
+    {
+        var ledger = Ledger();
+        ledger.Start("executor", Executor);
+        File.WriteAllText(Path.Combine(_root, ledger.RunId + ".reserved"), content);
+
+        Assert.Equal(ledger.RunId, Recover(ownerAlive: false));
+        Assert.Empty(_released);
     }
 
     [Theory]

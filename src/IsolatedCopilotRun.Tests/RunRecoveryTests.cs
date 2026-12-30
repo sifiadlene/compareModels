@@ -221,7 +221,7 @@ public sealed class RunRecoveryTests(ITestOutputHelper output) : IDisposable
         }
         var roles = File.ReadAllLines(Path.Combine(_root, "child", "roles.txt"));
         string container = roles[0], session = roles[1];
-        string marker = Assert.Single(Directory.GetFiles(_root));
+        string marker = Assert.Single(Directory.GetFiles(_root, "cm5-*"));
         output.WriteLine(File.ReadAllText(marker));
         Assert.False(WslcInventory.ContainerAbsent(container));
         output.WriteLine($"Agent session listed after its creator exited: {!WslcInventory.SessionAbsent(session)}");

@@ -1363,6 +1363,23 @@ public sealed class ComparisonWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task RefusedRerunWithdrawsThePendingReview()
+    {
+        int dispatches = 0;
+        using var workflow = new ComparisonWorkflow(_history, new Executor((_, _) =>
+        {
+            dispatches++;
+            return Task.FromResult(new ExecutionResult(RunOutcome.Error, Cleanup: CleanupStatus.Verified));
+        }), NoEvaluation, new Preflight(Prepare));
+        var pending = await workflow.PrepareComparisonAsync(Draft);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => workflow.PrepareRerunAsync(Guid.NewGuid()));
+
+        await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.ExecuteAsync(pending.Id, 1));
+        Assert.Equal(0, dispatches);
+    }
+
+    [Fact]
     public async Task UnpreparedComparisonCannotBeRerun()
     {
         using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);

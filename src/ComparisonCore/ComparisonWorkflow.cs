@@ -100,14 +100,25 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
     /// state. Each Task and its preparation result are saved even when the Comparison is refused. Pass
     /// <paramref name="savedTaskId"/> to prepare a reopened Task again; its retained image digest is kept.
     /// </summary>
-    public async Task<Comparison> PrepareComparisonAsync(ComparisonDraft draft, Guid? savedTaskId = null,
-        CancellationToken cancellationToken = default)
+    public Task<Comparison> PrepareComparisonAsync(ComparisonDraft draft, Guid? savedTaskId = null,
+        CancellationToken cancellationToken = default) =>
+        PrepareComparisonAsync(draft, savedTaskId, WithdrawReview(), cancellationToken);
+
+    /// <summary>
+    /// A replacement attempt always withdraws the earlier approval, even when the replacement is refused. Installing its
+    /// token before waiting lets a discard while this attempt is queued withdraw it too.
+    /// </summary>
+    private PendingReview WithdrawReview()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        // A replacement attempt always withdraws the earlier approval, even when the replacement is refused. Installing
-        // its token before waiting lets a discard while this attempt is queued withdraw it too.
         var preparing = new PendingReview();
         Interlocked.Exchange(ref _pendingReview, preparing);
+        return preparing;
+    }
+
+    private async Task<Comparison> PrepareComparisonAsync(ComparisonDraft draft, Guid? savedTaskId, PendingReview preparing,
+        CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         if (preflight is null)
         {
             throw new ComparisonBlockedException("Comparison preflight is not configured.");
@@ -371,6 +382,8 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
     public Task<Comparison> PrepareRerunAsync(Guid comparisonId, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        // Like a replacement, a rerun request withdraws the pending review even when it is refused.
+        var preparing = WithdrawReview();
         var comparison = _history.ReadComparison(comparisonId);
         if (!comparison.RequiresPreflight)
         {
@@ -389,7 +402,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         var draft = new ComparisonDraft(tasks[0]!.Draft,
             [.. comparison.Configurations.Select(configuration => new ConfigurationDraft(configuration.Id, configuration.Strategy))],
             Repetitions: comparison.Repetitions, OtherTasks: [.. tasks.Skip(1).Select(task => task!.Id)]);
-        return PrepareComparisonAsync(draft, tasks[0]!.Id, cancellationToken);
+        return PrepareComparisonAsync(draft, tasks[0]!.Id, preparing, cancellationToken);
     }
 
     /// <summary>Saves human review text on a terminal Run. Pass null to clear it.</summary>
