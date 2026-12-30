@@ -88,14 +88,14 @@ internal static class ProtectedLineEvaluation
             }
             scriptStarted = true;
             var result = await RunPythonAsync(evaluator, remaining, token, "-c", RunScript, "/workspace/" + script);
+            if (result.Status == "invalid-utf8")
+            {
+                return new(check.Id, 1, Diagnostic: "The acceptance command's output was not valid UTF-8.");
+            }
             if (result.Status != "completed")
             {
-                return new(check.Id, baseline ? null : 1, Diagnostic: result.Status switch
-                {
-                    "timeout" => "The acceptance command timed out.",
-                    "invalid-utf8" => "The acceptance command's output was not valid UTF-8.",
-                    _ => "The acceptance command did not produce bounded output."
-                });
+                return new(check.Id, baseline ? null : 1, Diagnostic: result.Status == "timeout"
+                    ? "The acceptance command timed out." : "The acceptance command did not produce bounded output.");
             }
             bool passed = result.ExitCode == 0 && result.Output == string.Join('\n', check.Arguments.Skip(1)) + "\n";
             string? junit = check.Command == StructuredCommand ? ScoreLines(check, result) : null;

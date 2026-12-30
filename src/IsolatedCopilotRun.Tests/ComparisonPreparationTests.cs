@@ -296,6 +296,11 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         Assert.Equal(1, result.ExitCode);
         Assert.Contains("not valid UTF-8", result.Diagnostic);
         Assert.Null(result.JUnitXml);
+
+        var baseline = await ProtectedLineEvaluation.EvaluateAsync(image, candidate, candidate.GetIdentity(), check, token, baseline: true);
+
+        Assert.Equal(1, baseline.ExitCode);
+        Assert.Contains("not valid UTF-8", baseline.Diagnostic);
     }
 
     [WslFact]
