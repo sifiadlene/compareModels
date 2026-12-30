@@ -376,7 +376,12 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         {
             throw new ComparisonBlockedException("Only a prepared Comparison can be rerun. Create a new Comparison instead.");
         }
-        var tasks = comparison.Tasks.Select(task => Guid.TryParse(task.Id, out var id) ? _history.ReadTask(id) : null).ToArray();
+        if (comparison.Tasks.Any(task => !Guid.TryParse(task.Id, out _)))
+        {
+            throw new ComparisonBlockedException("This Comparison predates saved Task links, so it cannot be rerun. "
+                + "Reopen its saved Task and prepare a new Comparison instead.");
+        }
+        var tasks = comparison.Tasks.Select(task => _history.ReadTask(Guid.Parse(task.Id))).ToArray();
         if (tasks.Any(task => task is null))
         {
             throw new ComparisonBlockedException("A Task of this Comparison is no longer saved, so it cannot be rerun.");
