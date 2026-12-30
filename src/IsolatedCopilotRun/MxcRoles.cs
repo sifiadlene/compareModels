@@ -575,6 +575,12 @@ public sealed class MxcExecutor : IDisposable
         {
             try
             {
+                // One more cancellation-independent inventory read; without an identity the role keeps blocking.
+                if (executor._container is null && before is not null && AddedContainers(before) is [var late])
+                {
+                    executor._container = late;
+                    ledger!.Identify(role, $"executor {executor.Id.Value} {late}");
+                }
                 executor.Dispose();
             }
             catch (InvalidOperationException release)
@@ -951,14 +957,35 @@ public sealed class MxcAgent : IAsyncDisposable
     {
         Directory.CreateDirectory(storage);
         ledger?.Start(role, $"agent {name}");
-        var process = await MxcContainer.SpawnAsync(new ContainerRequest(MxcRoles.Command(["/bin/bash", "-c", Script.ReplaceLineEndings("\n"), "agent",
-            secrets.Count > 1 ? "auth" : "none", probe.ReplaceLineEndings("\n")]))
+        MxcProcess process;
+        try
         {
-            Containment = new Containment.Wslc { Image = image.Tag, ImageTarPath = image.TarPath, StoragePath = storage },
-            ContainerName = name,
-            Network = network,
-            TimeoutMs = (uint)lifetime.TotalMilliseconds,
-        }, cancellationToken: cancellationToken);
+            process = await MxcContainer.SpawnAsync(new ContainerRequest(MxcRoles.Command(["/bin/bash", "-c", Script.ReplaceLineEndings("\n"), "agent",
+                secrets.Count > 1 ? "auth" : "none", probe.ReplaceLineEndings("\n")]))
+            {
+                Containment = new Containment.Wslc { Image = image.Tag, ImageTarPath = image.TarPath, StoragePath = storage },
+                ContainerName = name,
+                Network = network,
+                TimeoutMs = (uint)lifetime.TotalMilliseconds,
+            }, cancellationToken: cancellationToken);
+        }
+        catch (Exception exception) when (ledger is not null)
+        {
+            // A spawn that failed may still have created the session; the role is released only once it is absent.
+            try
+            {
+                if (WslcInventory.TerminateSession(name) && WslcInventory.SessionAbsent(name))
+                {
+                    ledger.Release(role);
+                }
+            }
+            catch (Exception release) when (release is InvalidOperationException or TimeoutException or IOException
+                or System.ComponentModel.Win32Exception)
+            {
+                exception.Data[MxcRoles.ReleaseFailureKey] = release.Message;
+            }
+            throw;
+        }
         var agent = new MxcAgent(process, ledger, role, name);
         try
         {

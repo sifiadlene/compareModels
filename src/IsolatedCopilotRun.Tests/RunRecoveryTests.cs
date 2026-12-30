@@ -164,6 +164,23 @@ public sealed class RunRecoveryTests(ITestOutputHelper output) : IDisposable
     }
 
     [WslFact]
+    public async Task AgentWhoseSpawnFailsIsReleasedOnceItsSessionIsAbsent()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        var image = await SdkRuntimeGate.PrepareImageAsync(Path.Combine(_root, "image"), timeout.Token);
+        var ledger = new RunLedger($"cm5-test-{Guid.NewGuid():N}", Path.Combine(_root, "evidence"), _root);
+        string session = $"{ledger.RunId}-agent";
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => MxcAgent.StartAsync(image, MxcRoles.DeniedNetwork, session,
+            Path.Combine(_root, "storage"), [Guid.NewGuid().ToString("N")], TimeSpan.FromMinutes(5), cancelled.Token, ledger: ledger));
+
+        Assert.True(WslcInventory.SessionAbsent(session));
+        Assert.True(ledger.Close());
+    }
+
+    [WslFact]
     public async Task RolesLeftByAnExitedProcessAreRecoveredByTheNextOne()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(15));
