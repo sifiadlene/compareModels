@@ -212,6 +212,24 @@ public sealed class ComparisonWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task FailureAfterCancellationStillEndsTheCurrentRun()
+    {
+        using var cancellation = new CancellationTokenSource();
+        using var workflow = new ComparisonWorkflow(_history, new Executor((_, _) =>
+        {
+            cancellation.Cancel();
+            throw new IOException("The executor failed while cancelling.");
+        }), NoEvaluation);
+        var comparison = workflow.CreateComparison([NewTask("t")], [Config("a"), Config("b")], repetitions: 1);
+
+        await Assert.ThrowsAsync<IOException>(() => workflow.ExecuteAsync(comparison.Id, 2, cancellation.Token));
+
+        var runs = workflow.GetRuns(comparison.Id);
+        Assert.Equal([RunOutcome.Interrupted, RunOutcome.Error], runs.Select(run => run.Outcome));
+        Assert.Contains("Not started", runs[1].Diagnostic);
+    }
+
+    [Fact]
     public async Task RestartRecordsScheduledRunsThatAStoppedAppNeverReached()
     {
         Guid id;

@@ -592,7 +592,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             });
             return exception.Cleanup ?? (prepared ? CleanupStatus.Unverified : null);
         }
-        catch (Exception) when (!token.IsCancellationRequested)
+        catch (Exception)
         {
             // An unexpected failure ends this attempt now rather than leaving it running until restart.
             _history.Save(run with
