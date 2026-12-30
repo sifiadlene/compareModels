@@ -74,6 +74,9 @@
                         AutomationProperties.AutomationId="ComparisonRerun" />
                 <TextBlock x:Name="ResultText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                            AutomationProperties.AutomationId="ComparisonResult" />
+                <TextBox x:Name="RunEvents" Header="Run events" Text="Not available." IsReadOnly="True"
+                         AcceptsReturn="True" MaxHeight="280" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         AutomationProperties.AutomationId="ComparisonRunEvents" />
                 <TextBox x:Name="Diff" Header="Code diff (untrusted text)" Text="Not available." IsReadOnly="True"
                          AcceptsReturn="True" MaxHeight="280" ScrollViewer.VerticalScrollBarVisibility="Auto"
                          AutomationProperties.AutomationId="ComparisonDiff" />

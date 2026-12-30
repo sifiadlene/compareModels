@@ -662,6 +662,12 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                         new(run.Id, task, patch, execution.CandidateIdentity, execution.CandidateArchive), token);
                     run = run with { Evaluation = EvaluationResult.FromReports(task.Checks, reports), Cleanup = priorCleanup };
                 }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    // A cancelled evaluator has verified its release; an unverified one reports it as an infrastructure failure.
+                    run = run with { Cleanup = priorCleanup };
+                    throw;
+                }
                 catch (RunInfrastructureException exception)
                 {
                     run = run with { Evaluation = new([], exception.Message), Cleanup = exception.Cleanup ?? priorCleanup };

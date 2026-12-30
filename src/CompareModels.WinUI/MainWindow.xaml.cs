@@ -475,6 +475,7 @@ public sealed partial class MainWindow : Window
     private void HistoryChanged(object sender, SelectionChangedEventArgs args)
     {
         Diff.Text = "Not available.";
+        RunEvents.Text = "Not available.";
         ResultText.Text = "";
         if (_workflow is not { } workflow || History.SelectedItem is not HistoryItem item)
         {
@@ -486,6 +487,7 @@ public sealed partial class MainWindow : Window
             var comparison = item.Comparison;
             var text = new StringBuilder(Describe(comparison)).Append('\n').Append(Settings(comparison.Configurations));
             var diffs = new StringBuilder();
+            var allEvents = new StringBuilder();
             var runs = workflow.GetRuns(comparison.Id).OrderBy(run => run.Sequence).ToArray();
             foreach (var run in runs)
             {
@@ -496,8 +498,9 @@ public sealed partial class MainWindow : Window
                     $"\nAgent elapsed: {Display(run.Timing?.AgentElapsed)}\nCleanup: {Display(run.Cleanup)}" +
                     $"\nCandidate snapshot: {Display(run.CandidateIdentity)}");
                 var events = workflow.GetEvents(run.Id);
-                text.Append(events.IsEmpty ? "\nEvents: Not recorded."
-                    : $"\nEvents ({events.Length}): {string.Join(", ", events.Take(40).Select(Describe))}{(events.Length > 40 ? ", …" : "")}");
+                text.Append(events.IsEmpty ? "\nEvents: Not recorded." : $"\nEvents: {events.Length}, listed under Run events.");
+                allEvents.Append($"=== {RunLabel(comparison, run)} ===\n")
+                    .Append(events.IsEmpty ? "Not recorded." : string.Join("\n", events.Select(Describe))).Append("\n\n");
                 if (run.Diagnostic is { } diagnostic)
                 {
                     text.Append($"\n{diagnostic}");
@@ -551,6 +554,7 @@ public sealed partial class MainWindow : Window
             else
             {
                 Diff.Text = diffs.ToString().TrimEnd();
+                RunEvents.Text = allEvents.ToString().TrimEnd();
             }
             ResultText.Text = text.ToString();
         }

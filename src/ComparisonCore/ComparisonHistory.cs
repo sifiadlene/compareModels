@@ -209,7 +209,10 @@ internal sealed class ComparisonHistory : IDisposable
     {
         try
         {
-            return File.ReadAllText(path);
+            // Events are appended while a Run is active; reading must not block or be blocked by that writer.
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd();
         }
         catch (FileNotFoundException)
         {

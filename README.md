@@ -91,9 +91,10 @@ usage, timing, events, and session evidence but no code diff. "Rerun this
 Comparison" prepares a fresh Comparison from the selected one's saved Tasks,
 Configurations, and repetitions and shows the same approval dialog; nothing
 is resumed. If the app exits while it owns MXC roles, the next check releases
-only the containers recorded for that exited process and records them under
-`active-mxc-roles\recovered`; a leftover whose roles were never identified
-still blocks new Runs until it is inspected.
+only the containers and agent sessions recorded for that exited process and
+records them under `active-mxc-roles\recovered`; a leftover whose roles were
+never identified still blocks new Runs until it is inspected. History lists
+every event of each Run under "Run events".
 
 The initial check command
 is `python-line`: give the tracked relative `.py` path, then the expected

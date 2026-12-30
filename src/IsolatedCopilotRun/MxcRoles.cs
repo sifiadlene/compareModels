@@ -197,7 +197,16 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
                 string[] lines;
                 try
                 {
-                    lines = File.ReadAllLines(marker);
+                    // Delete sharing lets a live owner replace its marker atomically while this snapshot is read.
+                    using var stream = new FileStream(marker, FileMode.Open, FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete);
+                    using var reader = new StreamReader(stream);
+                    var read = new List<string>();
+                    while (reader.ReadLine() is { } line)
+                    {
+                        read.Add(line);
+                    }
+                    lines = [.. read];
                 }
                 catch (IOException)
                 {
@@ -207,7 +216,7 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
                 var roles = lines.Skip(3).Select(line => line.Split(' ', 3)).ToArray();
                 if (lines.Length < 3 || lines[0] != Format || lines[1].Split(' ') is not ["owner", var pid, var started]
                     || !int.TryParse(pid, out int owner) || !long.TryParse(started, out long ticks)
-                    || roles.Any(role => role is not ["role", _, { Length: > 0 }])
+                    || roles.Length == 0 || roles.Any(role => role is not ["role", _, { Length: > 0 }])
                     || isOwnerAlive(owner, ticks))
                 {
                     blocking ??= name;
@@ -281,7 +290,7 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
         ["executor", var id, var container] when id.StartsWith("wslc:", StringComparison.Ordinal) =>
             MxcExecutor.Release(new ContainerId(id), container).Verified,
         ["agent", var session] when session.StartsWith("cm5-", StringComparison.Ordinal) =>
-            WslcInventory.SessionAbsent(session),
+            WslcInventory.TerminateSession(session) && WslcInventory.SessionAbsent(session),
         _ => false
     };
 }
@@ -312,13 +321,38 @@ internal static class WslcInventory
         }
     }
 
+    /// <summary>Terminates a session that is still listed; true when it was absent or termination was accepted.</summary>
+    public static bool TerminateSession(string name)
+    {
+        if (!Sessions().Contains(name))
+        {
+            return true;
+        }
+        try
+        {
+            Wslc("--session", name, "system", "session", "terminate");
+        }
+        catch (InvalidOperationException) when (!Sessions().Contains(name))
+        {
+            // It ended on its own meanwhile.
+        }
+        return true;
+    }
+
     /// <summary>True when no MXC daemon session lists a container whose ID starts with <paramref name="container"/>.</summary>
     public static bool ContainerAbsent(string container)
     {
-        if (!System.Text.RegularExpressions.Regex.IsMatch(container, @"\A[0-9a-f]{12,64}\z"))
+        if (!Regex.IsMatch(container, @"\A[0-9a-f]{12,64}\z"))
         {
             return false;
         }
+        return !Containers().Any(id => id.StartsWith(container, StringComparison.Ordinal));
+    }
+
+    /// <summary>The full IDs of every container in every MXC daemon session.</summary>
+    public static HashSet<string> Containers()
+    {
+        var containers = new HashSet<string>(StringComparer.Ordinal);
         foreach (string session in Sessions().Where(name => name.StartsWith(DaemonPrefix, StringComparison.Ordinal)))
         {
             string listed;
@@ -331,19 +365,33 @@ internal static class WslcInventory
                 // The daemon session ended while it was being read, and its containers with it.
                 continue;
             }
-            if (listed.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Any(id => id.StartsWith(container, StringComparison.Ordinal)))
+            foreach (string id in listed.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
-                return false;
+                containers.Add(Regex.IsMatch(id, @"\A[0-9a-f]{64}\z") ? id
+                    : throw new InvalidOperationException("The WSLc container inventory has an unsupported format."));
             }
         }
-        return true;
+        return containers;
     }
 
-    private static HashSet<string> Sessions() =>
-        [.. Wslc("system", "session", "list").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Skip(1).Select(line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-            .Where(columns => columns.Length >= 3 && int.TryParse(columns[0], out _)).Select(columns => columns[^1])];
+    /// <summary>Session names; any output other than the known table (which always lists the CLI's own session) is refused.</summary>
+    private static HashSet<string> Sessions()
+    {
+        var lines = Wslc("system", "session", "list")
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (lines.Length < 2 || !Regex.IsMatch(lines[0], @"\AID\s+Creator PID\s+Display Name\z"))
+        {
+            throw new InvalidOperationException("The WSLc session inventory has an unsupported format.");
+        }
+        var sessions = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string line in lines.Skip(1))
+        {
+            var match = Regex.Match(line, @"\A\d+\s+\d+\s+(\S+)\z");
+            sessions.Add(match.Success ? match.Groups[1].Value
+                : throw new InvalidOperationException("The WSLc session inventory has an unsupported format."));
+        }
+        return sessions;
+    }
 
     private static string Wslc(params string[] arguments)
     {
@@ -392,16 +440,35 @@ public sealed class MxcExecutor : IDisposable
         PreparedImage image, NetworkPolicy network, CancellationToken cancellationToken, string workspaceOwner = "1000:1000",
         RunLedger? ledger = null, string role = "executor")
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        // The one container that appears across provisioning is this role's, known before any fallible setup step.
+        var before = ledger is null ? null : await Task.Run(WslcInventory.Containers, CancellationToken.None);
         ledger?.Start(role);
-        var result = await Task.Run(() => MxcLifecycle.ProvisionContainer(new WslcProvisionRequest
-        {
-            Image = image.Tag,
-            ImageTarPath = image.TarPath,
-            Network = network,
-        }), cancellationToken);
-        var executor = new MxcExecutor(result.ContainerId, ledger, role);
+        ContainerId provisioned;
         try
         {
+            // Provisioning cannot be interrupted; cancellation is honored once its container can be released.
+            provisioned = (await Task.Run(() => MxcLifecycle.ProvisionContainer(new WslcProvisionRequest
+            {
+                Image = image.Tag,
+                ImageTarPath = image.TarPath,
+                Network = network,
+            }), CancellationToken.None)).ContainerId;
+        }
+        catch (Exception) when (before is not null && WslcInventory.Containers().SetEquals(before))
+        {
+            ledger!.Release(role);
+            throw;
+        }
+        var executor = new MxcExecutor(provisioned, ledger, role);
+        try
+        {
+            if (before is not null && WslcInventory.Containers().Except(before).ToArray() is [var added])
+            {
+                executor._container = added;
+                ledger!.Identify(role, $"executor {executor.Id.Value} {added}");
+            }
+            cancellationToken.ThrowIfCancellationRequested();
             await Task.Run(() => MxcLifecycle.StartContainer(executor.Id), cancellationToken);
             var created = await executor.ProbeAsync(
                 $"mkdir /workspace && chown {workspaceOwner} /workspace && chmod 0755 /workspace && cat /etc/hostname",
@@ -411,12 +478,16 @@ public sealed class MxcExecutor : IDisposable
                 throw new InvalidOperationException($"The role workspace could not be created: {created.Output.Trim()}");
             }
             string container = created.Output.Trim();
-            if (!Regex.IsMatch(container, @"\A[0-9a-f]{12,64}\z"))
+            if (!Regex.IsMatch(container, @"\A[0-9a-f]{12,64}\z")
+                || executor._container is { } known && !known.StartsWith(container, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException("The role's WSLc container identity could not be read.");
             }
-            executor._container = container;
-            ledger?.Identify(role, $"executor {executor.Id.Value} {container}");
+            if (executor._container is null)
+            {
+                executor._container = container;
+                ledger?.Identify(role, $"executor {executor.Id.Value} {container}");
+            }
 
             return executor;
         }

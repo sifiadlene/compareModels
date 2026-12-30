@@ -141,6 +141,8 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
         catch (Exception exception) when (exception is OperationCanceledException || ComparisonPreflight.IsInfrastructure(exception))
         {
             var timing = new RunTiming(AgentElapsed: Stopwatch.GetElapsedTime(started));
+            // Host tools stop first so an infrastructure failure cannot leave a tool running during the abort.
+            toolStop.Cancel();
             guard.AllowInference(false);
             string abort = await AbortAsync(session);
             var outcome = cancellationToken.IsCancellationRequested ? RunOutcome.Cancelled

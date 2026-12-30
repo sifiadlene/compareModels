@@ -759,8 +759,28 @@ when it does not exit within 30 seconds and its WSLc session must then be
 absent, which removes the agent-release failure seen during issue #8.
 
 The role ledger records its owner process (ID and start time) and each
-role's executor container or agent session. A later check releases only
-those recorded resources of an owner that has exited and writes the result
-under `active-mxc-roles\recovered`. A leftover whose owner is alive, whose
-format is unknown, or whose role was never identified (a crash during
-provisioning) still blocks new Runs.
+role's executor container or agent session. An executor is identified as the
+single container that appears in the MXC daemon sessions across its
+provisioning, before any fallible setup step, and its hostname must then match
+that identity; a provisioning failure that added no container is released at
+once. A later check releases only those recorded resources of an owner that
+has exited: it terminates a still-listed `cm5-` agent session before checking
+its absence and accepts a WSLc inventory only in its known format. It writes
+the result under `active-mxc-roles\recovered`. A leftover whose owner is
+alive, whose format is unknown, or whose role was never identified (a crash
+inside provisioning while another container appeared) still blocks new Runs.
+Cancelling during Evaluation keeps the Run's verified cleanup only when the
+evaluator reports its own release as verified.
+
+Measured cross-process recovery: a child test process provisioned an executor
+and an agent, then exited without releasing them. Its agent session had
+already ended with its creator process; the executor container remained until
+the next process's check released it, removed the marker, and an unrelated
+control container kept working.
+
+Live smoke (WinUI, authenticated): a two-Run Comparison was cancelled with
+"Cancel Run" during Run 1's agent turn. Run 1 recorded the turn start, abort,
+release, and a Cancelled end; Run 2 then started, streamed tool and session
+events, and Finished. The ledger was empty afterwards and the cancelled Run
+kept its session evidence. History lists every Run event in a scrollable
+"Run events" box.

@@ -4,9 +4,23 @@ using Xunit.Abstractions;
 
 namespace IsolatedCopilotRun.Tests;
 
+/// <summary>Runs only as the child process that <see cref="RunRecoveryTests"/> starts and abandons.</summary>
+public sealed class RecoveryChildFactAttribute : FactAttribute
+{
+    public RecoveryChildFactAttribute()
+    {
+        if (Environment.GetEnvironmentVariable(RunRecoveryTests.ChildVariable) is null)
+        {
+            Skip = "Started only by RolesLeftByAnExitedProcessAreRecoveredByTheNextOne.";
+        }
+    }
+}
+
 /// <summary>Stops and recovers real MXC WSLc executors, next to an unrelated control container that must keep working.</summary>
 public sealed class RunRecoveryTests(ITestOutputHelper output) : IDisposable
 {
+    public const string ChildVariable = "COMPAREMODELS_RECOVERY_CHILD";
+
     private readonly string _root = Directory.CreateTempSubdirectory("icr-recovery-").FullName;
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
@@ -27,7 +41,7 @@ public sealed class RunRecoveryTests(ITestOutputHelper output) : IDisposable
         var image = await ImageAsync(token);
         using var control = await MxcExecutor.ProvisionAsync(image, MxcRoles.DeniedNetwork, token);
         var ledger = new RunLedger($"cm5-test-{Guid.NewGuid():N}", Path.Combine(_root, "evidence"), _root);
-        var executor = await MxcExecutor.ProvisionAsync(image, MxcRoles.DeniedNetwork, token, ledger: ledger);
+        using var executor = await MxcExecutor.ProvisionAsync(image, MxcRoles.DeniedNetwork, token, ledger: ledger);
         string container = Assert.IsType<string>(executor.Container);
         using var stop = new CancellationTokenSource();
         var tools = HostToolHandlers.ForExecutor(executor, new EvidenceStore(Path.Combine(_root, "evidence")), stop: stop.Token);
@@ -77,5 +91,78 @@ public sealed class RunRecoveryTests(ITestOutputHelper output) : IDisposable
         Assert.True(File.Exists(Path.Combine(_root, "recovered", ledger.RunId + ".json")));
         Assert.True(WslcInventory.ContainerAbsent(container));
         Assert.Equal("ok", (await control.ProbeAsync("echo ok", token)).Output.Trim());
+    }
+
+    [WslFact]
+    public async Task SetupFailureAfterProvisioningReleasesTheIdentifiedExecutor()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        var token = timeout.Token;
+        var image = await ImageAsync(token);
+        var ledger = new RunLedger($"cm5-test-{Guid.NewGuid():N}", Path.Combine(_root, "evidence"), _root);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => MxcExecutor.ProvisionAsync(image, MxcRoles.DeniedNetwork, token,
+            workspaceOwner: "nosuch:nosuch", ledger: ledger));
+
+        Assert.True(ledger.Close());
+        Assert.False(File.Exists(Path.Combine(_root, ledger.RunId)));
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            MxcExecutor.ProvisionAsync(image, MxcRoles.DeniedNetwork, cancelled.Token, ledger: ledger));
+        Assert.True(ledger.Close());
+    }
+
+    [WslFact]
+    public async Task RolesLeftByAnExitedProcessAreRecoveredByTheNextOne()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+        var token = timeout.Token;
+        using var control = await MxcExecutor.ProvisionAsync(await ImageAsync(token), MxcRoles.DeniedNetwork, token);
+        var start = new ProcessStartInfo("dotnet")
+        {
+            ArgumentList = { "test", typeof(RunRecoveryTests).Assembly.Location, "--filter",
+                $"FullyQualifiedName~{nameof(RecoveryChildExitsWithoutReleasingItsRoles)}" },
+            RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
+            Environment = { [ChildVariable] = _root }
+        };
+        using (var child = Process.Start(start)!)
+        {
+            var stdout = child.StandardOutput.ReadToEndAsync(token);
+            var stderr = child.StandardError.ReadToEndAsync(token);
+            await child.WaitForExitAsync(token);
+            output.WriteLine(await stdout + await stderr);
+        }
+        var roles = File.ReadAllLines(Path.Combine(_root, "child", "roles.txt"));
+        string container = roles[0], session = roles[1];
+        string marker = Assert.Single(Directory.GetFiles(_root));
+        output.WriteLine(File.ReadAllText(marker));
+        Assert.False(WslcInventory.ContainerAbsent(container));
+        output.WriteLine($"Agent session listed after its creator exited: {!WslcInventory.SessionAbsent(session)}");
+
+        Assert.Null(RunLedger.RecoverLeftovers(_root, RunLedger.ReleaseRecorded, RunLedger.IsOwnerAlive));
+
+        Assert.False(File.Exists(marker));
+        Assert.True(WslcInventory.ContainerAbsent(container));
+        Assert.True(WslcInventory.SessionAbsent(session));
+        Assert.Equal("ok", (await control.ProbeAsync("echo ok", token)).Output.Trim());
+    }
+
+    [RecoveryChildFact]
+    public async Task RecoveryChildExitsWithoutReleasingItsRoles()
+    {
+        string root = Environment.GetEnvironmentVariable(ChildVariable)!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        var token = timeout.Token;
+        var ledger = new RunLedger($"cm5-test-{Guid.NewGuid():N}", Path.Combine(root, "evidence"), root);
+        var executor = await MxcExecutor.ProvisionAsync(await ImageAsync(token), MxcRoles.DeniedNetwork, token, ledger: ledger);
+        string session = $"{ledger.RunId}-agent";
+        await MxcAgent.StartAsync(await SdkRuntimeGate.PrepareImageAsync(Path.Combine(root, "image"), token),
+            MxcRoles.DeniedNetwork, session, Path.Combine(root, "storage"), [Guid.NewGuid().ToString("N")],
+            TimeSpan.FromMinutes(10), token, ledger: ledger);
+        Directory.CreateDirectory(Path.Combine(root, "child"));
+        File.WriteAllLines(Path.Combine(root, "child", "roles.txt"), [executor.Container!, session]);
+        // Ends like a crashed app: no role is released and the marker stays behind.
+        Environment.Exit(0);
     }
 }

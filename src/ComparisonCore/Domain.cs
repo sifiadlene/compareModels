@@ -229,5 +229,7 @@ public sealed record EvaluationRequest(Guid RunId, TaskDefinition Task, string? 
 
 public interface IRunEvaluator
 {
+    // Cancellation surfaces as OperationCanceledException only after the Evaluation's roles are verified released;
+    // otherwise the evaluator throws RunInfrastructureException with an unverified cleanup.
     Task<IReadOnlyList<CommandReport>> EvaluateAsync(EvaluationRequest request, CancellationToken cancellationToken);
 }

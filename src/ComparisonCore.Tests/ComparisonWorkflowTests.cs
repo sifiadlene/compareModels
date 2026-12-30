@@ -1208,6 +1208,77 @@ public sealed class ComparisonWorkflowTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CancellingDuringEvaluationKeepsTheVerifiedCleanupOnlyWhenEvaluationReleased(bool released)
+    {
+        ComparisonWorkflow? owner = null;
+        int dispatches = 0;
+        using var workflow = owner = new ComparisonWorkflow(_history, new Executor((_, _) =>
+        {
+            dispatches++;
+            return Task.FromResult(new ExecutionResult(RunOutcome.Finished, Artifacts: new("diff"), Cleanup: CleanupStatus.Verified,
+                CandidateIdentity: "candidate", CandidateArchive: "archive"u8.ToArray()));
+        }), Evaluate(_ =>
+        {
+            Assert.True(owner!.CancelCurrentRun());
+            return released ? throw new OperationCanceledException()
+                : throw new RunInfrastructureException("Evaluation release was not verified.", CleanupStatus.Unverified);
+        }), new Preflight(Prepare));
+        var comparison = await workflow.PrepareComparisonAsync(Strategies(Fixed("A", "model-a"), Fixed("B", "model-b")));
+
+        await workflow.ExecuteAsync(comparison.Id, 2);
+
+        var runs = workflow.GetRuns(comparison.Id);
+        Assert.Equal(RunOutcome.Cancelled, runs[0].Outcome);
+        Assert.Equal(released ? CleanupStatus.Verified : CleanupStatus.Unverified, runs[0].Cleanup);
+        Assert.Equal(released ? 2 : 1, dispatches);
+        Assert.Equal(RunEventKind.Evaluating, workflow.GetEvents(runs[0].Id)[^2].Kind);
+    }
+
+    [Fact]
+    public async Task EventsBeyondTheCapAreDroppedButTheEndIsStillSaved()
+    {
+        using var workflow = new ComparisonWorkflow(_history, new Executor((request, _) =>
+        {
+            for (int i = 0; i < 5005; i++)
+            {
+                request.Events!.Report(new(RunEventKind.ToolStarted, "bash"));
+            }
+            return Task.FromResult(new ExecutionResult(RunOutcome.Error, Cleanup: CleanupStatus.Verified));
+        }), NoEvaluation, new Preflight(Prepare));
+        var comparison = await workflow.PrepareComparisonAsync(Draft);
+
+        await workflow.ExecuteAsync(comparison.Id, 1);
+
+        var run = Assert.Single(workflow.GetRuns(comparison.Id));
+        var events = workflow.GetEvents(run.Id);
+        Assert.Equal(5001, events.Length);
+        Assert.Equal((RunEventKind.Ended, "Error"), (events[^1].Kind, events[^1].Name));
+        Assert.Contains("Some execution events could not be saved.", run.Diagnostic);
+    }
+
+    [Fact]
+    public async Task EventsThatCannotBeSavedAreReportedOnTheRun()
+    {
+        using var workflow = new ComparisonWorkflow(_history, new Executor((request, _) =>
+        {
+            string events = Path.Combine(_history, "artifacts", request.RunId.ToString("N"), "events.jsonl");
+            File.Delete(events);
+            Directory.CreateDirectory(events);
+            request.Events!.Report(new(RunEventKind.ToolStarted, "bash"));
+            return Task.FromResult(new ExecutionResult(RunOutcome.Error, Cleanup: CleanupStatus.Verified));
+        }), NoEvaluation, new Preflight(Prepare));
+        var comparison = await workflow.PrepareComparisonAsync(Draft);
+
+        await workflow.ExecuteAsync(comparison.Id, 1);
+
+        var run = Assert.Single(workflow.GetRuns(comparison.Id));
+        Assert.Equal(RunOutcome.Error, run.Outcome);
+        Assert.Contains("Some execution events could not be saved.", run.Diagnostic);
+    }
+
     [Fact]
     public async Task RerunPreparesAFreshComparisonThatStillNeedsApproval()
     {
