@@ -982,6 +982,42 @@ public sealed class ComparisonWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task InvalidTokenCountsDoNotInterruptRunsOrPolluteRetainedUsage()
+    {
+        var results = new Queue<ExecutionResult>(
+        [
+            new(RunOutcome.Finished, new(long.MaxValue, 1, CacheReadTokens: -1)),
+            new(RunOutcome.Error, new(-1, 0, Attribution: [new("m", OutputTokens: 0, ReasoningTokens: -1)])),
+            new(RunOutcome.Finished, new(3, 0, Attribution:
+                [new("m", InputTokens: long.MaxValue, OutputTokens: 0), new("n", InputTokens: 1, OutputTokens: 0)])),
+            new(RunOutcome.Finished, new(long.MaxValue, 0))
+        ]);
+        Guid id;
+        using (var workflow = new ComparisonWorkflow(_history, new Executor((_, _) => Task.FromResult(results.Dequeue())), NoEvaluation))
+        {
+            var comparison = workflow.CreateComparison([NewTask("t")], [Config("a")], repetitions: 4);
+            id = comparison.Id;
+            await workflow.ExecuteAsync(id, 4);
+        }
+
+        using var restarted = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
+        var runs = restarted.GetRuns(id);
+        Assert.Equal([RunOutcome.Finished, RunOutcome.Error, RunOutcome.Finished, RunOutcome.Finished], runs.Select(run => run.AgentOutcome));
+        Assert.Equal(long.MaxValue, runs[0].Usage!.InputTokens);
+        Assert.Null(runs[0].Usage!.TotalTokens);
+        Assert.Null(runs[0].Usage!.CacheReadTokens);
+        Assert.Equal(UsageCompleteness.Partial, runs[0].Usage!.Completeness);
+        Assert.Null(runs[1].Usage!.InputTokens);
+        Assert.Equal(0L, runs[1].Usage!.OutputTokens);
+        Assert.Null(Assert.Single(runs[1].Usage!.Attribution.GetValueOrDefault()).ReasoningTokens);
+        Assert.Equal(UsageCompleteness.Partial, runs[1].Usage!.Completeness);
+        Assert.Equal(UsageCompleteness.Partial, runs[2].Models!.Completeness);
+        Assert.Equal(new[] { "m", "n" }, runs[2].Models!.ModelIds.AsEnumerable());
+        Assert.Equal(long.MaxValue, runs[3].Usage!.TotalTokens);
+        Assert.Equal(UsageCompleteness.Complete, runs[3].Usage!.Completeness);
+    }
+
+    [Fact]
     public async Task CancelledRunKeepsUsageMeasurementsAndIndependentTimingsAfterRestart()
     {
         using var cancellation = new CancellationTokenSource();

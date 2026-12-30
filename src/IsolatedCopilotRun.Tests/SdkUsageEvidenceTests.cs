@@ -91,6 +91,56 @@ public sealed class SdkUsageEvidenceTests : IDisposable
     }
 
     [Fact]
+    public void ComparisonCallbackReportsIndependentTimingWithoutInventingMultiCallLatency()
+    {
+        var usage = new SdkUsageEvidence(new EvidenceStore(_root), "fixed", retainRaw: false);
+        var elapsed = new ComparisonCore.RunTiming(AgentElapsed: TimeSpan.FromSeconds(4));
+        var result = new ComparisonCore.ExecutionResult(ComparisonCore.RunOutcome.Cancelled, Timing: elapsed);
+        Assert.Equal(elapsed, usage.WithTelemetry(result).Timing);
+        var call = CreateEvent("assistant.usage", """{"model":"fixed","duration":10.25,"timeToFirstTokenMs":0}""");
+        usage.Record(call);
+        usage.Record(call);
+        Assert.Equal(new ComparisonCore.RunTiming(elapsed.AgentElapsed, TimeSpan.FromMilliseconds(10.25), TimeSpan.Zero),
+            usage.WithTelemetry(result).Timing);
+
+        usage.Record(CreateEvent("assistant.usage", """{"model":"fixed","duration":20,"timeToFirstTokenMs":5}"""));
+        Assert.Equal(new ComparisonCore.RunTiming(elapsed.AgentElapsed, TimeSpan.FromMilliseconds(30.25)),
+            usage.WithTelemetry(result).Timing);
+
+        usage.Record(CreateEvent("assistant.usage", """{"model":"fixed","duration":-1,"timeToFirstTokenMs":-1}"""));
+        Assert.Equal(elapsed, usage.WithTelemetry(result).Timing);
+    }
+
+    [Fact]
+    public void ComparisonCallbackPersistsEphemeralEventsAndDoesNotReapplyReplayedCheckpoints()
+    {
+        var evidence = new EvidenceStore(_root);
+        var usage = new SdkUsageEvidence(evidence, "fixed", retainRaw: false);
+        var call = CreateEvent("assistant.usage",
+            """{"model":"fixed","inputTokens":-1,"outputTokens":0,"reasoningTokens":2,"cost":99}""");
+        var earlier = CreateEvent("session.usage_checkpoint", """{"totalNanoAiu":5}""", hasDelegate: false);
+        var later = CreateEvent("session.usage_checkpoint", """{"totalNanoAiu":12}""", hasDelegate: false);
+        var delegated = CreateEvent("session.usage_checkpoint", """{"totalNanoAiu":99}""");
+        var auto = CreateEvent("session.auto_mode_resolved", """{"chosenModel":"different"}""");
+
+        foreach (var item in new[] { call, earlier, later, earlier, delegated, auto, call })
+        {
+            usage.Record(item);
+        }
+
+        var units = Assert.IsType<ComparisonCore.ReportedRuntimeUsage>(usage.ReportedUnits());
+        Assert.Equal(12m, units.Quantity);
+        Assert.True(units.IsPartial);
+        var counts = Assert.IsType<ComparisonCore.ReportedUsage>(usage.ReportedCounts());
+        Assert.Null(counts.InputTokens);
+        Assert.Equal(0L, counts.OutputTokens);
+        Assert.Equal(2L, counts.ReasoningTokens);
+        Assert.Equal((true, true), usage.ModelObservation());
+        Assert.Equal(new[] { call, earlier, later, delegated, auto }.Select(item => item.ToJson()),
+            File.ReadAllLines(Path.Combine(_root, "comparison-usage.jsonl")));
+    }
+
+    [Fact]
     public void LiveCallback_ReportsRejectedEvidenceEvenAfterAnotherWriteSucceeds()
     {
         const string rejectedValue = "synthetic-registered-secret";
@@ -132,9 +182,9 @@ public sealed class SdkUsageEvidenceTests : IDisposable
             .Any(file => File.ReadAllText(file).Contains(rejectedValue, StringComparison.Ordinal)));
     }
 
-    private static SessionEvent CreateEvent(string type, string data) => SessionEvent.FromJson($$"""
+    private static SessionEvent CreateEvent(string type, string data, bool hasDelegate = true) => SessionEvent.FromJson($$"""
         {"type":"{{type}}","id":"{{Guid.NewGuid()}}","timestamp":"2026-01-01T00:00:00Z","parentId":null,
-         "agentId":"delegate-1","ephemeral":{{(type == "assistant.usage" ? "true" : "false")}},"data":{{data}}}
+         "agentId":{{(hasDelegate ? "\"delegate-1\"" : "null")}},"ephemeral":{{(type == "assistant.usage" ? "true" : "false")}},"data":{{data}}}
         """);
 
     public void Dispose()

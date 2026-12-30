@@ -70,11 +70,8 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
             {
                 throw new RunInfrastructureException("The approved Run did not reach submission.", CleanupStatus.Verified);
             }
-            return agent with
+            return (usage?.WithTelemetry(agent) ?? agent) with
             {
-                Usage = usage?.ReportedCounts(),
-                RuntimeUsage = usage?.ReportedUnits(),
-                ReportedModels = usage?.ReportedModels() ?? default,
                 Cleanup = CleanupStatus.Verified,
                 Artifacts = artifacts,
                 CandidateIdentity = candidateIdentity,
@@ -86,22 +83,20 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return new(RunOutcome.Cancelled, Usage: usage?.ReportedCounts(), Timing: agent?.Timing,
-                RuntimeUsage: usage?.ReportedUnits(), Cleanup: CleanupStatus.Verified, ReportedModels: usage?.ReportedModels() ?? default);
+            return WithTelemetry(new(RunOutcome.Cancelled, Timing: agent?.Timing, Cleanup: CleanupStatus.Verified));
         }
         catch (RunInfrastructureException exception)
         {
-            return new(agent?.Outcome ?? (cancellationToken.IsCancellationRequested ? RunOutcome.Cancelled : RunOutcome.Error),
-                Usage: usage?.ReportedCounts(), Timing: agent?.Timing, RuntimeUsage: usage?.ReportedUnits(),
-                Cleanup: exception.Cleanup, Diagnostic: Join(agent?.Diagnostic, exception.Message),
-                ReportedModels: usage?.ReportedModels() ?? default);
+            return WithTelemetry(new(agent?.Outcome ?? (cancellationToken.IsCancellationRequested ? RunOutcome.Cancelled : RunOutcome.Error),
+                Timing: agent?.Timing, Cleanup: exception.Cleanup, Diagnostic: Join(agent?.Diagnostic, exception.Message)));
         }
         catch (Exception exception) when (exception is ComparisonBlockedException || ComparisonPreflight.IsInfrastructure(exception))
         {
-            return new(RunOutcome.Error, Timing: agent?.Timing, Cleanup: CleanupStatus.Verified,
-                Diagnostic: $"The approved Run could not start ({exception.GetType().Name}).",
-                ReportedModels: usage?.ReportedModels() ?? default);
+            return WithTelemetry(new(RunOutcome.Error, Timing: agent?.Timing, Cleanup: CleanupStatus.Verified,
+                Diagnostic: $"The approved Run could not start ({exception.GetType().Name})."));
         }
+
+        ExecutionResult WithTelemetry(ExecutionResult result) => usage?.WithTelemetry(result) ?? result;
     }
 
     public async Task<IReadOnlyList<CommandReport>> EvaluateAsync(EvaluationRequest request, CancellationToken cancellationToken)

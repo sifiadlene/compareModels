@@ -338,7 +338,10 @@ unsandboxed fallback.
 
 * Measure agent elapsed time from prompt submission to its terminal outcome.
   Record setup and Evaluation separately; summed API duration is not elapsed
-  wall-clock time.
+  wall-clock time. For the pinned Copilot SDK, Run API duration sums the
+  reported API call durations only when each captured call gives a valid
+  measurement. First-token latency is shown only for a single captured call
+  that reports it; neither measurement is inferred from elapsed time.
 * Keep Correctness, timing, tokens, usage units, and Estimated cost separate.
   Do not compute a composite winner score.
 * Preserve token categories without adding cache or reasoning subsets twice.
@@ -349,14 +352,24 @@ unsandboxed fallback.
 * Persist ephemeral usage events as received and retain attributable
   delegated-agent usage where available. Failed or cancelled Runs may have
   partial telemetry that must remain visible.
-  The SDK 2 gate records usage, Auto resolution, and usage checkpoints
-  delivered to its live callback in `usage.jsonl`, preserving the SDK event
-  and its reported fields rather than the original wire payload.
+  The SDK 2 gate records usage, Auto resolution, and usage checkpoints as
+  they arrive at its callback, preserving the SDK event and its reported
+  fields rather than the original wire payload. The gate's probe uses
+  `usage.jsonl`; Comparison Runs use `comparison-usage.jsonl` and ignore
+  replayed event IDs. The paired `session.json` identifies the observed SDK
+  and runtime versions (currently 2.0.16 and 1.0.129). The Comparison adapter
+  labels these counts partial because the session does not prove complete
+  routing or delegated usage; no requested Model fills a missing identity.
 * Interpret cost-shaped runtime fields using their documented units. Show
   monetary estimates only when a documented conversion is available, with
   pricing source, timestamp, and completeness. Comparison Core retains a
   runtime quantity only with its supplied unit name, independently of token
-  counts and without converting it to currency.
+  counts and without converting it to currency. The
+  [SDK usage documentation](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing)
+  identifies `totalNanoAiu` as nano-AI units but asks consumers to verify the
+  actual conversion before showing currency. The published price per AI
+  credit does not establish that conversion for this runtime. Estimated cost
+  remains unavailable, including for a reported zero.
 * Do not infer precise per-Run spend from account-wide quota changes or promise
   actual invoiced amounts and hard dollar caps.
 * Show individual Runs and summaries, stating denominators and included

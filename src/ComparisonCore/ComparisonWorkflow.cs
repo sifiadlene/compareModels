@@ -656,9 +656,10 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                 throw new InvalidDataException("The executor returned no terminal Run outcome.");
             }
             bool canRetainArtifacts = !prepared || execution.Cleanup == CleanupStatus.Verified;
+            var usage = execution.Usage?.WithoutInvalidCounts();
             run = run with
             {
-                AgentOutcome = execution.Outcome, Usage = execution.Usage, Models = ModelAttribution.From(execution.Usage, execution.ReportedModels),
+                AgentOutcome = execution.Outcome, Usage = usage, Models = ModelAttribution.From(usage, execution.ReportedModels),
                 Timing = execution.Timing,
                 RuntimeUsage = execution.RuntimeUsage, Cleanup = execution.Cleanup ?? (prepared ? CleanupStatus.Unverified : null),
                 Diagnostic = execution.Diagnostic,

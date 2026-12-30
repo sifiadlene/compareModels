@@ -11,7 +11,8 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedM
     private bool _matchingModel;
     private bool _contradictedModel;
     private int _modelCalls;
-    private readonly Dictionary<Guid, (UsageAttribution Tokens, long? NanoAiu)> _reported = [];
+    private readonly HashSet<Guid> _retainedEvents = [];
+    private readonly List<(UsageAttribution Tokens, long? NanoAiu, long? DurationTicks, long? FirstTokenTicks)> _reported = [];
     private long? _checkpointNanoAiu;
     private readonly List<string> _turnModels = [];
 
@@ -57,23 +58,20 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedM
                 {
                     evidence.AppendLine("usage.jsonl", sessionEvent.ToJson());
                 }
-                else if (sessionEvent is AssistantUsageEvent { Data: var data } usage
-                    && (data.Model is null || !evidence.ContainsSecret(data.Model))
-                    && (usage.AgentId is null || !evidence.ContainsSecret(usage.AgentId)))
+                else if (_retainedEvents.Add(sessionEvent.Id))
                 {
-                    var tokens = new UsageAttribution(data.Model, usage.AgentId, Count(data.InputTokens), Count(data.OutputTokens),
-                        Count(data.CacheReadTokens), Count(data.CacheWriteTokens), Count(data.ReasoningTokens));
-                    long? nanoAiu = Count(data.CopilotUsage?.TotalNanoAiu);
-                    if (_reported.TryAdd(usage.Id, (tokens, nanoAiu)))
+                    evidence.AppendLine("comparison-usage.jsonl", sessionEvent.ToJson());
+                    if (sessionEvent is AssistantUsageEvent { Data: var data } usage)
                     {
-                        evidence.AppendLine("comparison-usage.jsonl", JsonSerializer.Serialize(new { usage.Id, Tokens = tokens, NanoAiu = nanoAiu }));
+                        var tokens = new UsageAttribution(data.Model, usage.AgentId, Count(data.InputTokens), Count(data.OutputTokens),
+                            Count(data.CacheReadTokens), Count(data.CacheWriteTokens), Count(data.ReasoningTokens));
+                        _reported.Add((tokens, Count(data.CopilotUsage?.TotalNanoAiu), Ticks(data.Duration), Ticks(data.TimeToFirstToken)));
                     }
-                }
-                else if (sessionEvent is SessionUsageCheckpointEvent { AgentId: null } checkpoint
-                    && Count(checkpoint.Data.TotalNanoAiu) is long nanoAiu)
-                {
-                    _checkpointNanoAiu = nanoAiu;
-                    evidence.AppendLine("comparison-usage.jsonl", JsonSerializer.Serialize(new { checkpoint.Id, CheckpointNanoAiu = nanoAiu }));
+                    else if (sessionEvent is SessionUsageCheckpointEvent { AgentId: null } checkpoint
+                        && Count(checkpoint.Data.TotalNanoAiu) is long nanoAiu)
+                    {
+                        _checkpointNanoAiu = nanoAiu;
+                    }
                 }
                 if (expectedModel is not null)
                 {
@@ -136,6 +134,26 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedM
         }
     }
 
+    internal ExecutionResult WithTelemetry(ExecutionResult result) => result with
+    {
+        Usage = ReportedCounts(),
+        RuntimeUsage = ReportedUnits(),
+        ReportedModels = ReportedModels(),
+        Timing = ReportedTiming(result.Timing)
+    };
+
+    private RunTiming? ReportedTiming(RunTiming? measured)
+    {
+        using (_gate.EnterScope())
+        {
+            long? duration = _reported.Count == 0 ? null : Sum(_reported.Select(value => value.DurationTicks));
+            long? firstToken = _reported.Count == 1 ? _reported[0].FirstTokenTicks : null;
+            return duration is null && firstToken is null ? measured : new(measured?.AgentElapsed,
+                duration is long apiTicks ? TimeSpan.FromTicks(apiTicks) : null,
+                firstToken is long firstTicks ? TimeSpan.FromTicks(firstTicks) : null);
+        }
+    }
+
     internal ReportedUsage? ReportedCounts()
     {
         using (_gate.EnterScope())
@@ -144,7 +162,7 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedM
             {
                 return null;
             }
-            var tokens = _reported.Values.Select(value => value.Tokens);
+            var tokens = _reported.Select(value => value.Tokens);
             var total = Aggregate(null, null, tokens);
             return new(total.InputTokens, total.OutputTokens, total.CacheReadTokens, total.CacheWriteTokens, total.ReasoningTokens,
                 IsPartial: true, Attribution: [.. tokens.GroupBy(value => (value.ModelId, value.AgentId))
@@ -156,7 +174,7 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedM
     {
         using (_gate.EnterScope())
         {
-            long? nanoAiu = _reported.Count == 0 ? null : Sum(_reported.Values.Select(value => value.NanoAiu));
+            long? nanoAiu = _reported.Count == 0 ? null : Sum(_reported.Select(value => value.NanoAiu));
             return (_checkpointNanoAiu ?? nanoAiu) is long quantity ? new(quantity, "nano-AIU", isPartial: true) : null;
         }
     }
@@ -185,4 +203,6 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedM
 
     private static long? Count(double? value) => value is double count
         && count >= 0 && count < long.MaxValue && Math.Truncate(count) == count ? (long)count : null;
+
+    private static long? Ticks(TimeSpan? duration) => duration?.Ticks is long ticks and >= 0 ? ticks : null;
 }
