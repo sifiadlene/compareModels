@@ -11,6 +11,9 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
     /// <summary>The largest schedule a Comparison may hold; each Run can take ten minutes, so this is about a week.</summary>
     public const int MaxPlannedRuns = 1000;
     private PendingReview? _pendingReview;
+    private readonly Lock _runGate = new();
+    private CancellationTokenSource? _currentRun;
+    private const int MaxRunEvents = 5000;
     private bool _disposed;
 
     public Comparison CreateComparison(IEnumerable<TaskDefinition> tasks, IEnumerable<Configuration> configurations, int repetitions = 3)
@@ -202,7 +205,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         cancellationToken.ThrowIfCancellationRequested();
         var preparation = prepared.Preparation ?? new(PreparationStatus.Blocked);
         var configurations = prepared.Configurations.IsDefault ? [] : prepared.Configurations;
-        string? refusal = prepared.Task.RunTimeout != TimeSpan.FromMinutes(10) || prepared.Task.Checks.IsDefaultOrEmpty
+        string? refusal = prepared.Task.Checks.IsDefaultOrEmpty
             || prepared.Task.Checks.Length != 1
             || string.IsNullOrWhiteSpace(prepared.Task.RepositoryPath)
             || string.IsNullOrWhiteSpace(prepared.Task.BaselineIdentity)
@@ -214,7 +217,9 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                 ? "Preflight did not keep every requested Model strategy, so none was substituted. Review the Configurations."
             : draft.Task.Limits.CpuCount is not null || draft.Task.Limits.MemoryMiB is not null
                 || draft.Task.Limits.RunTimeout != prepared.Task.RunTimeout
-                ? "The Run cannot carry the requested CPU, memory, or execution limits. Clear them or match the supported limit."
+                || !TaskLimits.IsSupportedRunTimeout(prepared.Task.RunTimeout)
+                ? $"The Run cannot carry the requested CPU, memory, or execution limits. Clear CPU and memory and set an "
+                    + $"execution limit from {TaskLimits.MinRunTimeout.TotalMinutes:0} to {TaskLimits.MaxRunTimeout.TotalMinutes:0} minutes."
             : !IsImmutableEnvironment(prepared.Task.PreparedEnvironment)
                 || preparation.Environment != prepared.Task.PreparedEnvironment
                 ? "The prepared image is not pinned to an immutable digest. Use the app-owned package recipe."
@@ -333,6 +338,55 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         return _history.ReadArtifacts(runId);
     }
 
+    /// <summary>The events persisted for a Run as they arrived, including those of a Run interrupted by a restart.</summary>
+    public ImmutableArray<RunEvent> GetEvents(Guid runId)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _history.ReadEvents(runId);
+    }
+
+    /// <summary>
+    /// Cancels only the active Run. It is recorded as cancelled, and the next approved Run starts only after this Run's
+    /// cleanup is verified. Returns false when no Run is active.
+    /// </summary>
+    public bool CancelCurrentRun()
+    {
+        lock (_runGate)
+        {
+            if (_currentRun is null)
+            {
+                return false;
+            }
+            _currentRun.Cancel();
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Prepares a new Comparison from the current saved inputs of a prepared Comparison's Tasks, with the same
+    /// Configurations and repetitions. Like any preparation it needs review and a confirmed Run count before
+    /// <see cref="ExecuteAsync"/>; every Run starts from its Task's fresh prepared state in a new session. Nothing of the
+    /// earlier Runs is resumed.
+    /// </summary>
+    public Task<Comparison> PrepareRerunAsync(Guid comparisonId, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var comparison = _history.ReadComparison(comparisonId);
+        if (!comparison.RequiresPreflight)
+        {
+            throw new ComparisonBlockedException("Only a prepared Comparison can be rerun. Create a new Comparison instead.");
+        }
+        var tasks = comparison.Tasks.Select(task => Guid.TryParse(task.Id, out var id) ? _history.ReadTask(id) : null).ToArray();
+        if (tasks.Any(task => task is null))
+        {
+            throw new ComparisonBlockedException("A Task of this Comparison is no longer saved, so it cannot be rerun.");
+        }
+        var draft = new ComparisonDraft(tasks[0]!.Draft,
+            [.. comparison.Configurations.Select(configuration => new ConfigurationDraft(configuration.Id, configuration.Strategy))],
+            Repetitions: comparison.Repetitions, OtherTasks: [.. tasks.Skip(1).Select(task => task!.Id)]);
+        return PrepareComparisonAsync(draft, tasks[0]!.Id, cancellationToken);
+    }
+
     /// <summary>Saves human review text on a terminal Run. Pass null to clear it.</summary>
     public void SetHumanReview(Guid runId, string? note)
     {
@@ -344,8 +398,13 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         _history.SetHumanReview(runId, note);
     }
 
-    /// <summary>Starts the saved Comparison after the caller confirms its planned Run count.</summary>
-    public async Task ExecuteAsync(Guid comparisonId, int confirmedRunCount, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Starts the saved Comparison after the caller confirms its planned Run count. Each Run's typed events are persisted
+    /// as they arrive and reported to <paramref name="progress"/>. Cancelling <paramref name="cancellationToken"/> stops
+    /// the Comparison; <see cref="CancelCurrentRun"/> cancels only the active Run.
+    /// </summary>
+    public async Task ExecuteAsync(Guid comparisonId, int confirmedRunCount, CancellationToken cancellationToken = default,
+        IProgress<RunEvent>? progress = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         await _execution.WaitAsync(cancellationToken);
@@ -400,8 +459,26 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                         AddNotStarted(comparisonId, sequence, task, repetition, configuration, RunOutcome.Error, stopped);
                         continue;
                     }
-                    var cleanup = await ExecuteRunAsync(comparisonId, sequence, repetition, task, configuration,
-                        comparison.RequiresPreflight, cancellationToken);
+                    CleanupStatus? cleanup;
+                    using (var run = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                    {
+                        lock (_runGate)
+                        {
+                            _currentRun = run;
+                        }
+                        try
+                        {
+                            cleanup = await ExecuteRunAsync(comparisonId, sequence, repetition, task, configuration,
+                                comparison.RequiresPreflight, run.Token, cancellationToken, progress);
+                        }
+                        finally
+                        {
+                            lock (_runGate)
+                            {
+                                _currentRun = null;
+                            }
+                        }
+                    }
                     if (cleanup == CleanupStatus.Unverified || (comparison.RequiresPreflight && cleanup != CleanupStatus.Verified))
                     {
                         stopped = "Not started: a previous Run's cleanup was not verified. Resolve it before running again.";
@@ -512,18 +589,36 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         }
     }
 
-    /// <summary>Runs one attempt and returns the cleanup status it recorded.</summary>
+    /// <summary>
+    /// Runs one attempt and returns the cleanup status it recorded. Cancelling <paramref name="token"/> alone cancels this Run
+    /// and returns; cancelling <paramref name="comparisonToken"/> also stops the Comparison.
+    /// </summary>
     private async Task<CleanupStatus?> ExecuteRunAsync(Guid comparisonId, int sequence, int repetition, TaskDefinition task,
-        Configuration configuration, bool prepared, CancellationToken token)
+        Configuration configuration, bool prepared, CancellationToken token, CancellationToken comparisonToken,
+        IProgress<RunEvent>? progress)
     {
         Run run = new(Guid.NewGuid(), comparisonId, sequence, repetition, task.Id, configuration.Id, RunOutcome.InProgress,
             RequestedStrategy: configuration.Strategy);
         _history.Add(run);
+        var events = new RunEvents(this, run.Id, sequence, progress);
+        events.Add(RunEventKind.Started);
+        void Save(Run final)
+        {
+            if (final.Outcome != RunOutcome.InProgress && events.Lost)
+            {
+                final = final with { Diagnostic = $"{final.Diagnostic} Some execution events could not be saved.".TrimStart() };
+            }
+            _history.Save(final);
+            if (final.Outcome != RunOutcome.InProgress)
+            {
+                events.Add(RunEventKind.Ended, final.Outcome.ToString());
+            }
+        }
         try
         {
             var execution = await executor.ExecuteAsync(
                 new(run.Id, task.StartingCommit, task.Prompt, task.PreparedEnvironment, task.RunTimeout, configuration,
-                    task.RepositoryPath, task.BaselineIdentity, task.AgentEnvironment, task.PreparedState), token);
+                    task.RepositoryPath, task.BaselineIdentity, task.AgentEnvironment, task.PreparedState, events), token);
             if (execution.Outcome is not (RunOutcome.Finished or RunOutcome.Error or RunOutcome.TimedOut or RunOutcome.Cancelled))
             {
                 throw new InvalidDataException("The executor returned no terminal Run outcome.");
@@ -555,6 +650,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                     run = run with { Cleanup = CleanupStatus.Unverified };
                     _history.Save(run);
                 }
+                events.Add(RunEventKind.Evaluating);
                 try
                 {
                     var reports = await evaluator.EvaluateAsync(
@@ -569,7 +665,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             token.ThrowIfCancellationRequested();
             bool missingRequiredEvidence = prepared && execution.Outcome == RunOutcome.Finished
                 && (execution.Artifacts?.CodePatch is null || !hasCandidate);
-            _history.Save(run with
+            Save(run with
             {
                 Outcome = (missingRequiredEvidence || run.Cleanup == CleanupStatus.Unverified)
                     && execution.Outcome != RunOutcome.Cancelled ? RunOutcome.Error : execution.Outcome,
@@ -580,12 +676,18 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            _history.Save(run with { Outcome = RunOutcome.Cancelled });
-            throw;
+            // An executor that stopped without reporting its cleanup leaves it unknown, which never counts as verified.
+            var cleanup = run.Cleanup ?? (prepared ? CleanupStatus.Unverified : null);
+            Save(run with { Outcome = RunOutcome.Cancelled, Cleanup = cleanup });
+            if (comparisonToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            return cleanup;
         }
         catch (RunInfrastructureException exception)
         {
-            _history.Save(run with
+            Save(run with
             {
                 Outcome = RunOutcome.Error, Diagnostic = exception.Message, Models = run.Models ?? ModelAttribution.From(null),
                 Cleanup = exception.Cleanup ?? (prepared ? CleanupStatus.Unverified : null)
@@ -595,7 +697,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         catch (Exception)
         {
             // An unexpected failure ends this attempt now rather than leaving it running until restart.
-            _history.Save(run with
+            Save(run with
             {
                 Outcome = RunOutcome.Interrupted, Models = run.Models ?? ModelAttribution.From(null),
                 Cleanup = run.Cleanup ?? (prepared ? CleanupStatus.Unverified : null)
@@ -604,6 +706,55 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         }
     }
 
+    private bool IsCredential(string value) => preflight?.ContainsCredential(value) == true;
+
+    /// <summary>One Run's single ordered event writer: each event is persisted before it is reported.</summary>
+    private sealed class RunEvents(ComparisonWorkflow owner, Guid runId, int sequence, IProgress<RunEvent>? progress)
+        : IProgress<ExecutionEvent>
+    {
+        private static readonly System.Text.RegularExpressions.Regex Identifier = new(@"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z");
+        private readonly Lock _gate = new();
+        private int _count;
+
+        public bool Lost { get; private set; }
+
+        public void Report(ExecutionEvent value)
+        {
+            if (value.Kind is RunEventKind.Stage or RunEventKind.ToolStarted or RunEventKind.ToolCompleted
+                or RunEventKind.ToolFailed or RunEventKind.Session)
+            {
+                Add(value.Kind, value.Name);
+            }
+        }
+
+        public void Add(RunEventKind kind, string? name = null)
+        {
+            if (name is not null && (!Identifier.IsMatch(name) || owner.IsCredential(name)))
+            {
+                name = null;
+            }
+            RunEvent runEvent;
+            lock (_gate)
+            {
+                if (_count >= MaxRunEvents && kind != RunEventKind.Ended)
+                {
+                    Lost = true;
+                    return;
+                }
+                _count++;
+                runEvent = new(runId, sequence, DateTimeOffset.UtcNow, kind, name);
+                try
+                {
+                    owner._history.AppendEvent(runEvent);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    Lost = true;
+                }
+            }
+            progress?.Report(runEvent);
+        }
+    }
     private static void ValidateIds(IEnumerable<string> ids)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);

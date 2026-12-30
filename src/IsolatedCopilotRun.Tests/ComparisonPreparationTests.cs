@@ -126,11 +126,18 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         ledger.Start("executor");
         try
         {
-            var report = new JsonObject { ["stage"] = "AgentCleanup", ["observation"] = refuseSecret ? syntheticSecret : "observed" };
+            var report = new JsonObject
+            {
+                ["stage"] = "AgentCleanup", ["observation"] = refuseSecret ? syntheticSecret : "observed",
+                ["failure"] = new JsonObject { ["stage"] = "Agent", ["type"] = "TaskCanceledException" }
+            };
+            ComparisonPreflight.RecordRelease(report, "Executor release was not verified (lost=True, absent=False).");
             var error = Assert.Throws<RunInfrastructureException>(
                 () => ComparisonPreflight.CompleteSession(paths, ledger, evidence, report, retainReport: true));
             Assert.Equal(CleanupStatus.Unverified, error.Cleanup);
             Assert.Contains("role release was not verified", error.Message);
+            Assert.Contains("The session failed at Agent (TaskCanceledException).", error.Message);
+            Assert.Contains("(lost=True, absent=False)", error.Message);
             Assert.True(File.Exists(Path.Combine(RunLedger.Directory, ledger.RunId)));
             string sessionFile = Path.Combine(paths.Evidence, "session.json");
             if (refuseSecret)
@@ -274,7 +281,7 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         var commit = fixture.Commit();
         var image = await ComparisonPreflight.PrepareImageAsync(output.WriteLine, deadline.Token);
         var draft = new ComparisonDraft(new(fixture.Root, commit, "Change the sample output", "python3", "",
-            "python-line", ["sample.py", "expected"], new(ComparisonPreflight.RunTimeout)), VerifiedModel);
+            "python-line", ["sample.py", "expected"], new(TaskLimits.DefaultRunTimeout)), VerifiedModel);
 
         var refusal = await Assert.ThrowsAsync<TaskPreparationException>(
             () => new ComparisonPreflight().PrepareAsync(draft, deadline.Token));
@@ -288,18 +295,24 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
     public async Task PreparationRefusesImageReferencesAndUnenforceableLimitsBeforeAnyWork()
     {
         var task = new TaskDraft("missing-repository", "HEAD", "Change the sample output", "python3", "",
-            "python-line", ["sample.py", "expected"], new(ComparisonPreflight.RunTimeout));
+            "python-line", ["sample.py", "expected"], new(TaskLimits.DefaultRunTimeout));
         foreach (string reference in new[] { "python:3.12", "ghcr.io/owner/image", "debian@sha256:abc", "-o=evil" })
         {
             var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => new ComparisonPreflight()
                 .PrepareAsync(new(task with { Packages = reference }, VerifiedModel), CancellationToken.None));
             Assert.Contains("Image references", refusal.Message);
         }
-        foreach (var limits in new TaskLimits[] { new(ComparisonPreflight.RunTimeout, CpuCount: 2), new(ComparisonPreflight.RunTimeout, MemoryMiB: 512) })
+        foreach (var limits in new TaskLimits[] { new(TaskLimits.DefaultRunTimeout, CpuCount: 2), new(TaskLimits.DefaultRunTimeout, MemoryMiB: 512) })
         {
             var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => new ComparisonPreflight()
                 .PrepareAsync(new(task with { Limits = limits }, VerifiedModel), CancellationToken.None));
             Assert.Contains("cannot enforce CPU or memory", refusal.Message);
+        }
+        foreach (var minutes in new[] { 0.5, 61 })
+        {
+            var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => new ComparisonPreflight()
+                .PrepareAsync(new(task with { Limits = new(TimeSpan.FromMinutes(minutes)) }, VerifiedModel), CancellationToken.None));
+            Assert.Contains("from 1 to 60 minutes", refusal.Message);
         }
         Assert.Equal("python3 git=1:2.39", ComparisonPreflight.NormalizePackages("  python3\n git=1:2.39 "));
 
@@ -324,7 +337,7 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
     {
         var valid = ComparisonPreflight.Effective("first", new(ModelStrategyKind.Fixed, "gpt-6-luna"));
         var second = ComparisonPreflight.Effective("second", new(ModelStrategyKind.Fixed, "gpt-6.1-terra"));
-        var task = new ComparisonCore.TaskDefinition("task", "pinned-commit", "Change the sample output", "missing-image", ComparisonPreflight.RunTimeout,
+        var task = new ComparisonCore.TaskDefinition("task", "pinned-commit", "Change the sample output", "missing-image", TaskLimits.DefaultRunTimeout,
             TimeSpan.FromMinutes(2), [new("acceptance", "python-line", Arguments: ["sample.py", "expected"])],
             "missing-repository", "missing-baseline", PreparedState: "missing-state");
         var preparation = new TaskPreparation(PreparationStatus.Ready, null, "pinned-commit", "missing-image", "missing-state", 0, 1);
@@ -354,7 +367,7 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         File.WriteAllText(Path.Combine(fixture.Root, "sample.py"), "print('uncommitted')\n");
         var task = new TaskDraft(fixture.Root, commit, "Change the sample output", "python3",
             "printf \"message = 'expected'\\n\" > generated.py", "python-line", ["sample.py", "expected"],
-            new(ComparisonPreflight.RunTimeout));
+            new(TaskLimits.DefaultRunTimeout));
 
         var first = (await Assert.ThrowsAsync<TaskPreparationException>(() => new ComparisonPreflight()
             .PrepareAsync(new(task, VerifiedModel), deadline.Token))).Preparation;

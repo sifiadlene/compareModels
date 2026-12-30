@@ -9,6 +9,29 @@ public sealed class SdkUsageEvidenceTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"sdk-usage-{Guid.NewGuid():N}");
 
     [Fact]
+    public void RunEvents_ReceiveOnlyTurnAbortAndErrorTypes()
+    {
+        var events = new List<ComparisonCore.ExecutionEvent>();
+        var usage = new SdkUsageEvidence(new EvidenceStore(_root), "fixed", retainRaw: false)
+        {
+            Events = new Progress(events.Add)
+        };
+
+        usage.Record(CreateEvent("assistant.turn_start", """{"turnId":"1"}"""));
+        usage.Record(CreateEvent("assistant.usage", """{"model":"fixed","inputTokens":1}"""));
+        usage.Record(CreateEvent("session.idle", "{}"));
+        usage.Record(CreateEvent("abort", """{"reason":"user"}"""));
+
+        Assert.Equal([new(ComparisonCore.RunEventKind.Session, "assistant.turn_start"),
+            new(ComparisonCore.RunEventKind.Session, "abort")], events);
+    }
+
+    private sealed class Progress(Action<ComparisonCore.ExecutionEvent> report) : IProgress<ComparisonCore.ExecutionEvent>
+    {
+        public void Report(ComparisonCore.ExecutionEvent value) => report(value);
+    }
+
+    [Fact]
     public void LiveCallback_RetainsReportedValuesWithoutInventingMissingCounts()
     {
         var evidence = new EvidenceStore(_root);

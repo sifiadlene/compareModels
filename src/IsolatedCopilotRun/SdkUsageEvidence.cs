@@ -15,8 +15,16 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedM
     private long? _checkpointNanoAiu;
     private readonly List<string> _turnModels = [];
 
+    /// <summary>Receives the type of each turn, message, abort and error event; set once a Run submits its prompt.</summary>
+    public IProgress<ExecutionEvent>? Events { get; set; }
+
     public void Record(SessionEvent sessionEvent)
     {
+        if (sessionEvent is AssistantTurnStartEvent or AssistantTurnEndEvent or AssistantMessageEvent or AbortEvent
+            or SessionErrorEvent or ModelCallFailureEvent)
+        {
+            Events?.Report(new(RunEventKind.Session, sessionEvent.Type));
+        }
         if (sessionEvent is AssistantTurnEndEvent { Data.Model: { Length: > 0 } turnModel })
         {
             using (_gate.EnterScope())

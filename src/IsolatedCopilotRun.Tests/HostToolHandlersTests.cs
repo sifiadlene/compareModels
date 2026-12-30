@@ -35,6 +35,67 @@ public sealed class HostToolHandlersTests : IDisposable
         },
         _evidence);
 
+    private sealed class Events : IProgress<ComparisonCore.ExecutionEvent>
+    {
+        public List<ComparisonCore.ExecutionEvent> Items { get; } = [];
+        public void Report(ComparisonCore.ExecutionEvent value)
+        {
+            lock (Items)
+            {
+                Items.Add(value);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task StoppedRun_RejectsNewCallsWithoutDispatchingThem()
+    {
+        var events = new Events();
+        using var stop = new CancellationTokenSource();
+        var tools = new HostToolHandlers((commandLine, standardInput, timeout, _) =>
+        {
+            _calls.Add((commandLine, standardInput, timeout));
+            return Task.FromResult(_next());
+        }, () => Task.CompletedTask, _evidence, events, stop.Token);
+
+        await tools.ViewAsync("slugify.py");
+        stop.Cancel();
+        var ended = await tools.BashAsync("ls", 5);
+
+        Assert.Single(_calls);
+        Assert.Equal(("rejected", "run ended"), (ended.Status, ended.Reason));
+        Assert.Equal("run ended", Records()[^1].GetProperty("reason").GetString());
+        Assert.Equal(
+            [new(ComparisonCore.RunEventKind.ToolStarted, "view"), new(ComparisonCore.RunEventKind.ToolCompleted, "view"),
+                new(ComparisonCore.RunEventKind.ToolFailed, "bash")],
+            events.Items);
+    }
+
+    [Fact]
+    public async Task StoppedRun_CancelsTheCallInFlightAndStopsTheWorkload()
+    {
+        using var stop = new CancellationTokenSource();
+        var dispatched = new TaskCompletionSource();
+        var tools = new HostToolHandlers(async (_, _, _, token) =>
+        {
+            dispatched.SetResult();
+            await Task.Delay(Timeout.Infinite, token);
+            return new("completed", 0, "");
+        }, () =>
+        {
+            _kills++;
+            return Task.CompletedTask;
+        }, _evidence, stop: stop.Token);
+
+        var call = tools.BashAsync("sleep 300", 600);
+        await dispatched.Task;
+        stop.Cancel();
+        var ended = await call.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal("run ended", ended.Reason);
+        Assert.Equal(1, _kills);
+    }
+
     private JsonElement[] Records() => File.ReadAllLines(Path.Combine(_evidence.Directory, "tools.jsonl"))
         .Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToArray();
 

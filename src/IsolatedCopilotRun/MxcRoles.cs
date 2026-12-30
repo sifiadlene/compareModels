@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Microsoft.Mxc.Sdk.V1;
 using MxcTaskNetwork;
@@ -16,6 +17,9 @@ public sealed record CommandOutput(int ExitCode, string Output);
 public static class MxcRoles
 {
     public const int OutputLimit = 64 * 1024;
+
+    /// <summary>Exception data key holding the release diagnostic of a role that failed while starting.</summary>
+    public const string ReleaseFailureKey = "compareModels.mxcRelease";
     public const string WorkloadExports = "export PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/workload LANG=C.UTF-8";
 
     // PID 1 never reaps, so killed workloads remain as zombies (state Z). Zombies run no code, so only live
@@ -86,32 +90,46 @@ public static class MxcRoles
 
 /// <summary>
 /// App-owned record of MXC roles a command has provisioned. A marker is written before the first role starts and
-/// removed only after every role's release is verified, so an unverified release blocks later commands.
+/// removed only after every role's release is verified, so an unverified release blocks later commands. The marker
+/// names its owner process and each role's identity, so a leftover from a process that has exited can be recovered.
 /// </summary>
-public sealed class RunLedger(string runId, string evidence)
+public sealed class RunLedger(string runId, string evidence, string? directory = null)
 {
-    private readonly HashSet<string> _active = [];
+    private const string Format = "cm-ledger 2";
+    private readonly Dictionary<string, string> _active = new(StringComparer.Ordinal);
+    private readonly string _directory = directory ?? Directory;
 
     public static string Directory { get; } = Path.Combine(RunPaths.RunsRoot, "active-mxc-roles");
 
     public string RunId { get; } = runId;
 
-    private string Marker => Path.Combine(Directory, RunId);
+    private string Marker => Path.Combine(_directory, RunId);
 
-    public static string? FindLeftover() => System.IO.Directory.Exists(Directory)
-        ? System.IO.Directory.EnumerateFiles(Directory, "cm5-*").Select(Path.GetFileName).FirstOrDefault()
-        : null;
+    /// <summary>Recovers what it can and returns the first leftover marker that still blocks, or null.</summary>
+    public static string? FindLeftover() => RecoverLeftovers(Directory, ReleaseRecorded, IsOwnerAlive);
 
-    /// <summary>Records a role before it is provisioned.</summary>
-    public void Start(string role)
+    /// <summary>Records a role before it is provisioned, with its identity when it is already known.</summary>
+    public void Start(string role, string identity = "")
     {
-        System.IO.Directory.CreateDirectory(Directory);
-        _active.Add(role);
-        File.WriteAllText(Marker, $"{evidence}\n{string.Join('\n', _active)}\n");
+        _active[role] = identity;
+        Write();
+    }
+
+    /// <summary>Records the identity of a started role, which recovery needs to release only that resource.</summary>
+    public void Identify(string role, string identity)
+    {
+        _active[role] = identity;
+        Write();
     }
 
     /// <summary>Records a role whose release was verified.</summary>
-    public void Release(string role) => _active.Remove(role);
+    public void Release(string role)
+    {
+        if (_active.Remove(role) && _active.Count != 0)
+        {
+            Write();
+        }
+    }
 
     internal bool HasUnreleasedRoles => _active.Count != 0;
 
@@ -130,8 +148,216 @@ public sealed class RunLedger(string runId, string evidence)
 
         return true;
     }
+
+    private void Write()
+    {
+        System.IO.Directory.CreateDirectory(_directory);
+        using var self = Process.GetCurrentProcess();
+        var lines = new List<string>
+        {
+            Format, $"owner {Environment.ProcessId} {self.StartTime.ToUniversalTime().Ticks}", $"evidence {evidence}"
+        };
+        lines.AddRange(_active.Select(role => $"role {role.Key} {role.Value}".TrimEnd()));
+        string partial = $"{Marker}.{Guid.NewGuid():N}.partial";
+        File.WriteAllText(partial, string.Join('\n', lines) + "\n");
+        File.Move(partial, Marker, overwrite: true);
+    }
+
+    /// <summary>
+    /// Releases leftover markers whose owner process has exited, touching only each marker's recorded executor container
+    /// or agent session. A marker that is unreadable, still owned, or has a role without a recorded identity, or whose
+    /// release cannot be verified, stays in place and is returned. Evidence of each recovery is written under
+    /// <c>recovered</c> before its marker is removed.
+    /// </summary>
+    internal static string? RecoverLeftovers(string directory, Func<string, bool> release, Func<int, long, bool> isOwnerAlive)
+    {
+        if (!System.IO.Directory.Exists(directory))
+        {
+            return null;
+        }
+        using var serial = new Mutex(false, @"Local\compareModels-mxc-role-ledger");
+        try
+        {
+            serial.WaitOne();
+        }
+        catch (AbandonedMutexException)
+        {
+            // The previous holder exited; the ledger files themselves are rewritten atomically.
+        }
+        try
+        {
+            string? blocking = null;
+            foreach (string marker in System.IO.Directory.EnumerateFiles(directory, "cm5-*").Order(StringComparer.Ordinal))
+            {
+                string name = Path.GetFileName(marker);
+                if (name.EndsWith(".partial", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                string[] lines;
+                try
+                {
+                    lines = File.ReadAllLines(marker);
+                }
+                catch (IOException)
+                {
+                    blocking ??= name;
+                    continue;
+                }
+                var roles = lines.Skip(3).Select(line => line.Split(' ', 3)).ToArray();
+                if (lines.Length < 3 || lines[0] != Format || lines[1].Split(' ') is not ["owner", var pid, var started]
+                    || !int.TryParse(pid, out int owner) || !long.TryParse(started, out long ticks)
+                    || roles.Any(role => role is not ["role", _, { Length: > 0 }])
+                    || isOwnerAlive(owner, ticks))
+                {
+                    blocking ??= name;
+                    continue;
+                }
+                var released = new JsonArray();
+                bool verified = true;
+                foreach (var role in roles)
+                {
+                    bool ok;
+                    try
+                    {
+                        ok = release(role[2]);
+                    }
+                    catch (Exception exception) when (exception is IOException or InvalidOperationException or MxcException
+                        or System.ComponentModel.Win32Exception or TimeoutException)
+                    {
+                        ok = false;
+                    }
+                    released.Add(new JsonObject { ["role"] = role[1], ["identity"] = role[2], ["releaseVerified"] = ok });
+                    verified &= ok;
+                }
+                if (!verified)
+                {
+                    blocking ??= name;
+                    continue;
+                }
+                string recovered = System.IO.Directory.CreateDirectory(Path.Combine(directory, "recovered")).FullName;
+                string target = Path.Combine(recovered, name + ".json");
+                string partial = $"{target}.{Guid.NewGuid():N}.partial";
+                File.WriteAllText(partial, new JsonObject
+                {
+                    ["marker"] = name,
+                    ["ownerProcess"] = owner,
+                    ["recoveredAt"] = DateTimeOffset.UtcNow,
+                    ["roles"] = released
+                }.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                File.Move(partial, target, overwrite: true);
+                File.Delete(marker);
+            }
+            return blocking;
+        }
+        finally
+        {
+            serial.ReleaseMutex();
+        }
+    }
+
+    /// <summary>True unless the process with this ID is gone or was started at a different time (its ID was reused).</summary>
+    internal static bool IsOwnerAlive(int processId, long startTicksUtc)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            return process.StartTime.ToUniversalTime().Ticks == startTicksUtc;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // Unknown is treated as alive: an owner that cannot be inspected might still be using its roles.
+            return true;
+        }
+    }
+
+    /// <summary>Releases one recorded role of an exited owner and returns whether its absence is verified.</summary>
+    internal static bool ReleaseRecorded(string identity) => identity.Split(' ') switch
+    {
+        ["executor", var id, var container] when id.StartsWith("wslc:", StringComparison.Ordinal) =>
+            MxcExecutor.Release(new ContainerId(id), container).Verified,
+        ["agent", var session] when session.StartsWith("cm5-", StringComparison.Ordinal) =>
+            WslcInventory.SessionAbsent(session),
+        _ => false
+    };
 }
 
+/// <summary>
+/// Reads the WSLc inventory through <c>wslc</c> to confirm, independently of MXC's own records, that an app-owned
+/// executor container or agent session no longer exists. It never changes a container or session.
+/// </summary>
+internal static class WslcInventory
+{
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
+    private const string DaemonPrefix = "mxc-wslc-daemon-";
+
+    public static bool SessionAbsent(string name)
+    {
+        // A released agent's session can be listed for a moment after its workload exits.
+        for (int attempt = 0; ; attempt++)
+        {
+            if (!Sessions().Contains(name))
+            {
+                return true;
+            }
+            if (attempt == 10)
+            {
+                return false;
+            }
+            Thread.Sleep(1000);
+        }
+    }
+
+    /// <summary>True when no MXC daemon session lists a container whose ID starts with <paramref name="container"/>.</summary>
+    public static bool ContainerAbsent(string container)
+    {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(container, @"\A[0-9a-f]{12,64}\z"))
+        {
+            return false;
+        }
+        foreach (string session in Sessions().Where(name => name.StartsWith(DaemonPrefix, StringComparison.Ordinal)))
+        {
+            string listed;
+            try
+            {
+                listed = Wslc("--session", session, "list", "--all", "--no-trunc", "--quiet");
+            }
+            catch (InvalidOperationException) when (!Sessions().Contains(session))
+            {
+                // The daemon session ended while it was being read, and its containers with it.
+                continue;
+            }
+            if (listed.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Any(id => id.StartsWith(container, StringComparison.Ordinal)))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static HashSet<string> Sessions() =>
+        [.. Wslc("system", "session", "list").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Skip(1).Select(line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            .Where(columns => columns.Length >= 3 && int.TryParse(columns[0], out _)).Select(columns => columns[^1])];
+
+    private static string Wslc(params string[] arguments)
+    {
+        using var timeout = new CancellationTokenSource(Limit);
+        try
+        {
+            return Task.Run(() => RunImages.WslcAsync(timeout.Token, arguments)).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException)
+        {
+            throw new TimeoutException("The WSLc inventory could not be read in time.");
+        }
+    }
+}
 /// <summary>
 /// A provisioned MXC WSLc container that runs one exec at a time. WSLc allows a single exec in flight per sandbox and
 /// <see cref="MxcProcess.Kill"/> does not end an exec, so every exec is bounded inside the guest; an exec that outlives
@@ -152,10 +378,14 @@ public sealed class MxcExecutor : IDisposable
 
     private readonly RunLedger? _ledger;
     private readonly string _role;
+    private string? _container;
 
     private MxcExecutor(ContainerId id, RunLedger? ledger, string role) => (Id, _ledger, _role) = (id, ledger, role);
 
     public ContainerId Id { get; }
+
+    /// <summary>The WSLc container ID (the guest hostname), used to verify release independently of MXC.</summary>
+    internal string? Container => _container;
 
     /// <summary>Provisions and starts a role, then creates an empty in-guest <c>/workspace</c> owned by <paramref name="workspaceOwner"/>.</summary>
     public static async Task<MxcExecutor> ProvisionAsync(
@@ -174,23 +404,32 @@ public sealed class MxcExecutor : IDisposable
         {
             await Task.Run(() => MxcLifecycle.StartContainer(executor.Id), cancellationToken);
             var created = await executor.ProbeAsync(
-                $"mkdir /workspace && chown {workspaceOwner} /workspace && chmod 0755 /workspace", cancellationToken);
+                $"mkdir /workspace && chown {workspaceOwner} /workspace && chmod 0755 /workspace && cat /etc/hostname",
+                cancellationToken);
             if (created.ExitCode != 0)
             {
                 throw new InvalidOperationException($"The role workspace could not be created: {created.Output.Trim()}");
             }
+            string container = created.Output.Trim();
+            if (!Regex.IsMatch(container, @"\A[0-9a-f]{12,64}\z"))
+            {
+                throw new InvalidOperationException("The role's WSLc container identity could not be read.");
+            }
+            executor._container = container;
+            ledger?.Identify(role, $"executor {executor.Id.Value} {container}");
 
             return executor;
         }
-        catch
+        catch (Exception exception)
         {
             try
             {
                 executor.Dispose();
             }
-            catch (InvalidOperationException)
+            catch (InvalidOperationException release)
             {
                 // The provisioning failure is reported; the run ledger keeps the unverified release visible.
+                exception.Data[MxcRoles.ReleaseFailureKey] = release.Message;
             }
 
             throw;
@@ -306,7 +545,11 @@ public sealed class MxcExecutor : IDisposable
         return stdout;
     }
 
-    /// <summary>Stops and deprovisions the role and proves that it no longer accepts an exec.</summary>
+    /// <summary>
+    /// Stops and deprovisions the role, then proves it is gone: MXC reports the sandbox as not provisioned and no MXC
+    /// WSLc daemon session lists its container. A cancelled exec makes MXC remove the sandbox itself, so a lost role is
+    /// verified by the same proof rather than by a successful stop.
+    /// </summary>
     public void Dispose()
     {
         if (_released)
@@ -315,29 +558,76 @@ public sealed class MxcExecutor : IDisposable
         }
 
         _released = true;
-        bool stopped = Try(() => MxcLifecycle.StopContainer(Id));
-        bool deprovisioned = Try(() => MxcLifecycle.DeprovisionContainer(Id));
-        bool gone = !Try(() => MxcLifecycle.RunInContainer(Id, new ExecutionRequest("/bin/true")));
-        if (_lost || !stopped || !deprovisioned || !gone)
+        var release = Release(Id, _container);
+        if (!release.Verified)
         {
-            throw new InvalidOperationException(
-                $"MXC role release is unverified (lost={_lost}, stopped={stopped}, deprovisioned={deprovisioned}, gone={gone}).");
+            throw new InvalidOperationException($"MXC role release is unverified (lost={_lost}, stopped={release.Stopped}, "
+                + $"deprovisioned={release.Deprovisioned}, gone={release.Gone}, absent={release.Absent}).");
         }
 
         _ledger?.Release(_role);
     }
 
-    private static bool Try(Action action)
+    internal readonly record struct ReleaseResult(bool Stopped, bool Deprovisioned, bool Gone, bool Absent)
     {
-        try
+        public bool Verified => Stopped && Deprovisioned && Gone && Absent;
+    }
+
+    /// <summary>Releases a provisioned sandbox by its MXC and WSLc identities; every step is bounded.</summary>
+    internal static ReleaseResult Release(ContainerId id, string? container)
+    {
+        bool stopped = Lifecycle(() => MxcLifecycle.StopContainer(id));
+        bool deprovisioned = Lifecycle(() => MxcLifecycle.DeprovisionContainer(id));
+        bool gone = Bounded(() => MxcLifecycle.RunInContainer(id, new ExecutionRequest("/bin/true"))) == ErrorCode.NotProvisioned;
+        bool absent = false;
+        if (gone && container is not null)
         {
-            action();
-            return true;
+            try
+            {
+                absent = WslcInventory.ContainerAbsent(container);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or TimeoutException or IOException
+                or System.ComponentModel.Win32Exception)
+            {
+                absent = false;
+            }
         }
-        catch (MxcException)
+        return new(stopped, deprovisioned, gone, absent);
+    }
+
+    /// <summary>A lifecycle step succeeds, or MXC reports the sandbox is no longer provisioned; transient errors are retried.</summary>
+    private static bool Lifecycle(Action action)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            return false;
+            if (attempt != 0)
+            {
+                Thread.Sleep(TimeSpan.FromSeconds(5));
+            }
+            if (Bounded(action) is ErrorCode.Success or ErrorCode.NotProvisioned)
+            {
+                return true;
+            }
         }
+        return false;
+    }
+
+    /// <summary>Runs one MXC call for at most a minute; a stalled call is reported as a backend error.</summary>
+    private static ErrorCode Bounded(Action action)
+    {
+        var call = Task.Run(() =>
+        {
+            try
+            {
+                action();
+                return ErrorCode.Success;
+            }
+            catch (MxcException exception)
+            {
+                return exception.Code is ErrorCode.Success ? ErrorCode.BackendError : exception.Code;
+            }
+        });
+        return call.Wait(TimeSpan.FromMinutes(1)) ? call.Result : ErrorCode.BackendError;
     }
 
     private async Task<CommandOutput> OutputAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken)
@@ -444,11 +734,12 @@ public sealed class MxcAgent : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly RunLedger? _ledger;
     private readonly string _role;
+    private readonly string _name;
     private TcpClient? _client;
 
-    private MxcAgent(MxcProcess process, RunLedger? ledger, string role)
+    private MxcAgent(MxcProcess process, RunLedger? ledger, string role, string name)
     {
-        (_ledger, _role) = (ledger, role);
+        (_ledger, _role, _name) = (ledger, role, name);
         _process = process;
         _listener = new TcpListener(IPAddress.Loopback, 0);
         _listener.Start();
@@ -480,7 +771,7 @@ public sealed class MxcAgent : IAsyncDisposable
         CancellationToken cancellationToken, RunLedger? ledger = null, string role = "agent", string probe = "")
     {
         Directory.CreateDirectory(storage);
-        ledger?.Start(role);
+        ledger?.Start(role, $"agent {name}");
         var process = await MxcContainer.SpawnAsync(new ContainerRequest(MxcRoles.Command(["/bin/bash", "-c", Script.ReplaceLineEndings("\n"), "agent",
             secrets.Count > 1 ? "auth" : "none", probe.ReplaceLineEndings("\n")]))
         {
@@ -489,7 +780,7 @@ public sealed class MxcAgent : IAsyncDisposable
             Network = network,
             TimeoutMs = (uint)lifetime.TotalMilliseconds,
         }, cancellationToken: cancellationToken);
-        var agent = new MxcAgent(process, ledger, role);
+        var agent = new MxcAgent(process, ledger, role, name);
         try
         {
             await process.StandardInput!.WriteAsync(Encoding.UTF8.GetBytes(string.Concat(secrets.Select(secret => secret + "\n"))),
@@ -509,15 +800,16 @@ public sealed class MxcAgent : IAsyncDisposable
 
             return agent;
         }
-        catch
+        catch (Exception exception)
         {
             try
             {
                 await agent.DisposeAsync();
             }
-            catch (InvalidOperationException)
+            catch (InvalidOperationException release)
             {
                 // The start failure is reported; the run ledger keeps the unverified release visible.
+                exception.Data[MxcRoles.ReleaseFailureKey] = release.Message;
             }
 
             throw;
@@ -557,7 +849,10 @@ public sealed class MxcAgent : IAsyncDisposable
         }
     }
 
-    /// <summary>Closes the relay, waits for the workload to exit, and proves the loopback listener is closed.</summary>
+    /// <summary>
+    /// Closes the relay and waits for the workload to exit, killing it if it does not; then proves the loopback listener is
+    /// closed and the agent's WSLc session (named after the container) no longer exists.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         _stop.Cancel();
@@ -571,26 +866,55 @@ public sealed class MxcAgent : IAsyncDisposable
         {
         }
 
-        bool exited;
-        try
+        bool killed = false;
+        bool exited = await ExitedAsync(TimeSpan.FromSeconds(30));
+        if (!exited)
         {
-            await _process.WaitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(60));
-            exited = true;
-        }
-        catch (TimeoutException)
-        {
-            exited = false;
+            // A workload that is not relaying (for example one that never became ready) does not end when stdin closes.
+            try
+            {
+                _process.Kill();
+                killed = true;
+            }
+            catch (Exception exception) when (exception is MxcException or InvalidOperationException)
+            {
+            }
+            exited = await ExitedAsync(TimeSpan.FromSeconds(30));
         }
 
         await Task.WhenAll(_pump, _stderr).WaitAsync(TimeSpan.FromSeconds(10)).ContinueWith(_ => { }, TaskScheduler.Default);
         _process.Dispose();
         _stop.Dispose();
         bool listening = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(endpoint => endpoint.Port == Port);
-        if (!exited || listening)
+        bool absent;
+        try
         {
-            throw new InvalidOperationException($"Agent release is unverified (exited={exited}, listening={listening}).");
+            absent = exited && await Task.Run(() => WslcInventory.SessionAbsent(_name));
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or TimeoutException or IOException
+            or System.ComponentModel.Win32Exception)
+        {
+            absent = false;
+        }
+        if (!exited || listening || !absent)
+        {
+            throw new InvalidOperationException(
+                $"Agent release is unverified (exited={exited}, killed={killed}, listening={listening}, absent={absent}).");
         }
 
         _ledger?.Release(_role);
+    }
+
+    private async Task<bool> ExitedAsync(TimeSpan limit)
+    {
+        try
+        {
+            await _process.WaitAsync(CancellationToken.None).WaitAsync(limit);
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            return false;
+        }
     }
 }

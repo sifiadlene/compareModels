@@ -15,11 +15,13 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
         byte[]? archive = null;
         string? candidateIdentity = null;
         string? captureFailure = null;
+        // Cancelled with the Run or at its deadline, so no further host tool call reaches the executor.
+        using var toolStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         try
         {
-            if (request.Timeout != TimeSpan.FromMinutes(10))
+            if (!TaskLimits.IsSupportedRunTimeout(request.Timeout))
             {
-                throw new ComparisonBlockedException("The verified Run requires a ten-minute limit.");
+                throw new ComparisonBlockedException("The Run's execution limit is outside the supported range.");
             }
             var inputs = await preflight.RecheckAsync(request.RepositoryPath, request.StartingCommit, request.BaselineIdentity,
                 request.PreparedEnvironment, request.AgentEnvironment, request.PreparedState, request.Configuration, cancellationToken);
@@ -27,7 +29,8 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
                 async (session, collected, guard) =>
                 {
                     usage = collected;
-                    agent = await SubmitAsync(session, guard, request, cancellationToken);
+                    collected.Events = request.Events;
+                    agent = await SubmitAsync(session, guard, request, toolStop, cancellationToken);
                 },
                 cancellationToken, async (executor, evidence, token) =>
                 {
@@ -35,6 +38,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
                     {
                         return;
                     }
+                    request.Events?.Report(new(RunEventKind.Stage, "Capture"));
                     try
                     {
                         await executor.KillWorkloadAsync();
@@ -59,7 +63,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
                     {
                         captureFailure = $"Candidate capture or diff is unavailable ({exception.GetType().Name}).";
                     }
-                });
+                }, runTimeout: request.Timeout, events: request.Events, toolStop: toolStop.Token);
             if (agent is null)
             {
                 throw new RunInfrastructureException("The approved Run did not reach submission.", CleanupStatus.Verified);
@@ -120,11 +124,13 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
     }
 
     private static async Task<ExecutionResult> SubmitAsync(CopilotSession session, InferenceGuard guard,
-        ExecutionRequest request, CancellationToken cancellationToken)
+        ExecutionRequest request, CancellationTokenSource toolStop, CancellationToken cancellationToken)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(request.Timeout);
+        using var stopTools = deadline.Token.Register(toolStop.Cancel);
         deadline.Token.ThrowIfCancellationRequested();
+        request.Events?.Report(new(RunEventKind.Stage, "Agent"));
         long started = Stopwatch.GetTimestamp();
         AssistantMessageEvent? reply;
         try

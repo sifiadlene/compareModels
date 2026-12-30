@@ -32,7 +32,7 @@
                              TextChanged="DraftChanged" />
                     <TextBox x:Name="CpuLimit" Header="CPU limit (cores; not enforceable on this backend, leave blank)" TextChanged="DraftChanged" />
                     <TextBox x:Name="MemoryLimit" Header="Memory limit (MiB; not enforceable on this backend, leave blank)" TextChanged="DraftChanged" />
-                    <TextBox x:Name="ExecutionLimit" Header="Execution limit (minutes)" Text="10" TextChanged="DraftChanged" />
+                    <TextBox x:Name="ExecutionLimit" Header="Execution limit per Run (minutes, 1 to 60; default 10)" Text="10" TextChanged="DraftChanged" />
                 </StackPanel>
                 <TextBlock Text="Configurations" Style="{ThemeResource SubtitleTextBlockStyle}" />
                 <StackPanel x:Name="ConfigurationForm" Spacing="8">
@@ -57,15 +57,21 @@
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <Button x:Name="PrepareButton" Content="Preflight and review" Click="Prepare_Click"
                             AutomationProperties.AutomationId="ComparisonPrepare" />
-                    <Button x:Name="CancelButton" Content="Cancel" Click="Cancel_Click" IsEnabled="False"
+                    <Button x:Name="CancelRunButton" Content="Cancel Run" Click="CancelRun_Click" IsEnabled="False"
+                            AutomationProperties.AutomationId="RunCancel" />
+                    <Button x:Name="CancelButton" Content="Stop Comparison" Click="Cancel_Click" IsEnabled="False"
                             AutomationProperties.AutomationId="ComparisonCancel" />
                 </StackPanel>
                 <TextBlock x:Name="StatusText" Text="No Run started." TextWrapping="Wrap"
                            AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="ComparisonStatus" />
+                <TextBlock x:Name="LiveEvents" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                           AutomationProperties.AutomationId="RunEvents" />
                 <TextBlock Text="Local history" Style="{ThemeResource SubtitleTextBlockStyle}" />
                 <ComboBox x:Name="History" Header="Saved Comparisons" PlaceholderText="Select a Comparison"
                           DisplayMemberPath="Label" SelectionChanged="HistoryChanged"
                           AutomationProperties.AutomationId="ComparisonHistory" />
+                <Button x:Name="RerunButton" Content="Rerun this Comparison" Click="Rerun_Click"
+                        AutomationProperties.AutomationId="ComparisonRerun" />
                 <TextBlock x:Name="ResultText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                            AutomationProperties.AutomationId="ComparisonResult" />
                 <TextBox x:Name="Diff" Header="Code diff (untrusted text)" Text="Not available." IsReadOnly="True"

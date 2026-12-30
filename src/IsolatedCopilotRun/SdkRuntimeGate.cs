@@ -248,7 +248,8 @@ internal static class SdkRuntimeGate
     internal static async Task VerifyComparisonSessionAsync(RunPaths paths, PreparedImage agentImage, MxcExecutor executor,
         string credential, string model, EvidenceStore evidence, JsonObject report, RunLedger ledger,
         CancellationToken cancellationToken, Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit = null,
-        Func<ImmutableArray<StrategyAvailability>, Task>? catalog = null)
+        Func<ImmutableArray<StrategyAvailability>, Task>? catalog = null, TimeSpan? runTimeout = null,
+        IProgress<ExecutionEvent>? events = null, CancellationToken toolStop = default)
     {
         string sdk = typeof(CopilotClient).Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "";
@@ -257,9 +258,10 @@ internal static class SdkRuntimeGate
         evidence.AddSecret(connectionToken);
         report["executorPrivilege"] = await IsolationChecks.VerifyExecutorAsync(executor, cancellationToken);
         report["taskNetwork"] = await VerifyTaskNetworkAsync(executor, cancellationToken);
-        var definitions = CreateToolDefinitions(HostToolHandlers.ForExecutor(executor, evidence));
+        var definitions = CreateToolDefinitions(HostToolHandlers.ForExecutor(executor, evidence, events, toolStop));
         await VerifyInAgentAsync(paths, agentImage, executor, sdk, connectionToken, evidence, report, definitions,
-            cancellationToken, model, credential, null, ledger, comparison: true, submit: submit, catalog: catalog);
+            cancellationToken, model, credential, null, ledger, comparison: true, submit: submit, catalog: catalog,
+            runTimeout: runTimeout);
     }
 
     private static async Task<JsonObject> VerifyTaskNetworkAsync(MxcExecutor executor, CancellationToken token)
@@ -406,7 +408,8 @@ internal static class SdkRuntimeGate
         RunPaths paths, PreparedImage image, MxcExecutor executor, string? sdk, string connectionToken, EvidenceStore evidence,
         JsonObject report, AIFunction[] definitions, CancellationToken cancellationToken, string? model, string? githubToken,
         SdkSlugifyRun? run, RunLedger ledger, bool comparison = false,
-        Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit = null, Func<ImmutableArray<StrategyAvailability>, Task>? catalog = null)
+        Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit = null, Func<ImmutableArray<StrategyAvailability>, Task>? catalog = null,
+        TimeSpan? runTimeout = null)
     {
         // The credential-free agent needs no endpoint; TEST-NET-1 is unroutable, so the proxy permits nothing reachable.
         // With a credential, the agent may also CONNECT to the pinned Copilot service hosts, resolved on the host.
@@ -419,13 +422,15 @@ internal static class SdkRuntimeGate
               "service hosts; model requests leave only from the host inference guard";
         report["agentTransport"] = "stdio relay to a single-accept loopback listener; no port mapping";
         string storage = paths.SessionStorage("agent");
-        TimeSpan lifetime = TimeSpan.FromMinutes(submit is not null ? 15 : run is null ? 10 : run.RunTimeoutMinutes + 10);
+        TimeSpan lifetime = submit is not null ? (runTimeout ?? TaskLimits.DefaultRunTimeout) + TimeSpan.FromMinutes(5)
+            : TimeSpan.FromMinutes(run is null ? 10 : run.RunTimeoutMinutes + 10);
         string probe = services is null ? "" : ServiceNetworkProbe(await ResolveServiceAddressAsync(cancellationToken));
         try
         {
             var agent = await MxcAgent.StartAsync(image, network, $"{ledger.RunId}-agent", storage,
                 githubToken is null ? [connectionToken] : [connectionToken, githubToken], lifetime, cancellationToken, ledger,
                 probe: probe);
+            bool completed = false;
             try
             {
                 (report["agentPrivilege"], report["runtimeProcessPrivilege"]) = IsolationChecks.VerifyAgent(agent.Diagnostics);
@@ -446,11 +451,19 @@ internal static class SdkRuntimeGate
                 {
                     report["stage"] = "AgentCleanup";
                 }
+                completed = true;
             }
             finally
             {
-                await agent.DisposeAsync();
-                report["agentContainerDeleted"] = true;
+                try
+                {
+                    await agent.DisposeAsync();
+                    report["agentContainerDeleted"] = true;
+                }
+                catch (InvalidOperationException release) when (ComparisonPreflight.RecordRelease(report, release.Message) && !completed)
+                {
+                    // The session failure is reported; the run ledger keeps the unverified release.
+                }
             }
         }
         finally

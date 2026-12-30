@@ -122,12 +122,50 @@ internal sealed class ComparisonHistory : IDisposable
 
     public RunArtifacts ReadArtifacts(Guid runId)
     {
+        RequireRun(runId);
+        string directory = Path.Combine(_artifacts, Key(runId));
+        return new(ReadArtifact(Path.Combine(directory, "change.patch")), ReadArtifact(Path.Combine(directory, "transcript.txt")));
+    }
+
+    /// <summary>Appends one event line; a crash can leave only the last line incomplete.</summary>
+    public void AppendEvent(RunEvent runEvent)
+    {
+        string directory = Path.Combine(_artifacts, Key(runEvent.RunId));
+        Directory.CreateDirectory(directory);
+        File.AppendAllText(Path.Combine(directory, "events.jsonl"), JsonSerializer.Serialize(runEvent) + "\n");
+    }
+
+    public ImmutableArray<RunEvent> ReadEvents(Guid runId)
+    {
+        RequireRun(runId);
+        if (ReadArtifact(Path.Combine(_artifacts, Key(runId), "events.jsonl")) is not { } text)
+        {
+            return [];
+        }
+        var events = ImmutableArray.CreateBuilder<RunEvent>();
+        foreach (string line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            try
+            {
+                if (JsonSerializer.Deserialize<RunEvent>(line) is { } runEvent && runEvent.RunId == runId)
+                {
+                    events.Add(runEvent);
+                }
+            }
+            catch (JsonException)
+            {
+                // A torn line from an interrupted write is skipped; the events before it remain.
+            }
+        }
+        return events.ToImmutable();
+    }
+
+    private void RequireRun(Guid runId)
+    {
         if (Read<Run>("SELECT payload FROM runs WHERE id = $id", ("$id", Key(runId))).IsEmpty)
         {
             throw new KeyNotFoundException($"No Run with ID {runId}.");
         }
-        string directory = Path.Combine(_artifacts, Key(runId));
-        return new(ReadArtifact(Path.Combine(directory, "change.patch")), ReadArtifact(Path.Combine(directory, "transcript.txt")));
     }
 
     public void Dispose() => _owner.Dispose();

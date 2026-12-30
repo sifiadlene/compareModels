@@ -733,3 +733,34 @@ The host registers only the six SDK 2 host-owned tools and verifies the
 selected model's initialized tool set. Do not treat this bounded proof as
 evidence of resistance to deliberate container escapes or the safety of
 arbitrary Tasks.
+
+### Run control and recovery
+
+Status for issue #13: the execution limit is set per Task from 1 to 60
+minutes (default 10) and bounds the agent workload's lifetime. Each Run gets
+its own cancellation: cancelling it closes host-tool admission, cancels the
+tool call in flight, aborts the agent turn, and saves a cancelled outcome; the
+next scheduled Run starts only after a verified release. A Run that reaches
+its deadline also stops its host tools. Typed Run events (stage, host tool
+name and result, allowlisted agent session event types) are appended to
+`events.jsonl` as they arrive, capped per Run, and survive an interrupted Run.
+An explicit rerun prepares a new Comparison from saved Tasks and
+Configurations and requires the same approval.
+
+Measured with MXC 1.3.0 and WSL 3.0.5: stopping a Run during a `bash` call
+whose descendants include a `setsid` process returned the tool call in about
+60 seconds, because MXC destroys the executor sandbox while ending the
+in-flight exec. Stop, deprovision, and exec then report `NotProvisioned`, and
+`wslc list` in every `mxc-wslc-daemon-*` session no longer shows the
+container; release now accepts that state as verified only with this
+independent absence check, and an unrelated control container kept working.
+A cancelled Run therefore keeps no code diff. The agent workload is killed
+when it does not exit within 30 seconds and its WSLc session must then be
+absent, which removes the agent-release failure seen during issue #8.
+
+The role ledger records its owner process (ID and start time) and each
+role's executor container or agent session. A later check releases only
+those recorded resources of an owner that has exited and writes the result
+under `active-mxc-roles\recovered`. A leftover whose owner is alive, whose
+format is unknown, or whose role was never identified (a crash during
+provisioning) still blocks new Runs.

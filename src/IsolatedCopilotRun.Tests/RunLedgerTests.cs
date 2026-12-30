@@ -1,0 +1,105 @@
+using System.Diagnostics;
+using System.Text.Json.Nodes;
+using Xunit;
+
+namespace IsolatedCopilotRun.Tests;
+
+public sealed class RunLedgerTests : IDisposable
+{
+    private const string Executor = "executor wslc:0123 0123456789ab";
+    private readonly string _root = Directory.CreateTempSubdirectory("icr-ledger-").FullName;
+    private readonly List<string> _released = [];
+
+    public void Dispose() => Directory.Delete(_root, recursive: true);
+
+    private RunLedger Ledger(string name = "cm5-comparison-a") => new(name, Path.Combine(_root, "evidence"), _root);
+
+    private string? Recover(bool ownerAlive, Func<string, bool>? release = null) => RunLedger.RecoverLeftovers(_root, identity =>
+    {
+        _released.Add(identity);
+        return release?.Invoke(identity) ?? true;
+    }, (_, _) => ownerAlive);
+
+    [Fact]
+    public void LeftoverOfAnExitedOwnerIsReleasedByItsRecordedIdentityAndRecorded()
+    {
+        var ledger = Ledger();
+        ledger.Start("executor");
+        ledger.Identify("executor", Executor);
+        ledger.Start("agent", "agent cm5-comparison-a-agent");
+
+        Assert.Null(Recover(ownerAlive: false));
+
+        Assert.Equal([Executor, "agent cm5-comparison-a-agent"], _released);
+        Assert.False(File.Exists(Path.Combine(_root, ledger.RunId)));
+        var recovered = JsonNode.Parse(File.ReadAllText(Path.Combine(_root, "recovered", ledger.RunId + ".json")))!;
+        Assert.Equal(Environment.ProcessId, recovered["ownerProcess"]!.GetValue<int>());
+        Assert.All(recovered["roles"]!.AsArray(), role => Assert.True(role!["releaseVerified"]!.GetValue<bool>()));
+    }
+
+    [Fact]
+    public void LeftoverOfALiveOwnerKeepsBlockingWithoutAnyRelease()
+    {
+        var ledger = Ledger();
+        ledger.Start("executor", Executor);
+
+        Assert.Equal(ledger.RunId, Recover(ownerAlive: true));
+        Assert.Empty(_released);
+        Assert.True(File.Exists(Path.Combine(_root, ledger.RunId)));
+    }
+
+    [Fact]
+    public void RoleWithoutARecordedIdentityKeepsBlocking()
+    {
+        var ledger = Ledger();
+        ledger.Start("executor");
+
+        Assert.Equal(ledger.RunId, Recover(ownerAlive: false));
+        Assert.Empty(_released);
+    }
+
+    [Fact]
+    public void UnverifiedReleaseKeepsBlockingAndOtherLeftoversAreStillRecovered()
+    {
+        Ledger("cm5-comparison-a").Start("executor", Executor);
+        Ledger("cm5-comparison-b").Start("agent", "agent cm5-comparison-b-agent");
+
+        Assert.Equal("cm5-comparison-a", Recover(ownerAlive: false, identity => identity != Executor));
+
+        Assert.True(File.Exists(Path.Combine(_root, "cm5-comparison-a")));
+        Assert.False(File.Exists(Path.Combine(_root, "cm5-comparison-b")));
+        Assert.False(File.Exists(Path.Combine(_root, "recovered", "cm5-comparison-a.json")));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("cm-ledger 2\nowner 1 2\n")]
+    [InlineData("executor\nagent\n")]
+    [InlineData("cm-ledger 2\nowner x 2\nevidence e\nrole executor wslc:1 c\n")]
+    public void TornOrUnknownMarkerKeepsBlocking(string content)
+    {
+        File.WriteAllText(Path.Combine(_root, "cm5-torn"), content);
+
+        Assert.Equal("cm5-torn", Recover(ownerAlive: false));
+        Assert.Empty(_released);
+    }
+
+    [Fact]
+    public void PartialWriteIsIgnored()
+    {
+        File.WriteAllText(Path.Combine(_root, "cm5-comparison-a.0123.partial"), "role");
+
+        Assert.Null(Recover(ownerAlive: false));
+    }
+
+    [Fact]
+    public void OwnerIsAliveOnlyWhileTheSameProcessRuns()
+    {
+        using var self = Process.GetCurrentProcess();
+        long started = self.StartTime.ToUniversalTime().Ticks;
+
+        Assert.True(RunLedger.IsOwnerAlive(Environment.ProcessId, started));
+        Assert.False(RunLedger.IsOwnerAlive(Environment.ProcessId, started + 1));
+        Assert.False(RunLedger.IsOwnerAlive(int.MaxValue, started));
+    }
+}

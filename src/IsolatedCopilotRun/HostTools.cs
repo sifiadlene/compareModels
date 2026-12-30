@@ -1,3 +1,4 @@
+using ComparisonCore;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -21,7 +22,12 @@ public sealed record HostToolResult(string Status, string Output, int? ExitCode,
 /// touches the workspace itself. Calls are serialised, and every call is recorded in
 /// <c>tools.jsonl</c> without raw arguments or output.
 /// </summary>
-public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWorkload, EvidenceStore evidence)
+/// <remarks>
+/// Once <c>stop</c> is cancelled (the Run was cancelled or reached its deadline) no further call is dispatched and the
+/// call in flight is cancelled. Each call is reported to <c>events</c> by tool name only.
+/// </remarks>
+public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWorkload, EvidenceStore evidence,
+    IProgress<ExecutionEvent>? events = null, CancellationToken stop = default)
 {
     public const int MaxArgumentLength = 16 * 1024;
     public const int MaxFileBytes = 1024 * 1024;
@@ -60,10 +66,13 @@ public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWork
     private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _poisoned;
 
-    public static HostToolHandlers ForExecutor(MxcExecutor executor, EvidenceStore evidence) => new(
+    public static HostToolHandlers ForExecutor(MxcExecutor executor, EvidenceStore evidence,
+        IProgress<ExecutionEvent>? events = null, CancellationToken stop = default) => new(
         executor.RunToolAsync,
         executor.KillWorkloadAsync,
-        evidence);
+        evidence,
+        events,
+        stop);
 
     public Task<HostToolResult> BashAsync(string command, int? timeoutSeconds = null, CancellationToken cancellationToken = default) =>
         InvokeAsync("bash", [command, timeoutSeconds?.ToString() ?? ""], () =>
@@ -123,15 +132,34 @@ public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWork
         string argumentsSha256 = Convert.ToHexStringLower(SHA256.HashData(
             Encoding.UTF8.GetBytes(string.Join('\0', arguments.Select(argument => argument ?? "")))));
         HostToolResult result;
-        await _gate.WaitAsync(cancellationToken);
+        using var call = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stop);
         try
         {
-            result = await ExecuteAsync(prepare, cancellationToken);
+            await _gate.WaitAsync(call.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return Ended(tool, argumentsSha256, started);
+        }
+        try
+        {
+            if (stop.IsCancellationRequested)
+            {
+                return Ended(tool, argumentsSha256, started);
+            }
+            events?.Report(new(RunEventKind.ToolStarted, tool));
+            result = await ExecuteAsync(prepare, call.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && stop.IsCancellationRequested)
+        {
+            await CleanupAsync();
+            return Ended(tool, argumentsSha256, started);
         }
         catch (OperationCanceledException)
         {
             await CleanupAsync();
             Record(tool, argumentsSha256, Reject("cancelled"), started);
+            events?.Report(new(RunEventKind.ToolFailed, tool));
             throw;
         }
         finally
@@ -140,6 +168,15 @@ public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWork
         }
 
         Record(tool, argumentsSha256, result, started);
+        events?.Report(new(result.Status == "completed" ? RunEventKind.ToolCompleted : RunEventKind.ToolFailed, tool));
+        return result;
+    }
+
+    private HostToolResult Ended(string tool, string argumentsSha256, DateTimeOffset started)
+    {
+        var result = Reject("run ended");
+        Record(tool, argumentsSha256, result, started);
+        events?.Report(new(RunEventKind.ToolFailed, tool));
         return result;
     }
 
