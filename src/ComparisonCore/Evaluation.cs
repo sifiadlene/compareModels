@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text;
 using System.Text.Json.Serialization;
 using System.Xml;
 using System.Xml.Linq;
@@ -32,6 +33,38 @@ public sealed record EvaluationResult(ImmutableArray<CommandResult> Commands, st
             : Status == EvaluationStatus.Completed && !Commands.IsEmpty &&
               Commands.All(command => command.Tests.All(test => test.Outcome == TestOutcome.Passed))
                 ? Correctness.Passed : Correctness.Unavailable;
+
+    public string DescribeChecks()
+    {
+        var text = new StringBuilder()
+            .Append($"Evaluation: {(Status == EvaluationStatus.Completed ? "Completed" : "Infrastructure failure")}")
+            .Append($"\nCorrectness: {Correctness}")
+            .Append("\nPassing checks are evidence, not proof of defect-free code.");
+        if (Diagnostic is not null)
+        {
+            text.Append($"\n{Diagnostic}");
+        }
+        foreach (var check in Commands)
+        {
+            string outcome = check.Outcome switch
+            {
+                CommandOutcome.NotRun => "Could not execute",
+                CommandOutcome.InvalidReport => "Invalid report",
+                _ => check.Outcome.ToString()
+            };
+            text.Append($"\n{check.CheckId}{(check.Withheld ? " (withheld)" : "")}: {outcome}");
+            if (check.Diagnostic is not null)
+            {
+                text.Append($" - {check.Diagnostic}");
+            }
+            foreach (var test in check.Tests)
+            {
+                string name = test.ClassName is null ? test.Name : $"{test.ClassName}.{test.Name}";
+                text.Append($"\n  {name}: {test.Outcome}");
+            }
+        }
+        return text.ToString();
+    }
 
     internal static EvaluationResult FromReports(ImmutableArray<AcceptanceCheck> checks, IReadOnlyList<CommandReport> reports)
     {
@@ -110,7 +143,9 @@ public sealed record EvaluationResult(ImmutableArray<CommandResult> Commands, st
         string? name = (string?)element.Attribute("name");
         var outcomes = element.Elements().Where(child =>
             child.Name == "failure" || child.Name == "error" || child.Name == "skipped").ToArray();
-        if (string.IsNullOrWhiteSpace(name) || element.Parent?.Name != "testsuite" || outcomes.Length > 1)
+        if (string.IsNullOrWhiteSpace(name) || element.Parent?.Name != "testsuite"
+            || element.Ancestors().Any(parent => parent.Name != "testsuite" && parent.Name != "testsuites")
+            || outcomes.Length > 1)
         {
             throw new InvalidDataException("The JUnit report contains an invalid test case.");
         }

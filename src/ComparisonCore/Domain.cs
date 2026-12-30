@@ -42,7 +42,7 @@ public sealed record TaskLimits(TimeSpan RunTimeout, int? CpuCount = null, int? 
 
 /// <summary>Reusable Task inputs. <paramref name="Packages"/> is the app-owned image recipe, not an image reference.</summary>
 public sealed record TaskDraft(string RepositoryPath, string Commit, string Prompt, string Packages, string SetupCommand,
-    string AcceptanceCommand, ImmutableArray<string> AcceptanceArguments, TaskLimits Limits);
+    string AcceptanceCommand, ImmutableArray<string> AcceptanceArguments, TaskLimits Limits, bool WithholdCheck = false);
 
 /// <summary>A Model strategy offered by the runtime for the signed-in account, or the reason it cannot be selected.</summary>
 public sealed record StrategyAvailability(ModelStrategy Strategy, string Name, bool Available, string? Reason = null);

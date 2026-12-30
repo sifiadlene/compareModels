@@ -320,7 +320,10 @@ unsandboxed fallback.
 * Treat each acceptance command as one check unless it provides supported
   structured results. Support JUnit XML for individual test outcomes. Record
   command outcomes alongside check results and distinguish checks that could
-  not run.
+  not run. The protected MXC backend supports one frozen command per Task:
+  `python-line` gives a command-level result, and `python-lines` gives one
+  host-scored JUnit result per expected output line. Candidate-provided
+  JUnit files are not authoritative.
 * Give Evaluation its own time limit and timing measurement. Identify withheld
   checks separately and allow optional human review. Comparison Core stores a
   human review note on a terminal Run separately from automated Correctness.

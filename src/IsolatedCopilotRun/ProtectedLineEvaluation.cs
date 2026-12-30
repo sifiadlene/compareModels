@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Text;
+using System.Xml.Linq;
 using ComparisonCore;
 
 namespace IsolatedCopilotRun;
@@ -15,16 +17,23 @@ internal static class ProtectedLineEvaluation
         """;
 
     internal const string Command = "python-line";
+    private const string StructuredCommand = "python-lines";
+    private const int MaxLines = 8;
 
     public static void Validate(AcceptanceCheck check)
     {
-        if (check.Command != Command || check.Arguments.IsDefaultOrEmpty || check.Arguments.Length != 2
+        if (check.Command is not (Command or StructuredCommand)
+            || check.Arguments.IsDefaultOrEmpty || check.Arguments.Length < 2
+            || check.Arguments.Length > (check.Command == Command ? 2 : MaxLines + 1)
             || !ComparisonSnapshot.SupportsPath(check.Arguments[0])
             || !check.Arguments[0].EndsWith(".py", StringComparison.Ordinal)
-            || check.Arguments[1].Length > 4096 || check.Arguments[1].Any(char.IsControl))
+            || check.Arguments.Skip(1).Any(line => line.Length > 4096 || line.Any(char.IsControl))
+            || check.Arguments.Skip(1).Sum(line => Encoding.UTF8.GetByteCount(line) + 1) > MxcRoles.OutputLimit)
         {
             throw new ComparisonBlockedException(
-                "Use python-line with two arguments: a tracked relative .py path and one expected output line.");
+                "Use python-line for one expected output line or python-lines for up to eight. "
+                + "The first argument must be a tracked relative ASCII .py path without spaces. "
+                + "Expected lines must have no control characters and fit within 4096 characters each and 64 KiB total.");
         }
     }
 
@@ -84,8 +93,9 @@ internal static class ProtectedLineEvaluation
                 return new(check.Id, baseline ? null : 1, Diagnostic: result.Status == "timeout"
                     ? "The acceptance command timed out." : "The acceptance command did not produce bounded output.");
             }
-            bool passed = result.ExitCode == 0 && result.Output == check.Arguments[1] + "\n";
-            return new(check.Id, passed ? 0 : 1, Diagnostic: passed ? null : "The script did not exit successfully with the expected line.");
+            bool passed = result.ExitCode == 0 && result.Output == string.Join('\n', check.Arguments.Skip(1)) + "\n";
+            string? junit = check.Command == StructuredCommand ? ScoreLines(check, result) : null;
+            return new(check.Id, passed ? 0 : 1, junit, passed ? null : "The script did not exit successfully with the expected output.");
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -99,6 +109,27 @@ internal static class ProtectedLineEvaluation
                     "Protected Evaluation release was not verified. Resolve the app's outstanding role ledger.", CleanupStatus.Unverified);
             }
         }
+    }
+
+    private static string ScoreLines(AcceptanceCheck check, ExecutorProcessResult result)
+    {
+        var output = result.Output.Split('\n');
+        int count = check.Arguments.Length - 1;
+        var suite = new XElement("testsuite");
+        for (int index = 0; index < count; index++)
+        {
+            var test = new XElement("testcase", new XAttribute("name", $"Output line {index + 1}"));
+            if (index >= output.Length - 1 || output[index] != check.Arguments[index + 1])
+            {
+                test.Add(new XElement("failure", "The expected output line was missing or different."));
+            }
+            else if (index == count - 1 && (output.Length != count + 1 || output[^1].Length != 0 || result.ExitCode != 0))
+            {
+                test.Add(new XElement("failure", "The script returned extra output or did not exit successfully."));
+            }
+            suite.Add(test);
+        }
+        return suite.ToString(SaveOptions.DisableFormatting);
     }
 
     /// <summary>Confirms from inside the role that it has no default route and only loopback IPv6.</summary>
