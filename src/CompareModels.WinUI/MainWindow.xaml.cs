@@ -46,6 +46,8 @@ public sealed partial class MainWindow : Window
 
     private void DraftChanged(object sender, TextChangedEventArgs args) => _workflow?.DiscardReview();
 
+    private void WithholdCheck_Click(object sender, RoutedEventArgs args) => _workflow?.DiscardReview();
+
     private void ConfigurationsChanged(object sender, SelectionChangedEventArgs args) => _workflow?.DiscardReview();
 
     private void OtherTasksChanged(object sender, SelectionChangedEventArgs args) => _workflow?.DiscardReview();
@@ -166,7 +168,8 @@ public sealed partial class MainWindow : Window
         ImmutableArray<Guid> otherTasks = [.. OtherTasks.SelectedItems.OfType<TaskItem>().Select(item => item.Task.Id)];
         var draft = new ComparisonDraft(new(Repository.Text.Trim(), Commit.Text.Trim(), Prompt.Text, Packages.Text.Trim(),
             Setup.Text.ReplaceLineEndings("\n").Trim(), CheckCommand.Text.Trim(), ReadArguments(CheckArguments.Text),
-            new(TimeSpan.FromMinutes(minutes), cpu, memory)), configurations, Repetitions: repetitions, OtherTasks: otherTasks);
+            new(TimeSpan.FromMinutes(minutes), cpu, memory), WithholdCheck.IsChecked == true),
+            configurations, Repetitions: repetitions, OtherTasks: otherTasks);
         Guid? taskId = _savedTaskId;
         var before = workflow.GetSavedTasks().ToDictionary(task => task.Id, task => task.PreparedAt);
         using var operation = new CancellationTokenSource();
@@ -311,6 +314,10 @@ public sealed partial class MainWindow : Window
     /// <summary>Loads only the chosen Run's events, off the UI thread.</summary>
     private async void EventRun_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
+        var selection = EventRun.SelectedItem as RunChoice;
+        ReviewNote.Text = selection?.Note ?? "";
+        SaveReviewButton.IsEnabled = ReviewNote.IsEnabled = selection?.CanReview == true;
+        ReviewStatus.Text = "";
         if (_workflow is not { } workflow || EventRun.SelectedItem is not RunChoice choice)
         {
             return;
@@ -333,9 +340,36 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private sealed record RunChoice(Guid Id, string Label)
+    private void SaveReview_Click(object sender, RoutedEventArgs args)
     {
-        public override string ToString() => Label;
+        if (_workflow is not { } workflow || EventRun.SelectedItem is not RunChoice { CanReview: true } choice)
+        {
+            return;
+        }
+        string? note = string.IsNullOrWhiteSpace(ReviewNote.Text) ? null : ReviewNote.Text;
+        try
+        {
+            workflow.SetHumanReview(choice.Id, note);
+            choice.Note = note;
+            ReviewNote.Text = note ?? "";
+            ReviewStatus.Text = note is null ? "Human review cleared." : "Human review saved.";
+        }
+        catch (UnsafeDraftException exception)
+        {
+            ReviewStatus.Text = exception.Message;
+        }
+        catch (Exception exception)
+        {
+            ReviewStatus.Text = $"Could not save the human review ({exception.GetType().Name}).";
+        }
+    }
+
+    private sealed class RunChoice(Run run, string label)
+    {
+        public Guid Id { get; } = run.Id;
+        public bool CanReview { get; } = run.Outcome != RunOutcome.InProgress;
+        public string? Note { get; set; } = run.HumanReview;
+        public override string ToString() => label;
     }
 
     private void CancelRun_Click(object sender, RoutedEventArgs args)
@@ -415,6 +449,7 @@ public sealed partial class MainWindow : Window
         {
             input.IsEnabled = enabled;
         }
+        WithholdCheck.IsEnabled = enabled;
         PrepareButton.IsEnabled = enabled;
         DiscoverButton.IsEnabled = enabled;
         SaveConfigurationButton.IsEnabled = enabled;
@@ -472,6 +507,7 @@ public sealed partial class MainWindow : Window
         Setup.Text = draft.SetupCommand;
         CheckCommand.Text = draft.AcceptanceCommand;
         CheckArguments.Text = draft.AcceptanceArguments.IsDefaultOrEmpty ? "" : string.Join('\n', draft.AcceptanceArguments);
+        WithholdCheck.IsChecked = draft.WithholdCheck;
         CpuLimit.Text = draft.Limits.CpuCount?.ToString() ?? "";
         MemoryLimit.Text = draft.Limits.MemoryMiB?.ToString() ?? "";
         ExecutionLimit.Text = draft.Limits.RunTimeout.TotalMinutes.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -537,24 +573,13 @@ public sealed partial class MainWindow : Window
                 text.Append($"\n\n{RunLabel(comparison, run)}: {run.Outcome}" +
                     $"\nRequested strategy: {Strategy(run.RequestedStrategy)}\nReported models: {Models(run.Models)}" +
                     $"\nAgent: {Display(run.AgentOutcome)}" +
-                    $"\nEvaluation: {Display(run.Evaluation?.Status)}\nCorrectness: {Display(run.Evaluation?.Correctness)}" +
                     $"\nAgent elapsed: {Display(run.Timing?.AgentElapsed)}\nCleanup: {Display(run.Cleanup)}" +
                     $"\nCandidate snapshot: {Display(run.CandidateIdentity)}");
                 if (run.Diagnostic is { } diagnostic)
                 {
                     text.Append($"\n{diagnostic}");
                 }
-                if (run.Evaluation is { } evaluation)
-                {
-                    if (evaluation.Diagnostic is { } evaluationDiagnostic)
-                    {
-                        text.Append($"\n{evaluationDiagnostic}");
-                    }
-                    foreach (var check in evaluation.Commands)
-                    {
-                        text.Append($"\n{check.CheckId}: {check.Outcome} {check.Diagnostic}".TrimEnd());
-                    }
-                }
+                text.Append('\n').Append(run.Evaluation?.DescribeChecks() ?? "Evaluation: Not available.\nCorrectness: Not available.");
                 if (run.Usage is { } usage)
                 {
                     text.Append($"\nToken usage ({usage.Completeness}): input {Display(usage.InputTokens)}, " +
@@ -593,7 +618,7 @@ public sealed partial class MainWindow : Window
             else
             {
                 Diff.Text = diffs.ToString().TrimEnd();
-                var choices = runs.Select(run => new RunChoice(run.Id, RunLabel(comparison, run))).ToArray();
+                var choices = runs.Select(run => new RunChoice(run, RunLabel(comparison, run))).ToArray();
                 EventRun.ItemsSource = choices;
                 EventRun.SelectedItem = choices[0];
             }
@@ -614,7 +639,7 @@ public sealed partial class MainWindow : Window
             $"\nRepository: {Display(task.RepositoryPath)}\nCommit: {task.StartingCommit}\nTask image: {task.PreparedEnvironment}" +
             $"\nAgent image: {Display(task.AgentEnvironment)}\nSetup: {(string.IsNullOrEmpty(task.SetupCommand) ? "None" : task.SetupCommand)}" +
             $"\nPrepared starting state: {Display(task.PreparedState)}" +
-            $"\nAcceptance command: {command?.Command} {arguments}" +
+            $"\nAcceptance command{(command?.Withheld == true ? " (withheld)" : "")}: {command?.Command} {arguments}" +
             $"\nRun limit: {task.RunTimeout:g}\nEvaluation limit: {task.EvaluationTimeout:g}\nPrompt: {task.Prompt}";
     })) + $"\n\nRepetitions per Task and Configuration: {comparison.Repetitions}; planned Runs: {comparison.PlannedRunCount}";
 

@@ -28,8 +28,9 @@
                     <TextBox x:Name="Setup" Header="Setup command (bash, runs once without network before timing)" AcceptsReturn="True"
                              TextChanged="DraftChanged" />
                     <TextBox x:Name="CheckCommand" Header="Protected acceptance command" TextChanged="DraftChanged" />
-                    <TextBox x:Name="CheckArguments" Header="Check arguments (script path, then expected output line)" AcceptsReturn="True"
+                    <TextBox x:Name="CheckArguments" Header="Check arguments (script path, then expected output; trailing blank lines count)" AcceptsReturn="True"
                              TextChanged="DraftChanged" />
+                    <CheckBox x:Name="WithholdCheck" Content="Mark this check as withheld" Click="WithholdCheck_Click" />
                     <TextBox x:Name="CpuLimit" Header="CPU limit (cores; not enforceable on this backend, leave blank)" TextChanged="DraftChanged" />
                     <TextBox x:Name="MemoryLimit" Header="Memory limit (MiB; not enforceable on this backend, leave blank)" TextChanged="DraftChanged" />
                     <TextBox x:Name="ExecutionLimit" Header="Execution limit per Run (minutes, 1 to 60; default 10)" Text="10" TextChanged="DraftChanged" />
@@ -74,8 +75,13 @@
                         AutomationProperties.AutomationId="ComparisonRerun" />
                 <TextBlock x:Name="ResultText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                            AutomationProperties.AutomationId="ComparisonResult" />
-                <ComboBox x:Name="EventRun" Header="Run events for" SelectionChanged="EventRun_SelectionChanged"
+                <ComboBox x:Name="EventRun" Header="Inspect Run" SelectionChanged="EventRun_SelectionChanged"
                           AutomationProperties.AutomationId="ComparisonEventRun" />
+                <TextBox x:Name="ReviewNote" Header="Human review (optional; blank clears the saved review)" AcceptsReturn="True"
+                         TextWrapping="Wrap" IsEnabled="False" AutomationProperties.AutomationId="ComparisonHumanReview" />
+                <Button x:Name="SaveReviewButton" Content="Save human review" Click="SaveReview_Click" IsEnabled="False"
+                        AutomationProperties.AutomationId="ComparisonSaveHumanReview" />
+                <TextBlock x:Name="ReviewStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
                 <TextBox x:Name="RunEvents" Header="Run events" Text="Not available." IsReadOnly="True"
                          AcceptsReturn="True" MaxHeight="280" ScrollViewer.VerticalScrollBarVisibility="Auto"
                          AutomationProperties.AutomationId="ComparisonRunEvents" />

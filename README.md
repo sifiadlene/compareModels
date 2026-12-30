@@ -97,14 +97,24 @@ is resumed. If the app exits while it owns MXC roles, the next check releases
 only the containers and agent sessions recorded for that exited process and
 records them under `active-mxc-roles\recovered`; a leftover whose roles were
 never identified still blocks new Runs until it is inspected. History lists
-every event of the Run chosen under "Run events for", loaded on demand.
+every event of the Run chosen under "Inspect Run", loaded on demand. Select
+a terminal Run to add, edit, or clear its optional human review separately
+from the automated results.
 
-The initial check command
-is `python-line`: give the tracked relative `.py` path, then the expected
-single line, one argument per line. The app scores the standalone script's
-exit and exact output (including diagnostics) separately from the Task
-workspace; it does not execute arbitrary shell acceptance commands or
-trust JUnit files from the candidate. Python runs in isolated mode and can
+Protected Evaluation supports `python-line` for one command-level result
+and `python-lines` for individual JUnit results. Enter the tracked relative
+ASCII `.py` path without spaces, followed by the expected output, one
+argument per line. All blank expectation lines count, including trailing
+blank lines added by pressing Enter after the last value.
+`python-lines` accepts one to eight expected lines,
+each up to 4096 characters without control characters and at most 64 KiB
+total in UTF-8 including newlines. The app scores the standalone script's
+exit and exact output in a fresh role and generates JUnit from the frozen
+expectations. It does not execute arbitrary shell acceptance commands or
+trust JUnit files from the candidate. Mark withheld checks in the Task form
+to identify them in history; do not include their expectations in the coding
+prompt. Passing checks are evidence, not proof of defect-free code.
+Python runs in isolated mode and can
 import modules from the checked script's directory. Evaluation has a
 two-minute budget; a candidate that exceeds the execution or output limit
 fails the check. The baseline check runs on the prepared starting state: a

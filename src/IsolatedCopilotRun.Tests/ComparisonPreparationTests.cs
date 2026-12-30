@@ -195,6 +195,115 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
     }
 
     [WslFact]
+    public async Task ProtectedMultilineCheckReportsEachFrozenExpectationRatherThanCandidateJUnit()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(6));
+        var token = deadline.Token;
+        var image = await ComparisonPreflight.PrepareImageAsync(output.WriteLine, token);
+        var check = new AcceptanceCheck("fixture", "python-lines", Arguments: ["sample.py", "", "expected"]);
+        var candidate = Candidate("print('\\nwrong')\n");
+        candidate.Add("junit.xml", new(false, "<testsuite><testcase name='forged-pass'/></testsuite>"u8.ToArray()));
+
+        var result = await ProtectedLineEvaluation.EvaluateAsync(image, candidate, candidate.GetIdentity(), check, token);
+
+        Assert.Equal(1, result.ExitCode);
+        var cases = System.Xml.Linq.XDocument.Parse(Assert.IsType<string>(result.JUnitXml)).Root!.Elements("testcase").ToArray();
+        Assert.Collection(cases, first =>
+        {
+            Assert.Equal("Output line 1", (string?)first.Attribute("name"));
+            Assert.Empty(first.Elements());
+        }, second =>
+        {
+            Assert.Equal("Output line 2", (string?)second.Attribute("name"));
+            Assert.Contains("missing or different", (string?)second.Element("failure")?.Attribute("message"));
+        });
+    }
+
+    [Fact]
+    public void ProtectedMultilineCheckAcceptsEightBoundedLines()
+    {
+        ProtectedLineEvaluation.Validate(new("fixture", "python-lines",
+            Arguments: ["sample.py", new string('x', 4096), "", "3", "4", "5", "6", "7", "8"]));
+    }
+
+    [WslFact]
+    public async Task ProtectedMultilineCheckRequiresCompleteExactOutputAndSuccessfulExit()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(6));
+        var token = deadline.Token;
+        var image = await ComparisonPreflight.PrepareImageAsync(output.WriteLine, token);
+        var check = new AcceptanceCheck("fixture", "python-lines", Arguments: ["sample.py", "first", "second"]);
+        foreach (var (script, failure) in new (string Script, string? Failure)[]
+        {
+            ("print('first\\nsecond')\n", null),
+            ("print('first\\nsecond\\nextra')\n", "This line matched"),
+            ("print('first\\nsecond')\nraise SystemExit(3)\n", "This line matched"),
+            ("print('first\\nsecond', end='')\n", "missing or different")
+        })
+        {
+            var candidate = Candidate(script);
+            var result = await ProtectedLineEvaluation.EvaluateAsync(image, candidate, candidate.GetIdentity(), check, token);
+
+            Assert.Equal(failure is null ? 0 : 1, result.ExitCode);
+            var cases = System.Xml.Linq.XDocument.Parse(Assert.IsType<string>(result.JUnitXml)).Root!.Elements("testcase").ToArray();
+            Assert.Equal(2, cases.Length);
+            Assert.Null(cases[0].Element("failure"));
+            string? diagnostic = (string?)cases[1].Element("failure")?.Attribute("message");
+            if (failure is null)
+            {
+                Assert.Null(diagnostic);
+            }
+            else
+            {
+                Assert.Contains(failure, diagnostic);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("sample.py", 0, 0)]
+    [InlineData("sample.py", 9, 1)]
+    [InlineData("sample.py", 1, 4097)]
+    [InlineData("my file.py", 2, 1)]
+    [InlineData("caf\u00e9.py", 2, 1)]
+    public void ProtectedMultilineCheckRefusesUnenforceableDefinitions(string path, int lines, int length)
+    {
+        var refusal = Assert.Throws<ComparisonBlockedException>(() => ProtectedLineEvaluation.Validate(
+            new("fixture", "python-lines", Arguments: [path, .. Enumerable.Repeat(new string('x', length), lines)])));
+        Assert.Contains("ASCII", refusal.Message);
+    }
+
+    [Fact]
+    public void ProtectedMultilineCheckRefusesExpectedOutputAboveTheUtf8Limit()
+    {
+        string line = new('\u0800', 4096);
+        var refusal = Assert.Throws<ComparisonBlockedException>(() => ProtectedLineEvaluation.Validate(
+            new("fixture", "python-lines", Arguments: ["sample.py", .. Enumerable.Repeat(line, 6)])));
+        Assert.Contains("64 KiB", refusal.Message);
+    }
+
+    [WslFact]
+    public async Task ProtectedMultilineCheckDoesNotConfuseInvalidUtf8WithAUnicodeReplacementCharacter()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(6));
+        var token = deadline.Token;
+        var image = await ComparisonPreflight.PrepareImageAsync(output.WriteLine, token);
+        var check = new AcceptanceCheck("fixture", "python-lines", Arguments: ["sample.py", "\uFFFD", "ok"]);
+        var candidate = Candidate("import sys\nsys.stdout.buffer.write(b'\\xff\\nok\\n')\n");
+
+        var result = await ProtectedLineEvaluation.EvaluateAsync(image, candidate, candidate.GetIdentity(), check, token);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("not valid UTF-8", result.Diagnostic);
+        Assert.Null(result.JUnitXml);
+
+        var baseline = await ProtectedLineEvaluation.EvaluateAsync(image, candidate, candidate.GetIdentity(), check, token, baseline: true);
+
+        Assert.Equal(1, baseline.ExitCode);
+        Assert.Contains("not valid UTF-8", baseline.Diagnostic);
+    }
+
+    [WslFact]
     public async Task EachRunExecutorStartsFromTheRetainedStateWithoutAnEarlierRunsChanges()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(8));

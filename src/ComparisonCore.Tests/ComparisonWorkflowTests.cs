@@ -774,6 +774,140 @@ public sealed class ComparisonWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task PreparedTaskRetainsItsWithheldCheckInEvaluation()
+    {
+        using var workflow = new ComparisonWorkflow(_history,
+            Returns(new(RunOutcome.Finished, Artifacts: new(""), Cleanup: CleanupStatus.Verified,
+                CandidateIdentity: "candidate", CandidateArchive: new byte[] { 1 })),
+            Evaluate(_ => [new("acceptance", 0)]),
+            new Preflight(Prepare));
+        var draft = Draft;
+        var comparison = await workflow.PrepareComparisonAsync(draft with
+        {
+            Task = draft.Task with { WithholdCheck = true }
+        });
+
+        await workflow.ExecuteAsync(comparison.Id, comparison.PlannedRunCount);
+
+        var evaluation = Assert.IsType<EvaluationResult>(Assert.Single(workflow.GetRuns(comparison.Id)).Evaluation);
+        Assert.True(Assert.Single(evaluation.Commands).Withheld);
+        Assert.Contains("Evaluation: Completed", evaluation.DescribeChecks());
+        Assert.Contains("acceptance (withheld): Passed", evaluation.DescribeChecks());
+    }
+
+    [Fact]
+    public async Task RetainedEvaluationSeparatesCheckEvidenceFromUnavailableResults()
+    {
+        var checks = new AcceptanceCheck[]
+        {
+            new("build", "build"), new("tests", "test", Withheld: true),
+            new("missing", "test"), new("bad-report", "test")
+        };
+        Guid id;
+        using (var workflow = new ComparisonWorkflow(_history, Returns(new(RunOutcome.Finished, Artifacts: new(""))),
+            Evaluate(_ => [new("build", 0), new("tests", 1, """
+                <testsuite><testcase name="passes" classname="Suite"/><testcase name="fails"><failure message="process exited nonzero"/></testcase>
+                <testcase name="errors"><error>fixture did not start</error></testcase>
+                <testcase name="skips"><skipped/></testcase></testsuite>
+                """), new("bad-report", 0, "<not-junit/>"), new("undeclared", 0)])))
+        {
+            var comparison = workflow.CreateComparison([NewTask("t", checks)], [Config("a")], repetitions: 1);
+            id = comparison.Id;
+            await workflow.ExecuteAsync(id, comparison.PlannedRunCount);
+        }
+
+        using var reopened = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
+        var result = Assert.IsType<EvaluationResult>(Assert.Single(reopened.GetRuns(id)).Evaluation);
+        string text = result.DescribeChecks();
+        Assert.Contains("Evaluation: Infrastructure failure", text);
+        Assert.Contains("Correctness: Failed", text);
+        Assert.Contains("evidence, not proof", text);
+        Assert.Contains("build: Passed", text);
+        Assert.Contains("tests (withheld): Failed", text);
+        Assert.Contains("Suite.passes: Passed", text);
+        Assert.Contains("fails: Failed - process exited nonzero", text);
+        Assert.Contains("errors: Failed - fixture did not start", text);
+        Assert.Contains("skips: Skipped", text);
+        Assert.Contains("missing: Could not execute", text);
+        Assert.Contains("bad-report: Invalid report", text);
+        Assert.Contains("undeclared check", text);
+    }
+
+    [Fact]
+    public async Task MisnestedJUnitSuiteCannotSupplyPassingEvidence()
+    {
+        using var workflow = new ComparisonWorkflow(_history, Returns(new(RunOutcome.Finished, Artifacts: new(""))),
+            Evaluate(_ => [new("tests", 0,
+                """<testsuites><system-out><testsuite><testcase name="not a reported case"/></testsuite></system-out></testsuites>""")]));
+        var comparison = workflow.CreateComparison([NewTask("t", new AcceptanceCheck("tests", "test"))],
+            [Config("a")], repetitions: 1);
+
+        await workflow.ExecuteAsync(comparison.Id, comparison.PlannedRunCount);
+
+        var evaluation = Assert.IsType<EvaluationResult>(Assert.Single(workflow.GetRuns(comparison.Id)).Evaluation);
+        Assert.Equal(Correctness.Unavailable, evaluation.Correctness);
+        Assert.Equal(CommandOutcome.InvalidReport, Assert.Single(evaluation.Commands).Outcome);
+    }
+
+    [Fact]
+    public async Task DeeplyNestedJUnitSuitesPreserveIndividualCases()
+    {
+        string report = "<testsuites>" + string.Concat(Enumerable.Repeat("<testsuite>", 2048))
+            + string.Concat(Enumerable.Repeat("<testcase name='nested'/>", 1000))
+            + string.Concat(Enumerable.Repeat("</testsuite>", 2048)) + "</testsuites>";
+        using var workflow = new ComparisonWorkflow(_history, Returns(new(RunOutcome.Finished, Artifacts: new(""))),
+            Evaluate(_ => [new("tests", 0, report)]));
+        var comparison = workflow.CreateComparison([NewTask("t", new AcceptanceCheck("tests", "test"))],
+            [Config("a")], repetitions: 1);
+
+        await workflow.ExecuteAsync(comparison.Id, comparison.PlannedRunCount);
+
+        var evaluation = Assert.IsType<EvaluationResult>(Assert.Single(workflow.GetRuns(comparison.Id)).Evaluation);
+        Assert.Equal(Correctness.Passed, evaluation.Correctness);
+        Assert.Equal(1000, Assert.Single(evaluation.Commands).Tests.Length);
+    }
+
+    [Theory]
+    [InlineData("<testsuite>", false)]
+    [InlineData("<!DOCTYPE testsuite [<!ENTITY name 'fake'>]><testsuite><testcase name='&name;'/></testsuite>", false)]
+    [InlineData("<testsuite/>", false)]
+    [InlineData("<testsuite><testcase name='x'><failure/><skipped/></testcase></testsuite>", false)]
+    [InlineData("<testsuites><testcase name='x'/></testsuites>", false)]
+    [InlineData("<testsuite><testsuites><testsuite><testcase name='x'/></testsuite></testsuites></testsuite>", false)]
+    [InlineData("<testsuite><testcase/></testsuite>", false)]
+    [InlineData(null, true)]
+    [InlineData(null, false)]
+    public async Task JUnitRejectsMalformedOrOverLimitReportsWithoutChangingAgentOutcome(string? report, bool withinLimit)
+    {
+        const string start = "<testsuites><testsuite><testcase name='bounded'/><system-out>";
+        const string end = "</system-out></testsuite></testsuites>";
+        report ??= start + new string('x', 4 * 1024 * 1024 - start.Length - end.Length + (withinLimit ? 0 : 1)) + end;
+        using var workflow = new ComparisonWorkflow(_history, Returns(new(RunOutcome.Finished, Artifacts: new(""))),
+            Evaluate(_ => [new("tests", 0, report)]));
+        var comparison = workflow.CreateComparison([NewTask("t", new AcceptanceCheck("tests", "test"))],
+            [Config("a")], repetitions: 1);
+
+        await workflow.ExecuteAsync(comparison.Id, comparison.PlannedRunCount);
+
+        var run = Assert.Single(workflow.GetRuns(comparison.Id));
+        Assert.Equal(RunOutcome.Finished, run.Outcome);
+        var evaluation = Assert.IsType<EvaluationResult>(run.Evaluation);
+        var command = Assert.Single(evaluation.Commands);
+        if (withinLimit)
+        {
+            Assert.Equal(EvaluationStatus.Completed, evaluation.Status);
+            Assert.Equal("bounded", Assert.Single(command.Tests).Name);
+        }
+        else
+        {
+            Assert.Equal(EvaluationStatus.InfrastructureFailure, evaluation.Status);
+            Assert.Equal(CommandOutcome.InvalidReport, command.Outcome);
+            Assert.Empty(command.Tests);
+            Assert.NotNull(command.Diagnostic);
+        }
+    }
+
+    [Fact]
     public async Task JUnitSuiteFailureWithoutFailedCasesCannotReportPassingCorrectness()
     {
         using var workflow = new ComparisonWorkflow(_history, Returns(new(RunOutcome.Finished, Artifacts: new(""))),
@@ -937,6 +1071,25 @@ public sealed class ComparisonWorkflowTests : IDisposable
 
         reopened.SetHumanReview(saved.Id, null);
         Assert.Null(Assert.Single(reopened.GetRuns(id)).HumanReview);
+    }
+
+    [Fact]
+    public async Task HumanReviewContainingTheConfiguredCredentialIsRefusedWithoutReplacingTheNote()
+    {
+        Guid id;
+        using (var workflow = new ComparisonWorkflow(_history, Returns(new(RunOutcome.Finished)), NoEvaluation))
+        {
+            var comparison = workflow.CreateComparison([NewTask("t")], [Config("a")], repetitions: 1);
+            id = comparison.Id;
+            await workflow.ExecuteAsync(id, comparison.PlannedRunCount);
+        }
+
+        using var reopened = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(Prepare, Secret: "fake-token"));
+        var run = Assert.Single(reopened.GetRuns(id));
+        reopened.SetHumanReview(run.Id, "Existing review");
+        var refusal = Assert.Throws<UnsafeDraftException>(() => reopened.SetHumanReview(run.Id, "Do not retain fake-token"));
+        Assert.DoesNotContain("fake-token", refusal.Message);
+        Assert.Equal("Existing review", Assert.Single(reopened.GetRuns(id)).HumanReview);
     }
 
     [Fact]

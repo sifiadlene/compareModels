@@ -252,7 +252,12 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             throw new ComparisonBlockedException(refusal);
         }
         SaveTask(taskId, draft, preparation, retained);
-        return (prepared.Task with { Id = taskId.ToString() }, configurations);
+        var check = prepared.Task.Checks[0];
+        return (prepared.Task with
+        {
+            Id = taskId.ToString(),
+            Checks = [check with { Withheld = check.Withheld || draft.Task.WithholdCheck }]
+        }, configurations);
     }
 
     public void DiscardReview() => Interlocked.Exchange(ref _pendingReview, null);
@@ -417,6 +422,10 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         if (note is not null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(note);
+            if (IsCredential(note))
+            {
+                throw new UnsafeDraftException("The human review contains the configured Copilot credential, so it was not saved.");
+            }
         }
         _history.SetHumanReview(runId, note);
     }
