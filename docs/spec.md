@@ -733,3 +733,80 @@ The host registers only the six SDK 2 host-owned tools and verifies the
 selected model's initialized tool set. Do not treat this bounded proof as
 evidence of resistance to deliberate container escapes or the safety of
 arbitrary Tasks.
+
+### Run control and recovery
+
+Status for issue #13: the execution limit is set per Task from 1 to 60
+minutes (default 10) and bounds the agent workload's lifetime. Each Run gets
+its own cancellation: cancelling it closes host-tool admission, cancels the
+tool call in flight, aborts the agent turn, and saves a cancelled outcome; the
+next scheduled Run starts only after a verified release. A Run that reaches
+its deadline also stops its host tools. Typed Run events (stage, host tool
+name and result, allowlisted agent session event types) are appended to
+`events.jsonl` as they arrive, capped per Run, and survive an interrupted Run.
+An explicit rerun prepares a new Comparison from saved Tasks and
+Configurations and requires the same approval.
+
+Measured with MXC 1.3.0 and WSL 3.0.5: stopping a Run during a `bash` call
+whose descendants include a `setsid` process returned the tool call in about
+60 seconds, because MXC destroys the executor sandbox while ending the
+in-flight exec. Stop, deprovision, and exec then report `NotProvisioned`, and
+`wslc list` in every `mxc-wslc-daemon-*` session no longer shows the
+container; release now accepts that state as verified only with this
+independent absence check, and an unrelated control container kept working.
+A Run cancelled before its candidate is captured therefore keeps no code diff
+(one cancelled during Evaluation keeps the diff captured before it), and neither
+does a Run whose
+execution limit stops a tool call in flight; its diagnostic says so, and it
+gets no Evaluation. The agent workload is killed
+when it does not exit within 30 seconds and its WSLc session must then be
+absent, which removes the agent-release failure seen during issue #8.
+
+The role ledger records its owner process (ID and start time) and each
+role's executor container or agent session. An executor is identified as the
+single container that appears in the MXC daemon sessions across its
+provisioning, before any fallible setup step, and its hostname must then match
+that identity; a provisioning failure that added no container is released at
+once. A Run cancelled while provisioning is still in flight stops waiting at
+once; the container that provisioning creates later is identified, released,
+and its ledger closed, or the role stays recorded and keeps blocking. Release
+is verified by deprovisioning, MXC reporting `NotProvisioned`, and independent
+absence from the WSLc inventory; a stop that fails because the container never
+started does not count against it (measured: such a stop returns "is not
+running" while the other three checks pass). A later check releases only those
+recorded resources of an owner that
+has exited: it terminates a still-listed `cm5-` agent session before checking
+its absence and accepts a WSLc inventory only in its known format. It writes
+the result under `active-mxc-roles\recovered`. Recovery re-reads a marker after
+confirming its owner exited and keeps it blocking if it changed. A recoverer
+persists a reservation of the marker before its first release call and keeps
+it until its pending native calls return, so no other process releases the
+same roles concurrently; a reservation that cannot be persisted or read
+blocks. Recovery is serialized across processes and Windows
+sessions by `recovery.lock` in the ledger directory, waited for at most 30
+seconds before failing closed. A ledger's first marker is written under that
+lock only when no other owner's marker exists, so two processes cannot start
+roles concurrently. Recovery accepts only complete identities: an executor
+with its MXC ID and hex container ID, or an agent session named after its
+marker. A caller without a ledger waits for provisioning to finish so no
+container is left without an owner. A leftover whose owner is
+alive, whose format is unknown, or whose role was never identified (a crash
+inside provisioning while another container appeared) still blocks new Runs.
+Cancelling during Evaluation keeps the Run's verified cleanup only when the
+evaluator reports its own release as verified.
+
+Measured cross-process recovery: a child test process provisioned an executor
+and an agent, then exited without releasing them. Its agent session had
+already ended with its creator process; the executor container remained until
+the next process's check released it, removed the marker, and an unrelated
+control container kept working.
+
+Live smoke (WinUI, authenticated with the user's Copilot account; app built
+from this branch with Copilot SDK 2.0.16, MXC 1.3.0, WSL 3.0.5; evidence kept
+in that machine's local app history, not in the repository): a two-Run
+Comparison was cancelled with
+"Cancel Run" during Run 1's agent turn. Run 1 recorded the turn start, abort,
+release, and a Cancelled end; Run 2 then started, streamed tool and session
+events, and Finished. The ledger was empty afterwards and the cancelled Run
+kept its session evidence. History lists every Run event in a scrollable
+"Run events" box.

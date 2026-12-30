@@ -67,7 +67,8 @@ saved Task again reuses that state rather than rerunning setup. Setup may
 not leave empty directories, which the retained state cannot carry. A failed setup is
 saved on the Task and cannot launch. CPU and memory limits can be recorded,
 but the stable MXC 1.3.0 WSLc backend cannot enforce them, so preparation
-refuses launch while either is set. The execution limit is ten minutes.
+refuses launch while either is set. The execution limit is set per Task
+from 1 to 60 minutes (default 10); other values are refused.
 Saved Tasks can be reopened to edit them or inspect their preparation
 result.
 
@@ -79,6 +80,24 @@ rotates across repetitions, and every Run gets a new executor, agent
 session, and workspace seeded from its Task's prepared starting state.
 Failed Runs are never retried; every scheduled Run, including ones that
 were never started after a cancellation or failure, keeps its own outcome.
+
+While Runs execute, the window lists their typed progress events (stage,
+host tool name and result, and agent turn, abort, or error types; never
+prompts, arguments, or output), and each Run keeps them in history.
+"Cancel Run" ends only the active Run: its tools stop, its roles are
+released, and the next Run starts only if that release was verified.
+"Stop Comparison" ends the whole Comparison. A cancelled Run keeps its
+usage, timing, events, and session evidence; it has no code diff unless it was
+cancelled during Evaluation, after capture. A Run that
+reaches its execution limit during a tool call likewise has no diff or
+Evaluation. "Rerun this
+Comparison" prepares a fresh Comparison from the selected one's saved Tasks,
+Configurations, and repetitions and shows the same approval dialog; nothing
+is resumed. If the app exits while it owns MXC roles, the next check releases
+only the containers and agent sessions recorded for that exited process and
+records them under `active-mxc-roles\recovered`; a leftover whose roles were
+never identified still blocks new Runs until it is inspected. History lists
+every event of the Run chosen under "Run events for", loaded on demand.
 
 The initial check command
 is `python-line`: give the tracked relative `.py` path, then the expected

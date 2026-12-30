@@ -121,11 +121,12 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
         if (task.Limits.CpuCount is not null || task.Limits.MemoryMiB is not null)
         {
             throw new ComparisonBlockedException("The stable MXC 1.3.0 WSLc backend cannot enforce CPU or memory limits, so the Task "
-                + "cannot launch with them. Clear both limits; the ten-minute execution limit is enforced.");
+                + "cannot launch with them. Clear both limits; the execution limit is enforced.");
         }
-        if (task.Limits.RunTimeout != RunTimeout)
+        if (!TaskLimits.IsSupportedRunTimeout(task.Limits.RunTimeout))
         {
-            throw new ComparisonBlockedException("Only the verified ten-minute execution limit is supported.");
+            throw new ComparisonBlockedException($"Set an execution limit from {TaskLimits.MinRunTimeout.TotalMinutes:0} to "
+                + $"{TaskLimits.MaxRunTimeout.TotalMinutes:0} minutes; the agent workload's lifetime is bounded to match it.");
         }
         string packages = NormalizePackages(task.Packages);
         ValidateSetup(task.SetupCommand);
@@ -217,7 +218,7 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
                     throw Admission(preparation, refusal);
                 }
             }
-            return new(new("task", commit, task.Prompt, environment, RunTimeout, ProtectedLineEvaluation.Timeout, [check],
+            return new(new("task", commit, task.Prompt, environment, task.Limits.RunTimeout, ProtectedLineEvaluation.Timeout, [check],
                     Path.GetFullPath(task.RepositoryPath), identity, ImageIdentity(agent), task.SetupCommand, prepared),
                 [.. draft.Configurations.Select(configuration => Effective(configuration.Name, configuration.Strategy))],
                 preparation);
@@ -270,7 +271,6 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
     private static TaskPreparationException Admission(TaskPreparation preparation, string message) =>
         new(preparation with { Diagnostic = message }, message);
 
-    internal static readonly TimeSpan RunTimeout = TimeSpan.FromMinutes(10);
     internal static readonly TimeSpan SetupTimeout = TimeSpan.FromMinutes(5);
 
     /// <summary>Accepts only Debian package names (optionally pinned with =version) for the app-owned image recipe.</summary>
@@ -553,11 +553,16 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
         or System.ComponentModel.Win32Exception or UnauthorizedAccessException or RemoteRpcException or SecretLeakException
         || exception is InvalidOperationException and not ComparisonBlockedException;
 
-    /// <summary>Runs a verified session for <paramref name="model"/>, or only reads the catalog when <paramref name="catalog"/> is set.</summary>
+    /// <summary>
+    /// Runs a verified session for <paramref name="model"/>, or only reads the catalog when <paramref name="catalog"/> is set.
+    /// Host tools stop accepting and cancel their calls once <paramref name="toolStop"/> is cancelled, and report their
+    /// calls to <paramref name="events"/>. The agent workload lives for <paramref name="runTimeout"/> plus setup and capture.
+    /// </summary>
     internal async Task WithVerifiedSessionAsync(Guid id, string model, PreparedImage task, PreparedImage agent, Version wslVersion,
         ComparisonSnapshot? baseline,
         Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit, CancellationToken token,
-        Func<MxcExecutor, EvidenceStore, CancellationToken, Task>? capture = null, Func<ImmutableArray<StrategyAvailability>, Task>? catalog = null)
+        Func<MxcExecutor, EvidenceStore, CancellationToken, Task>? capture = null, Func<ImmutableArray<StrategyAvailability>, Task>? catalog = null,
+        TimeSpan? runTimeout = null, IProgress<ExecutionEvent>? events = null, CancellationToken toolStop = default)
     {
         if (_credential is not { } credential || !SdkRuntimeGate.IsConfiguredCredential(credential))
         {
@@ -582,16 +587,51 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
         setup.CancelAfter(TimeSpan.FromMinutes(3));
         try
         {
-            using var executor = await MxcExecutor.ProvisionAsync(task, MxcRoles.DeniedNetwork, setup.Token, ledger: ledger);
-            if (baseline is not null)
+            MxcExecutor? executor = null;
+            try
             {
-                await executor.SeedArchiveAsync(baseline.ToArchive(), setup.Token, asWorkload: true);
+                events?.Report(new(RunEventKind.Stage, "ExecutorSetup"));
+                executor = await MxcExecutor.ProvisionAsync(task, MxcRoles.DeniedNetwork, setup.Token, ledger: ledger);
+                if (baseline is not null)
+                {
+                    await executor.SeedArchiveAsync(baseline.ToArchive(), setup.Token, asWorkload: true);
+                }
+                events?.Report(new(RunEventKind.Stage, "AgentSetup"));
+                await SdkRuntimeGate.VerifyComparisonSessionAsync(paths, agent, executor, credential, model, evidence,
+                    report, ledger, setup.Token, submit, catalog, runTimeout, events, toolStop);
+                if (capture is not null)
+                {
+                    await capture(executor, evidence, token);
+                }
             }
-            await SdkRuntimeGate.VerifyComparisonSessionAsync(paths, agent, executor, credential, model, evidence,
-                report, ledger, setup.Token, submit, catalog);
-            if (capture is not null)
+            catch (Exception exception)
             {
-                await capture(executor, evidence, token);
+                // Recorded before cleanup, so a later release failure cannot hide where and how the session failed.
+                report["failure"] = new JsonObject
+                {
+                    ["stage"] = report["stage"]?.GetValue<string>(), ["type"] = exception.GetType().Name
+                };
+                if (exception.Data[MxcRoles.ReleaseFailureKey] is string release)
+                {
+                    RecordRelease(report, release);
+                }
+                throw;
+            }
+            finally
+            {
+                if (executor is not null)
+                {
+                    events?.Report(new(RunEventKind.Stage, "Release"));
+                    try
+                    {
+                        executor.Dispose();
+                    }
+                    catch (InvalidOperationException release) when (RecordRelease(report, release.Message)
+                        && report.ContainsKey("failure"))
+                    {
+                        // The original failure is reported; the run ledger keeps the unverified release.
+                    }
+                }
             }
         }
         catch (Exception exception) when (IsInfrastructure(exception)
@@ -607,6 +647,17 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
         }
     }
 
+    /// <summary>Keeps a release diagnostic (role flags only, never a credential) in the session report; always true.</summary>
+    internal static bool RecordRelease(JsonObject report, string diagnostic)
+    {
+        if (report["release"] is not JsonArray releases)
+        {
+            report["release"] = releases = [];
+        }
+        releases.Add(diagnostic);
+        return true;
+    }
+
     internal static void CompleteSession(RunPaths paths, RunLedger ledger, EvidenceStore evidence, JsonObject report,
         bool retainReport)
     {
@@ -614,6 +665,14 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
         if (ledger.HasUnreleasedRoles)
         {
             cleanupFailure = "MXC role release was not verified. Check the outstanding role ledger.";
+            if (report["failure"] is JsonObject { } failure)
+            {
+                cleanupFailure += $" The session failed at {failure["stage"]} ({failure["type"]}).";
+            }
+            if (report["release"] is JsonArray { Count: > 0 } release)
+            {
+                cleanupFailure += $" {string.Join(" ", release.Select(item => item?.GetValue<string>()))}";
+            }
         }
         else
         {

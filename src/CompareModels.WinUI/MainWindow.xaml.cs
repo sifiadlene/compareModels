@@ -180,51 +180,7 @@ public sealed partial class MainWindow : Window
             var comparison = await Task.Run(() => workflow.PrepareComparisonAsync(draft, taskId, operation.Token));
             operation.Token.ThrowIfCancellationRequested();
             selected = comparison.Id;
-            int runs = comparison.PlannedRunCount;
-            StatusText.Text = "Ready for review. No Run has started.";
-            var review = new StackPanel { Spacing = 12 };
-            review.Children.Add(new TextBlock { Text = Describe(comparison), TextWrapping = TextWrapping.Wrap });
-            review.Children.Add(new ScrollViewer
-            {
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollMode = ScrollMode.Auto,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                VerticalScrollMode = ScrollMode.Disabled,
-                Content = SideBySide(comparison.Configurations)
-            });
-            review.Children.Add(new TextBlock
-            {
-                Text = $"{comparison.Tasks.Length} {(comparison.Tasks.Length == 1 ? "Task" : "Tasks")} × "
-                    + $"{comparison.Configurations.Length} {(comparison.Configurations.Length == 1 ? "Configuration" : "Configurations")} × "
-                    + $"{comparison.Repetitions} {(comparison.Repetitions == 1 ? "repetition" : "repetitions")} = "
-                    + $"{runs} potentially billable {(runs == 1 ? "Run" : "Runs")}, one after another. Every Run of a Task starts "
-                    + "fresh from that Task's prepared starting state; Configuration order rotates each repetition and failed "
-                    + "Runs are not retried. Not a spending cap.",
-                TextWrapping = TextWrapping.Wrap
-            });
-            _confirmation = new()
-            {
-                XamlRoot = Root.XamlRoot,
-                Title = runs == 1 ? "Approve one Run?" : $"Approve {runs} Runs?",
-                Content = new ScrollViewer
-                {
-                    MaxHeight = 420,
-                    Content = review
-                },
-                PrimaryButtonText = runs == 1 ? "Start one Run" : $"Start {runs} Runs",
-                CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Close
-            };
-            if (await _confirmation.ShowAsync() != ContentDialogResult.Primary)
-            {
-                StatusText.Text = "Approval declined. No Run was started.";
-                return;
-            }
-            _confirmation = null;
-            operation.Token.ThrowIfCancellationRequested();
-            StatusText.Text = "Rechecking prerequisites, then starting the approved Runs one at a time.";
-            await Task.Run(() => workflow.ExecuteAsync(comparison.Id, confirmedRunCount: runs, operation.Token));
-            StatusText.Text = $"{Outcomes(workflow.GetRuns(comparison.Id))}. See each Run's separate outcome below.";
+            await ReviewAndExecuteAsync(workflow, comparison, operation.Token);
         }
         catch (ComparisonBlockedException exception)
         {
@@ -269,6 +225,190 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>Shows the approval dialog for a prepared Comparison and, once approved, runs it with a live event feed.</summary>
+    private async Task ReviewAndExecuteAsync(ComparisonWorkflow workflow, Comparison comparison, CancellationToken token)
+    {
+        try
+        {
+            int runs = comparison.PlannedRunCount;
+            StatusText.Text = "Ready for review. No Run has started.";
+            var review = new StackPanel { Spacing = 12 };
+            review.Children.Add(new TextBlock { Text = Describe(comparison), TextWrapping = TextWrapping.Wrap });
+            review.Children.Add(new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollMode = ScrollMode.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalScrollMode = ScrollMode.Disabled,
+                Content = SideBySide(comparison.Configurations)
+            });
+            review.Children.Add(new TextBlock
+            {
+                Text = $"{comparison.Tasks.Length} {(comparison.Tasks.Length == 1 ? "Task" : "Tasks")} × "
+                    + $"{comparison.Configurations.Length} {(comparison.Configurations.Length == 1 ? "Configuration" : "Configurations")} × "
+                    + $"{comparison.Repetitions} {(comparison.Repetitions == 1 ? "repetition" : "repetitions")} = "
+                    + $"{runs} potentially billable {(runs == 1 ? "Run" : "Runs")}, one after another. Every Run of a Task starts "
+                    + "fresh from that Task's prepared starting state; Configuration order rotates each repetition and failed "
+                    + "Runs are not retried. Not a spending cap.",
+                TextWrapping = TextWrapping.Wrap
+            });
+            _confirmation = new()
+            {
+                XamlRoot = Root.XamlRoot,
+                Title = runs == 1 ? "Approve one Run?" : $"Approve {runs} Runs?",
+                Content = new ScrollViewer
+                {
+                    MaxHeight = 420,
+                    Content = review
+                },
+                PrimaryButtonText = runs == 1 ? "Start one Run" : $"Start {runs} Runs",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close
+            };
+            if (await _confirmation.ShowAsync() != ContentDialogResult.Primary)
+            {
+                StatusText.Text = "Approval declined. No Run was started.";
+                return;
+            }
+            _confirmation = null;
+            token.ThrowIfCancellationRequested();
+            StatusText.Text = "Rechecking prerequisites, then starting the approved Runs one at a time.";
+            LiveEvents.Text = "";
+            var recent = new Queue<string>();
+            var labels = new Dictionary<Guid, string>();
+            var progress = new Progress<RunEvent>(item =>
+            {
+                if (!labels.TryGetValue(item.RunId, out var label))
+                {
+                    try
+                    {
+                        label = workflow.GetRuns(comparison.Id).FirstOrDefault(run => run.Id == item.RunId) is { } run
+                            ? RunLabel(comparison, run) : null;
+                    }
+                    catch (Exception)
+                    {
+                        // Displaying an event must never interrupt the Comparison.
+                    }
+                    labels[item.RunId] = label ??= $"Run {item.Sequence + 1}";
+                }
+                recent.Enqueue($"{item.Time.ToLocalTime():HH:mm:ss} {label ?? "Run"}: {Describe(item)}");
+                while (recent.Count > 12)
+                {
+                    recent.Dequeue();
+                }
+                LiveEvents.Text = string.Join("\n", recent);
+            });
+            CancelRunButton.IsEnabled = true;
+            await Task.Run(() => workflow.ExecuteAsync(comparison.Id, confirmedRunCount: runs, token, progress));
+            StatusText.Text = $"{Outcomes(workflow.GetRuns(comparison.Id))}. See each Run's separate outcome below.";
+        }
+        finally
+        {
+            CancelRunButton.IsEnabled = false;
+        }
+    }
+
+    /// <summary>Loads only the chosen Run's events, off the UI thread.</summary>
+    private async void EventRun_SelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (_workflow is not { } workflow || EventRun.SelectedItem is not RunChoice choice)
+        {
+            return;
+        }
+        RunEvents.Text = "Loading…";
+        string text;
+        try
+        {
+            var events = await Task.Run(() => workflow.GetEvents(choice.Id));
+            text = events.IsEmpty ? "Not recorded."
+                : string.Join("\n", events.Select(item => $"{item.Time.ToLocalTime():HH:mm:ss} {Describe(item)}"));
+        }
+        catch (Exception exception)
+        {
+            text = $"Could not read the Run's events ({exception.GetType().Name}).";
+        }
+        if (EventRun.SelectedItem == choice)
+        {
+            RunEvents.Text = text;
+        }
+    }
+
+    private sealed record RunChoice(Guid Id, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    private void CancelRun_Click(object sender, RoutedEventArgs args)
+    {
+        if (_workflow?.CancelCurrentRun() == true)
+        {
+            StatusText.Text = "Cancelling the current Run. Later Runs continue only after its cleanup is verified.";
+        }
+        else
+        {
+            StatusText.Text = "No Run is active right now (prerequisites are being checked or the next Run is starting). " +
+                "Use \"Stop Comparison\" to end the whole Comparison.";
+        }
+    }
+
+    private async void Rerun_Click(object sender, RoutedEventArgs args)
+    {
+        if (_workflow is not { } workflow || _operation is not null || History.SelectedItem is not HistoryItem item)
+        {
+            return;
+        }
+        using var operation = new CancellationTokenSource();
+        _operation = operation;
+        SetDraftEnabled(false);
+        CancelButton.IsEnabled = true;
+        Guid? selected = item.Comparison.Id;
+        try
+        {
+            StatusText.Text = "Preparing a rerun from the saved Tasks and Configurations. No model request will be sent.";
+            var comparison = await Task.Run(() => workflow.PrepareRerunAsync(item.Comparison.Id, operation.Token));
+            operation.Token.ThrowIfCancellationRequested();
+            selected = comparison.Id;
+            await ReviewAndExecuteAsync(workflow, comparison, operation.Token);
+        }
+        catch (ComparisonBlockedException exception)
+        {
+            StatusText.Text = $"Blocked: {exception.Message}";
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested)
+        {
+            StatusText.Text = "Cancelled. Any retained evidence is shown below.";
+        }
+        catch (Exception exception)
+        {
+            StatusText.Text = $"Rerun could not continue ({exception.GetType().Name}). Check local history for retained evidence.";
+        }
+        finally
+        {
+            workflow.DiscardReview();
+            _confirmation = null;
+            _operation = null;
+            SetDraftEnabled(true);
+            CancelButton.IsEnabled = false;
+            if (_closeRequested)
+            {
+                Close();
+            }
+            else
+            {
+                try
+                {
+                    RefreshHistory(selected);
+                }
+                catch (Exception exception)
+                {
+                    StatusText.Text = $"Could not refresh local history ({exception.GetType().Name}).";
+                }
+            }
+        }
+    }
+
+    private static string Describe(RunEvent item) => item.Name is null ? item.Kind.ToString() : $"{item.Kind} {item.Name}";
+
     private void SetDraftEnabled(bool enabled)
     {
         foreach (TextBox input in Form.Children.OfType<TextBox>())
@@ -285,6 +425,7 @@ public sealed partial class MainWindow : Window
         OtherTasks.IsEnabled = enabled;
         Repetitions.IsEnabled = enabled;
         NewTaskButton.IsEnabled = enabled;
+        RerunButton.IsEnabled = enabled;
     }
 
     private void RefreshTasks(Guid? selected, bool load)
@@ -377,6 +518,8 @@ public sealed partial class MainWindow : Window
     private void HistoryChanged(object sender, SelectionChangedEventArgs args)
     {
         Diff.Text = "Not available.";
+        EventRun.ItemsSource = null;
+        RunEvents.Text = "Not available.";
         ResultText.Text = "";
         if (_workflow is not { } workflow || History.SelectedItem is not HistoryItem item)
         {
@@ -450,6 +593,9 @@ public sealed partial class MainWindow : Window
             else
             {
                 Diff.Text = diffs.ToString().TrimEnd();
+                var choices = runs.Select(run => new RunChoice(run.Id, RunLabel(comparison, run))).ToArray();
+                EventRun.ItemsSource = choices;
+                EventRun.SelectedItem = choices[0];
             }
             ResultText.Text = text.ToString();
         }

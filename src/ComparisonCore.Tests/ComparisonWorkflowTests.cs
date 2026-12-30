@@ -483,7 +483,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
     [Theory]
     [InlineData(2, null, 10)]
     [InlineData(null, 2048, 10)]
-    [InlineData(null, null, 30)]
+    [InlineData(null, null, 61)]
     public async Task LimitsThatTheRunCannotCarryBlockLaunch(int? cpu, int? memory, int minutes)
     {
         var draft = Draft with { Task = Draft.Task with { Limits = new(TimeSpan.FromMinutes(minutes), cpu, memory) } };
@@ -1121,6 +1121,273 @@ public sealed class ComparisonWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task ConfiguredExecutionLimitReachesTheExecutor()
+    {
+        TimeSpan? requested = null;
+        using var workflow = new ComparisonWorkflow(_history, new Executor((request, _) =>
+        {
+            requested = request.Timeout;
+            return Task.FromResult(new ExecutionResult(RunOutcome.TimedOut, Cleanup: CleanupStatus.Verified));
+        }), NoEvaluation, new Preflight(Prepare));
+        var comparison = await workflow.PrepareComparisonAsync(
+            Draft with { Task = Draft.Task with { Limits = new(TimeSpan.FromMinutes(30)) } });
+        Assert.Equal(TimeSpan.FromMinutes(30), Assert.Single(comparison.Tasks).RunTimeout);
+
+        await workflow.ExecuteAsync(comparison.Id, 1);
+
+        Assert.Equal(TimeSpan.FromMinutes(30), requested);
+        Assert.Equal(RunOutcome.TimedOut, Assert.Single(workflow.GetRuns(comparison.Id)).Outcome);
+    }
+
+    [Fact]
+    public async Task TypedEventsArePersistedAsTheyArriveAndRemainAfterAnInterruptedRun()
+    {
+        Guid comparisonId;
+        var live = new List<RunEvent>();
+        using (var workflow = new ComparisonWorkflow(_history, new Executor((request, _) =>
+        {
+            request.Events!.Report(new(RunEventKind.Stage, "ExecutorSetup"));
+            request.Events.Report(new(RunEventKind.ToolStarted, "bash"));
+            request.Events.Report(new(RunEventKind.ToolCompleted, "free text is not an identifier"));
+            request.Events.Report(new(RunEventKind.Session, "token-secret-value"));
+            request.Events.Report(new(RunEventKind.Ended, "Finished"));
+            throw new IOException("Simulate a host failure during the Run.");
+        }), NoEvaluation, new Preflight(Prepare, Secret: "secret")))
+        {
+            var comparison = await workflow.PrepareComparisonAsync(Draft);
+            comparisonId = comparison.Id;
+            await Assert.ThrowsAsync<IOException>(() => workflow.ExecuteAsync(comparisonId, 1, progress: new Collect(live)));
+        }
+
+        using var restarted = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
+        var run = Assert.Single(restarted.GetRuns(comparisonId));
+        Assert.Equal(RunOutcome.Interrupted, run.Outcome);
+        var events = restarted.GetEvents(run.Id);
+        Assert.Equal(
+            [(RunEventKind.Started, null), (RunEventKind.Stage, "ExecutorSetup"), (RunEventKind.ToolStarted, "bash"),
+             (RunEventKind.ToolCompleted, null), (RunEventKind.Session, null), (RunEventKind.Ended, "Interrupted")],
+            events.Select(item => (item.Kind, item.Name)));
+        Assert.All(events, item => Assert.Equal((run.Id, 0), (item.RunId, item.Sequence)));
+        Assert.Equal(events, live);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CancellingTheActiveRunContinuesOnlyAfterVerifiedCleanup(bool reportsVerifiedCleanup)
+    {
+        ComparisonWorkflow? owner = null;
+        int dispatches = 0;
+        using var workflow = owner = new ComparisonWorkflow(_history, new Executor(async (_, token) =>
+        {
+            if (++dispatches > 1)
+            {
+                return new(RunOutcome.Error, Cleanup: CleanupStatus.Verified);
+            }
+            Assert.True(owner!.CancelCurrentRun());
+            await Task.Delay(Timeout.Infinite, token).ContinueWith(_ => { }, TaskScheduler.Default);
+            Assert.True(token.IsCancellationRequested);
+            // A verified adapter reports its cleanup with the cancelled outcome; otherwise cleanup stays unknown.
+            return reportsVerifiedCleanup ? new(RunOutcome.Cancelled, Cleanup: CleanupStatus.Verified)
+                : throw new OperationCanceledException(token);
+        }), NoEvaluation, new Preflight(Prepare));
+        var comparison = await workflow.PrepareComparisonAsync(Strategies(Fixed("A", "model-a"), Fixed("B", "model-b")));
+
+        await workflow.ExecuteAsync(comparison.Id, 2);
+
+        Assert.False(workflow.CancelCurrentRun());
+        var runs = workflow.GetRuns(comparison.Id);
+        Assert.Equal(RunOutcome.Cancelled, runs[0].Outcome);
+        Assert.Equal(reportsVerifiedCleanup ? CleanupStatus.Verified : CleanupStatus.Unverified, runs[0].Cleanup);
+        Assert.Equal(reportsVerifiedCleanup ? 2 : 1, dispatches);
+        Assert.Equal(RunOutcome.Error, runs[1].Outcome);
+        Assert.Equal(reportsVerifiedCleanup ? RunOutcome.Error : null, runs[1].AgentOutcome);
+        if (!reportsVerifiedCleanup)
+        {
+            Assert.Contains("cleanup was not verified", runs[1].Diagnostic);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CancellingDuringEvaluationKeepsTheVerifiedCleanupOnlyWhenEvaluationReleased(bool released)
+    {
+        ComparisonWorkflow? owner = null;
+        int dispatches = 0;
+        using var workflow = owner = new ComparisonWorkflow(_history, new Executor((_, _) =>
+        {
+            dispatches++;
+            return Task.FromResult(new ExecutionResult(RunOutcome.Finished, Artifacts: new("diff"), Cleanup: CleanupStatus.Verified,
+                CandidateIdentity: "candidate", CandidateArchive: "archive"u8.ToArray()));
+        }), Evaluate(_ =>
+        {
+            Assert.True(owner!.CancelCurrentRun());
+            return released ? throw new OperationCanceledException()
+                : throw new RunInfrastructureException("Evaluation release was not verified.", CleanupStatus.Unverified);
+        }), new Preflight(Prepare));
+        var comparison = await workflow.PrepareComparisonAsync(Strategies(Fixed("A", "model-a"), Fixed("B", "model-b")));
+
+        await workflow.ExecuteAsync(comparison.Id, 2);
+
+        var runs = workflow.GetRuns(comparison.Id);
+        Assert.Equal(RunOutcome.Cancelled, runs[0].Outcome);
+        Assert.Equal(released ? CleanupStatus.Verified : CleanupStatus.Unverified, runs[0].Cleanup);
+        Assert.Equal(released ? 2 : 1, dispatches);
+        Assert.Equal(RunEventKind.Evaluating, workflow.GetEvents(runs[0].Id)[^2].Kind);
+    }
+
+    [Fact]
+    public async Task CancelledRunWithUnknownCleanupStopsLaterRunsWithoutPreflight()
+    {
+        ComparisonWorkflow? owner = null;
+        int dispatches = 0;
+        using var workflow = owner = new ComparisonWorkflow(_history, new Executor((_, token) =>
+        {
+            dispatches++;
+            Assert.True(owner!.CancelCurrentRun());
+            throw new OperationCanceledException(token);
+        }), NoEvaluation);
+        var comparison = workflow.CreateComparison([NewTask("t")], [Config("a"), Config("b")], repetitions: 1);
+
+        await workflow.ExecuteAsync(comparison.Id, 2);
+
+        Assert.Equal(1, dispatches);
+        var runs = workflow.GetRuns(comparison.Id);
+        Assert.Equal((RunOutcome.Cancelled, CleanupStatus.Unverified), (runs[0].Outcome, runs[0].Cleanup));
+        Assert.Contains("Not started", runs[1].Diagnostic);
+    }
+
+    [Fact]
+    public async Task FailingProgressObserverCannotInterruptRuns()
+    {
+        int dispatches = 0;
+        using var workflow = new ComparisonWorkflow(_history, new Executor((request, _) =>
+        {
+            dispatches++;
+            request.Events!.Report(new(RunEventKind.Stage, "Release"));
+            return Task.FromResult(new ExecutionResult(RunOutcome.Error, Cleanup: CleanupStatus.Verified));
+        }), NoEvaluation, new Preflight(Prepare));
+        var comparison = await workflow.PrepareComparisonAsync(Strategies(Fixed("A", "model-a"), Fixed("B", "model-b")));
+
+        await workflow.ExecuteAsync(comparison.Id, 2, progress: new Throwing());
+
+        Assert.Equal(2, dispatches);
+        Assert.All(workflow.GetRuns(comparison.Id), run => Assert.Equal(CleanupStatus.Verified, run.Cleanup));
+        Assert.Contains(workflow.GetEvents(workflow.GetRuns(comparison.Id)[0].Id), item => item.Name == "Release");
+    }
+
+    [Fact]
+    public async Task EventsBeyondTheCapAreDroppedButTheEndIsStillSaved()
+    {
+        using var workflow = new ComparisonWorkflow(_history, new Executor((request, _) =>
+        {
+            for (int i = 0; i < 5005; i++)
+            {
+                request.Events!.Report(new(RunEventKind.ToolStarted, "bash"));
+            }
+            return Task.FromResult(new ExecutionResult(RunOutcome.Error, Cleanup: CleanupStatus.Verified));
+        }), NoEvaluation, new Preflight(Prepare));
+        var comparison = await workflow.PrepareComparisonAsync(Draft);
+
+        await workflow.ExecuteAsync(comparison.Id, 1);
+
+        var run = Assert.Single(workflow.GetRuns(comparison.Id));
+        var events = workflow.GetEvents(run.Id);
+        Assert.Equal(5001, events.Length);
+        Assert.Equal((RunEventKind.Ended, "Error"), (events[^1].Kind, events[^1].Name));
+        Assert.Contains("Some execution events could not be saved.", run.Diagnostic);
+    }
+
+    [Fact]
+    public async Task EventsThatCannotBeSavedAreReportedOnTheRun()
+    {
+        using var workflow = new ComparisonWorkflow(_history, new Executor((request, _) =>
+        {
+            string events = Path.Combine(_history, "artifacts", request.RunId.ToString("N"), "events.jsonl");
+            File.Delete(events);
+            Directory.CreateDirectory(events);
+            request.Events!.Report(new(RunEventKind.ToolStarted, "bash"));
+            return Task.FromResult(new ExecutionResult(RunOutcome.Error, Cleanup: CleanupStatus.Verified));
+        }), NoEvaluation, new Preflight(Prepare));
+        var comparison = await workflow.PrepareComparisonAsync(Draft);
+
+        await workflow.ExecuteAsync(comparison.Id, 1);
+
+        var run = Assert.Single(workflow.GetRuns(comparison.Id));
+        Assert.Equal(RunOutcome.Error, run.Outcome);
+        Assert.Contains("Some execution events could not be saved.", run.Diagnostic);
+    }
+
+    [Fact]
+    public async Task RerunPreparesAFreshComparisonThatStillNeedsApproval()
+    {
+        var requests = new List<ExecutionRequest>();
+        Guid original;
+        using (var first = new ComparisonWorkflow(_history, new Executor((request, _) =>
+        {
+            requests.Add(request);
+            throw new IOException("Simulate a host failure during the Run.");
+        }), NoEvaluation, new Preflight(Prepare)))
+        {
+            original = (await first.PrepareComparisonAsync(Draft)).Id;
+            await Assert.ThrowsAsync<IOException>(() => first.ExecuteAsync(original, 1));
+        }
+
+        using var restarted = new ComparisonWorkflow(_history, new Executor((request, _) =>
+        {
+            requests.Add(request);
+            return Task.FromResult(new ExecutionResult(RunOutcome.Error, Cleanup: CleanupStatus.Verified));
+        }), NoEvaluation, new Preflight(Prepare));
+        var interrupted = Assert.Single(restarted.GetRuns(original));
+        Assert.Equal(RunOutcome.Interrupted, interrupted.Outcome);
+
+        var rerun = await restarted.PrepareRerunAsync(original);
+        Assert.NotEqual(original, rerun.Id);
+        Assert.Equal(restarted.GetComparison(original).Configurations.Select(item => (item.Id, item.Strategy)),
+            rerun.Configurations.Select(item => (item.Id, item.Strategy)));
+        Assert.Single(requests);
+        restarted.DiscardReview();
+        await Assert.ThrowsAsync<ComparisonBlockedException>(() => restarted.ExecuteAsync(rerun.Id, 1));
+        Assert.Single(requests);
+
+        rerun = await restarted.PrepareRerunAsync(original);
+        await restarted.ExecuteAsync(rerun.Id, 1);
+
+        Assert.Equal(2, requests.Count);
+        Assert.NotEqual(interrupted.Id, requests[1].RunId);
+        Assert.Equal((requests[0].StartingCommit, requests[0].PreparedState, requests[0].Prompt, requests[0].Timeout),
+            (requests[1].StartingCommit, requests[1].PreparedState, requests[1].Prompt, requests[1].Timeout));
+        Assert.Equal(RunOutcome.Interrupted, Assert.Single(restarted.GetRuns(original)).Outcome);
+        Assert.Equal(RunOutcome.Error, Assert.Single(restarted.GetRuns(rerun.Id)).Outcome);
+    }
+
+    [Fact]
+    public async Task RefusedRerunWithdrawsThePendingReview()
+    {
+        int dispatches = 0;
+        using var workflow = new ComparisonWorkflow(_history, new Executor((_, _) =>
+        {
+            dispatches++;
+            return Task.FromResult(new ExecutionResult(RunOutcome.Error, Cleanup: CleanupStatus.Verified));
+        }), NoEvaluation, new Preflight(Prepare));
+        var pending = await workflow.PrepareComparisonAsync(Draft);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => workflow.PrepareRerunAsync(Guid.NewGuid()));
+
+        await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.ExecuteAsync(pending.Id, 1));
+        Assert.Equal(0, dispatches);
+    }
+
+    [Fact]
+    public async Task UnpreparedComparisonCannotBeRerun()
+    {
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
+        var comparison = workflow.CreateComparison([NewTask("t")], [Config("a")], repetitions: 1);
+
+        await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareRerunAsync(comparison.Id));
+    }
+    [Fact]
     public async Task UnverifiedCleanupStopsLaterRunsFromStarting()
     {
         int dispatches = 0;
@@ -1187,7 +1454,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
     private static PreparedComparison Prepare(ComparisonDraft draft) => Prepare(draft, Ready());
 
     private static PreparedComparison Prepare(ComparisonDraft draft, TaskPreparation preparation) => new(
-        new("one-task", "pinned-commit", draft.Task.Prompt, preparation.Environment ?? PinnedImage, TimeSpan.FromMinutes(10),
+        new("one-task", "pinned-commit", draft.Task.Prompt, preparation.Environment ?? PinnedImage, draft.Task.Limits.RunTimeout,
             TimeSpan.FromMinutes(2), [new("acceptance", draft.Task.AcceptanceCommand, Arguments: draft.Task.AcceptanceArguments)],
             draft.Task.RepositoryPath, "pinned-baseline", SetupCommand: draft.Task.SetupCommand, PreparedState: preparation.PreparedState),
         [.. draft.Configurations.Select(configuration => new Configuration(configuration.Name, configuration.Strategy, ["edit"], ["blocked"], []))],
@@ -1202,6 +1469,16 @@ public sealed class ComparisonWorkflowTests : IDisposable
     private static Evaluator NoEvaluation => Evaluate(_ => throw new InvalidOperationException("Unexpected fake Evaluation."));
 
     public void Dispose() => Directory.Delete(_history, recursive: true);
+
+    private sealed class Throwing : IProgress<RunEvent>
+    {
+        public void Report(RunEvent value) => throw new InvalidOperationException("Observer failure.");
+    }
+
+    private sealed class Collect(List<RunEvent> events) : IProgress<RunEvent>
+    {
+        public void Report(RunEvent value) => events.Add(value);
+    }
 
     private sealed record Executor(Func<ExecutionRequest, CancellationToken, Task<ExecutionResult>> Run) : IRunExecutor
     {

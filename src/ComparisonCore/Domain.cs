@@ -31,7 +31,14 @@ public sealed record Comparison(
 }
 
 /// <summary>CPU and memory are recorded as requested; a backend that cannot enforce them must refuse launch.</summary>
-public sealed record TaskLimits(TimeSpan RunTimeout, int? CpuCount = null, int? MemoryMiB = null);
+public sealed record TaskLimits(TimeSpan RunTimeout, int? CpuCount = null, int? MemoryMiB = null)
+{
+    public static readonly TimeSpan DefaultRunTimeout = TimeSpan.FromMinutes(10);
+    public static readonly TimeSpan MinRunTimeout = TimeSpan.FromMinutes(1);
+    public static readonly TimeSpan MaxRunTimeout = TimeSpan.FromMinutes(60);
+
+    public static bool IsSupportedRunTimeout(TimeSpan timeout) => timeout >= MinRunTimeout && timeout <= MaxRunTimeout;
+}
 
 /// <summary>Reusable Task inputs. <paramref name="Packages"/> is the app-owned image recipe, not an image reference.</summary>
 public sealed record TaskDraft(string RepositoryPath, string Commit, string Prompt, string Packages, string SetupCommand,
@@ -185,7 +192,18 @@ public sealed record Run(
 public sealed record ExecutionRequest(
     Guid RunId, string StartingCommit, string Prompt, string PreparedEnvironment, TimeSpan Timeout,
     Configuration Configuration, string? RepositoryPath = null, string? BaselineIdentity = null, string? AgentEnvironment = null,
-    string? PreparedState = null);
+    string? PreparedState = null, IProgress<ExecutionEvent>? Events = null);
+
+public enum RunEventKind { Started, Stage, ToolStarted, ToolCompleted, ToolFailed, Session, Evaluating, Ended }
+
+/// <summary>
+/// An execution event an executor reports while a Run is active. <paramref name="Name"/> is an identifier such as a stage,
+/// host tool or SDK event type; anything else (free text, or a value containing the configured credential) is dropped.
+/// </summary>
+public sealed record ExecutionEvent(RunEventKind Kind, string? Name = null);
+
+/// <summary>A persisted, typed event of one Run, in arrival order.</summary>
+public sealed record RunEvent(Guid RunId, int Sequence, DateTimeOffset Time, RunEventKind Kind, string? Name = null);
 
 public sealed record RunArtifacts(string? CodePatch = null, string? Transcript = null);
 public sealed record ExecutionResult(
@@ -211,5 +229,7 @@ public sealed record EvaluationRequest(Guid RunId, TaskDefinition Task, string? 
 
 public interface IRunEvaluator
 {
+    // Cancellation surfaces as OperationCanceledException only after the Evaluation's roles are verified released;
+    // otherwise the evaluator throws RunInfrastructureException with an unverified cleanup.
     Task<IReadOnlyList<CommandReport>> EvaluateAsync(EvaluationRequest request, CancellationToken cancellationToken);
 }
