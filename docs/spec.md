@@ -782,7 +782,13 @@ confirming its owner exited and keeps it blocking if it changed. A recoverer
 whose release call stalled reserves the marker until that native call returns,
 so no other process releases the same roles concurrently; an unreadable
 reservation also blocks. Recovery is serialized across processes and Windows
-sessions by `recovery.lock` in the ledger directory. A leftover whose owner is
+sessions by `recovery.lock` in the ledger directory, waited for at most 30
+seconds before failing closed. A ledger's first marker is written under that
+lock only when no other owner's marker exists, so two processes cannot start
+roles concurrently. Recovery accepts only complete identities: an executor
+with its MXC ID and hex container ID, or an agent session named after its
+marker. A caller without a ledger waits for provisioning to finish so no
+container is left without an owner. A leftover whose owner is
 alive, whose format is unknown, or whose role was never identified (a crash
 inside provisioning while another container appeared) still blocks new Runs.
 Cancelling during Evaluation keeps the Run's verified cleanup only when the

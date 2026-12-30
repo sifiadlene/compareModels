@@ -215,7 +215,27 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
         lines.AddRange(_active.Select(role => $"role {role.Key} {role.Value}".TrimEnd()));
         string partial = $"{Marker}.{Guid.NewGuid():N}.partial";
         File.WriteAllText(partial, string.Join('\n', lines) + "\n");
+        if (File.Exists(Marker))
+        {
+            File.Move(partial, Marker, overwrite: true);
+            return;
+        }
+        // The first marker claims ownership: under the recovery lock, no other owner's marker may exist, so two
+        // processes that both passed the leftover check cannot provision concurrently.
+        using var claim = AcquireRecoveryLock(_directory)
+            ?? throw new InvalidOperationException("MXC role recovery is busy; roles were not started.");
+        if (System.IO.Directory.EnumerateFiles(_directory, "cm5-*").Any(file => IsMarker(file) && file != Marker))
+        {
+            File.Delete(partial);
+            throw new InvalidOperationException("Another MXC role owner is active; roles were not started.");
+        }
         File.Move(partial, Marker, overwrite: true);
+    }
+
+    private static bool IsMarker(string path)
+    {
+        string name = Path.GetFileName(path);
+        return !name.EndsWith(".partial", StringComparison.Ordinal) && !name.EndsWith(Reserved, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -233,6 +253,11 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
         // A lock file in the shared ledger directory serializes recovery across processes and Windows sessions; the OS
         // releases it when its holder exits.
         using var serial = AcquireRecoveryLock(directory);
+        if (serial is null)
+        {
+            // Another process is recovering or claiming roles and did not finish in time; fail closed.
+            return "recovery.lock";
+        }
         {
             string? blocking = null;
             foreach (string marker in System.IO.Directory.EnumerateFiles(directory, "cm5-*").Order(StringComparer.Ordinal))
@@ -261,7 +286,8 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
                 if (lines.Length < 3 || lines[0] != Format || lines[1].Split(' ') is not ["owner", var pid, var started]
                     || !lines[2].StartsWith("evidence ", StringComparison.Ordinal)
                     || !int.TryParse(pid, out int owner) || !long.TryParse(started, out long ticks)
-                    || roles.Length == 0 || roles.Any(role => role is not ["role", _, { Length: > 0 }])
+                    || roles.Length == 0 || roles.Any(role => role is not ["role", _, { Length: > 0 } identity]
+                        || !IsCompleteIdentity(name, identity))
                     || isOwnerAlive(owner, ticks)
                     // The owner may have replaced the marker after this snapshot and then exited.
                     || ReadLines(marker) is not { } current || !current.SequenceEqual(lines))
@@ -313,23 +339,34 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
         }
     }
 
-    private static FileStream AcquireRecoveryLock(string directory)
+    /// <summary>The exclusive recovery lock, or null when another holder keeps it for longer than the bound.</summary>
+    private static FileStream? AcquireRecoveryLock(string directory)
     {
         string path = Path.Combine(directory, "recovery.lock");
+        var waited = Stopwatch.StartNew();
         while (true)
         {
             try
             {
                 return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (IOException) when (File.Exists(path))
+            catch (IOException) when (File.Exists(path) && waited.Elapsed < TimeSpan.FromSeconds(30))
             {
                 Thread.Sleep(100);
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                return null;
             }
         }
     }
 
     private const string Reserved = ".reserved";
+
+    /// <summary>A torn record is refused: an executor needs its MXC ID and full hex container, an agent its own session name.</summary>
+    private static bool IsCompleteIdentity(string marker, string identity) =>
+        Regex.IsMatch(identity, @"\Aexecutor wslc:\S+ [0-9a-f]{12,64}\z")
+        || Regex.IsMatch(identity, $@"\Aagent {Regex.Escape(marker)}-[a-z]+\z");
 
     /// <summary>The file's lines, or null when it is missing or cannot be read.</summary>
     private static string[]? ReadLines(string path)
@@ -623,7 +660,8 @@ public sealed class MxcExecutor : IDisposable
         }).ContainerId, CancellationToken.None);
         try
         {
-            provisioned = await provisioning.WaitAsync(cancellationToken);
+            // Without a ledger a late container would have no durable owner, so untracked callers wait for it.
+            provisioned = await provisioning.WaitAsync(ledger is null ? CancellationToken.None : cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -650,7 +688,7 @@ public sealed class MxcExecutor : IDisposable
             var starting = Task.Run(() => MxcLifecycle.StartContainer(executor.Id), CancellationToken.None);
             try
             {
-                await starting.WaitAsync(cancellationToken);
+                await starting.WaitAsync(ledger is null ? CancellationToken.None : cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
