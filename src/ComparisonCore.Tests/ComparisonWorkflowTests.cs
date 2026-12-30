@@ -1259,6 +1259,25 @@ public sealed class ComparisonWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task FailingProgressObserverCannotInterruptRuns()
+    {
+        int dispatches = 0;
+        using var workflow = new ComparisonWorkflow(_history, new Executor((request, _) =>
+        {
+            dispatches++;
+            request.Events!.Report(new(RunEventKind.Stage, "Release"));
+            return Task.FromResult(new ExecutionResult(RunOutcome.Error, Cleanup: CleanupStatus.Verified));
+        }), NoEvaluation, new Preflight(Prepare));
+        var comparison = await workflow.PrepareComparisonAsync(Strategies(Fixed("A", "model-a"), Fixed("B", "model-b")));
+
+        await workflow.ExecuteAsync(comparison.Id, 2, progress: new Throwing());
+
+        Assert.Equal(2, dispatches);
+        Assert.All(workflow.GetRuns(comparison.Id), run => Assert.Equal(CleanupStatus.Verified, run.Cleanup));
+        Assert.Contains(workflow.GetEvents(workflow.GetRuns(comparison.Id)[0].Id), item => item.Name == "Release");
+    }
+
+    [Fact]
     public async Task EventsBeyondTheCapAreDroppedButTheEndIsStillSaved()
     {
         using var workflow = new ComparisonWorkflow(_history, new Executor((request, _) =>
@@ -1433,6 +1452,11 @@ public sealed class ComparisonWorkflowTests : IDisposable
     private static Evaluator NoEvaluation => Evaluate(_ => throw new InvalidOperationException("Unexpected fake Evaluation."));
 
     public void Dispose() => Directory.Delete(_history, recursive: true);
+
+    private sealed class Throwing : IProgress<RunEvent>
+    {
+        public void Report(RunEvent value) => throw new InvalidOperationException("Observer failure.");
+    }
 
     private sealed class Collect(List<RunEvent> events) : IProgress<RunEvent>
     {

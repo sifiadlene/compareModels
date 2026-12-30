@@ -140,10 +140,37 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
         }
     }
 
+    private static readonly TimeSpan LateReleaseLimit = TimeSpan.FromMinutes(3);
+    private readonly List<Task> _late = [];
+
+    /// <summary>Records a release that finishes after its caller stopped waiting; checks of this ledger wait for it, bounded.</summary>
+    internal void Track(Task release)
+    {
+        lock (_active)
+        {
+            _late.Add(release);
+        }
+    }
+
+    private void AwaitLateReleases()
+    {
+        Task[] late;
+        lock (_active)
+        {
+            late = [.. _late];
+        }
+        if (late.Length != 0)
+        {
+            // An unfinished release leaves its role recorded, so the ledger stays blocking.
+            Task.WhenAll(late).Wait(LateReleaseLimit);
+        }
+    }
+
     internal bool HasUnreleasedRoles
     {
         get
         {
+            AwaitLateReleases();
             lock (_active)
             {
                 return _active.Count != 0;
@@ -153,6 +180,13 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
 
     /// <summary>Removes the marker when every started role was released; otherwise keeps it and returns false.</summary>
     public bool Close()
+    {
+        AwaitLateReleases();
+        return CloseNow();
+    }
+
+    /// <summary>Close without waiting for late releases; used by a late release itself.</summary>
+    internal bool CloseNow()
     {
         lock (_active)
         {
@@ -473,7 +507,7 @@ public sealed class MxcExecutor : IDisposable
                 if (before is not null && WslcInventory.Containers().SetEquals(before))
                 {
                     ledger!.Release(role);
-                    ledger.Close();
+                    ledger.CloseNow();
                 }
                 return;
             }
@@ -500,7 +534,7 @@ public sealed class MxcExecutor : IDisposable
         finally
         {
             executor.Dispose();
-            ledger?.Close();
+            ledger?.CloseNow();
         }
     }
 
@@ -542,8 +576,8 @@ public sealed class MxcExecutor : IDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            _ = provisioning.ContinueWith(late => ReleaseLate(late, before, ledger, role), CancellationToken.None,
-                TaskContinuationOptions.None, TaskScheduler.Default);
+            ledger?.Track(provisioning.ContinueWith(late => ReleaseLate(late, before, ledger, role), CancellationToken.None,
+                TaskContinuationOptions.None, TaskScheduler.Default));
             throw;
         }
         catch (Exception) when (before is not null && WslcInventory.Containers().SetEquals(before))
@@ -570,7 +604,7 @@ public sealed class MxcExecutor : IDisposable
             {
                 // Release must not overlap the native start, so it runs once the start returns.
                 handedOff = true;
-                _ = starting.ContinueWith(_ =>
+                var late = starting.ContinueWith(_ =>
                 {
                     try
                     {
@@ -582,6 +616,7 @@ public sealed class MxcExecutor : IDisposable
                         // The role stays recorded and blocking.
                     }
                 }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+                ledger?.Track(late);
                 throw;
             }
             var created = await executor.ProbeAsync(
@@ -1012,11 +1047,17 @@ public sealed class MxcAgent : IAsyncDisposable
                 {
                     ledger.Release(role);
                 }
+                else
+                {
+                    exception.Data[MxcRoles.ReleaseFailureKey] = "Agent release after a failed start was not verified (session listed).";
+                }
             }
             catch (Exception release) when (release is InvalidOperationException or TimeoutException or IOException
                 or System.ComponentModel.Win32Exception)
             {
-                exception.Data[MxcRoles.ReleaseFailureKey] = release.Message;
+                // Only the type is kept: wslc output is not filtered for secrets.
+                exception.Data[MxcRoles.ReleaseFailureKey] =
+                    $"Agent release after a failed start was not verified ({release.GetType().Name}).";
             }
             throw;
         }
@@ -1107,23 +1148,41 @@ public sealed class MxcAgent : IAsyncDisposable
         }
 
         bool killed = false;
+        bool killStalled = false;
         bool exited = await ExitedAsync(TimeSpan.FromSeconds(30));
         if (!exited)
         {
             // A workload that is not relaying (for example one that never became ready) does not end when stdin closes.
+            // Kill can wait on backend transitions, so it is bounded; a stalled kill leaves the release unverified.
+            var kill = Task.Run(() =>
+            {
+                try
+                {
+                    _process.Kill();
+                    return true;
+                }
+                catch (Exception exception) when (exception is MxcException or InvalidOperationException)
+                {
+                    return false;
+                }
+            });
             try
             {
-                _process.Kill();
-                killed = true;
+                killed = await kill.WaitAsync(TimeSpan.FromSeconds(30));
             }
-            catch (Exception exception) when (exception is MxcException or InvalidOperationException)
+            catch (TimeoutException)
             {
+                killStalled = true;
             }
-            exited = await ExitedAsync(TimeSpan.FromSeconds(30));
+            exited = !killStalled && await ExitedAsync(TimeSpan.FromSeconds(30));
         }
 
         await Task.WhenAll(_pump, _stderr).WaitAsync(TimeSpan.FromSeconds(10)).ContinueWith(_ => { }, TaskScheduler.Default);
-        _process.Dispose();
+        if (!killStalled)
+        {
+            // Disposing would overlap the stalled native kill.
+            _process.Dispose();
+        }
         _stop.Dispose();
         bool listening = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(endpoint => endpoint.Port == Port);
         bool absent;

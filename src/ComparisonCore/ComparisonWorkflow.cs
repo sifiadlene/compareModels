@@ -763,7 +763,14 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                     Lost = true;
                 }
                 // Reported under the same lock so live observers see the persisted order.
-                progress?.Report(runEvent);
+                try
+                {
+                    progress?.Report(runEvent);
+                }
+                catch (Exception)
+                {
+                    // An observer failure must never reach the Run's execution or release path; the event is saved.
+                }
             }
         }
     }
