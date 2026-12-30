@@ -1238,6 +1238,27 @@ public sealed class ComparisonWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task CancelledRunWithUnknownCleanupStopsLaterRunsWithoutPreflight()
+    {
+        ComparisonWorkflow? owner = null;
+        int dispatches = 0;
+        using var workflow = owner = new ComparisonWorkflow(_history, new Executor((_, token) =>
+        {
+            dispatches++;
+            Assert.True(owner!.CancelCurrentRun());
+            throw new OperationCanceledException(token);
+        }), NoEvaluation);
+        var comparison = workflow.CreateComparison([NewTask("t")], [Config("a"), Config("b")], repetitions: 1);
+
+        await workflow.ExecuteAsync(comparison.Id, 2);
+
+        Assert.Equal(1, dispatches);
+        var runs = workflow.GetRuns(comparison.Id);
+        Assert.Equal((RunOutcome.Cancelled, CleanupStatus.Unverified), (runs[0].Outcome, runs[0].Cleanup));
+        Assert.Contains("Not started", runs[1].Diagnostic);
+    }
+
+    [Fact]
     public async Task EventsBeyondTheCapAreDroppedButTheEndIsStillSaved()
     {
         using var workflow = new ComparisonWorkflow(_history, new Executor((request, _) =>

@@ -436,6 +436,9 @@ public sealed class MxcExecutor : IDisposable
     /// <summary>The WSLc container ID (the guest hostname), used to verify release independently of MXC.</summary>
     internal string? Container => _container;
 
+    /// <summary>True once an exec failed or was cancelled, after which MXC may have destroyed the role.</summary>
+    internal bool IsLost => _lost;
+
     /// <summary>Containers added since <paramref name="before"/>; an unreadable inventory leaves identification to the hostname probe.</summary>
     private static string[] AddedContainers(HashSet<string> before)
     {

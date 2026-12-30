@@ -688,7 +688,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             // An executor that stopped without reporting its cleanup leaves it unknown, which never counts as verified.
-            var cleanup = run.Cleanup ?? (prepared ? CleanupStatus.Unverified : null);
+            var cleanup = run.Cleanup ?? CleanupStatus.Unverified;
             Save(run with { Outcome = RunOutcome.Cancelled, Cleanup = cleanup });
             if (comparisonToken.IsCancellationRequested)
             {

@@ -15,6 +15,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
         byte[]? archive = null;
         string? candidateIdentity = null;
         string? captureFailure = null;
+        bool executorLost = false;
         // Cancelled with the Run or at its deadline, so no further host tool call reaches the executor.
         using var toolStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         try
@@ -39,6 +40,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
                         return;
                     }
                     request.Events?.Report(new(RunEventKind.Stage, "Capture"));
+                    executorLost = executor.IsLost;
                     try
                     {
                         await executor.KillWorkloadAsync();
@@ -77,7 +79,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
                 Artifacts = artifacts,
                 CandidateIdentity = candidateIdentity,
                 CandidateArchive = archive,
-                Diagnostic = Join(agent.Diagnostic, captureFailure is not null && agent.Outcome == RunOutcome.TimedOut
+                Diagnostic = Join(agent.Diagnostic, captureFailure is not null && agent.Outcome == RunOutcome.TimedOut && executorLost
                     ? captureFailure + " A tool call stopped at the execution limit ends its executor, so no candidate remains."
                     : captureFailure)
             };
