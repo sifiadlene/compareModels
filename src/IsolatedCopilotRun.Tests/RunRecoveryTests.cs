@@ -23,7 +23,17 @@ public sealed class RunRecoveryTests(ITestOutputHelper output) : IDisposable
 
     private readonly string _root = Directory.CreateTempSubdirectory("icr-recovery-").FullName;
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    public void Dispose()
+    {
+        // A marker left by a failed test still names resources to release; keep it rather than erase that identity.
+        if (Directory.GetFiles(_root).Length != 0
+            && RunLedger.RecoverLeftovers(_root, RunLedger.ReleaseRecorded, RunLedger.IsOwnerAlive) is { } leftover)
+        {
+            output.WriteLine($"Cleanup unverified; kept {Path.Combine(_root, leftover)}.");
+            return;
+        }
+        Directory.Delete(_root, recursive: true);
+    }
 
     private async Task<PreparedImage> ImageAsync(CancellationToken token)
     {
@@ -197,7 +207,16 @@ public sealed class RunRecoveryTests(ITestOutputHelper output) : IDisposable
         {
             var stdout = child.StandardOutput.ReadToEndAsync(token);
             var stderr = child.StandardError.ReadToEndAsync(token);
-            await child.WaitForExitAsync(token);
+            try
+            {
+                await child.WaitForExitAsync(token);
+            }
+            catch (OperationCanceledException)
+            {
+                child.Kill(entireProcessTree: true);
+                await child.WaitForExitAsync(CancellationToken.None);
+                throw;
+            }
             output.WriteLine(await stdout + await stderr);
         }
         var roles = File.ReadAllLines(Path.Combine(_root, "child", "roles.txt"));

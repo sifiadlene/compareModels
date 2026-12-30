@@ -278,10 +278,18 @@ public sealed partial class MainWindow : Window
             var labels = new Dictionary<Guid, string>();
             var progress = new Progress<RunEvent>(item =>
             {
-                if (!labels.TryGetValue(item.RunId, out var label)
-                    && workflow.GetRuns(comparison.Id).FirstOrDefault(run => run.Id == item.RunId) is { } run)
+                if (!labels.TryGetValue(item.RunId, out var label))
                 {
-                    labels[item.RunId] = label = RunLabel(comparison, run);
+                    try
+                    {
+                        label = workflow.GetRuns(comparison.Id).FirstOrDefault(run => run.Id == item.RunId) is { } run
+                            ? RunLabel(comparison, run) : null;
+                    }
+                    catch (Exception)
+                    {
+                        // Displaying an event must never interrupt the Comparison.
+                    }
+                    labels[item.RunId] = label ??= $"Run {item.Sequence + 1}";
                 }
                 recent.Enqueue($"{item.Time.ToLocalTime():HH:mm:ss} {label ?? "Run"}: {Describe(item)}");
                 while (recent.Count > 12)

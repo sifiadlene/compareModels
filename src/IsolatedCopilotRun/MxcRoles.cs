@@ -477,19 +477,30 @@ public sealed class MxcExecutor : IDisposable
                 }
                 return;
             }
-            var executor = new MxcExecutor(provisioning.Result, ledger, role);
-            if (before is not null && AddedContainers(before) is [var added])
-            {
-                executor._container = added;
-                ledger!.Identify(role, $"executor {executor.Id.Value} {added}");
-            }
-            executor.Dispose();
-            ledger?.Close();
+            ReleaseOwned(new MxcExecutor(provisioning.Result, ledger, role), before, ledger, role);
         }
         catch (Exception exception) when (exception is InvalidOperationException or TimeoutException or IOException
             or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
             // The role stays recorded and blocking.
+        }
+    }
+
+    /// <summary>Identifies an executor nobody waits for anymore when possible, then always releases it.</summary>
+    private static void ReleaseOwned(MxcExecutor executor, HashSet<string>? before, RunLedger? ledger, string role)
+    {
+        try
+        {
+            if (executor._container is null && before is not null && AddedContainers(before) is [var added])
+            {
+                executor._container = added;
+                ledger!.Identify(role, $"executor {executor.Id.Value} {added}");
+            }
+        }
+        finally
+        {
+            executor.Dispose();
+            ledger?.Close();
         }
     }
 
@@ -541,6 +552,7 @@ public sealed class MxcExecutor : IDisposable
             throw;
         }
         var executor = new MxcExecutor(provisioned, ledger, role);
+        bool handedOff = false;
         try
         {
             if (before is not null && AddedContainers(before) is [var added])
@@ -549,7 +561,29 @@ public sealed class MxcExecutor : IDisposable
                 ledger!.Identify(role, $"executor {executor.Id.Value} {added}");
             }
             cancellationToken.ThrowIfCancellationRequested();
-            await Task.Run(() => MxcLifecycle.StartContainer(executor.Id), cancellationToken);
+            var starting = Task.Run(() => MxcLifecycle.StartContainer(executor.Id), CancellationToken.None);
+            try
+            {
+                await starting.WaitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Release must not overlap the native start, so it runs once the start returns.
+                handedOff = true;
+                _ = starting.ContinueWith(_ =>
+                {
+                    try
+                    {
+                        ReleaseOwned(executor, before, ledger, role);
+                    }
+                    catch (Exception exception) when (exception is InvalidOperationException or TimeoutException or IOException
+                        or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+                    {
+                        // The role stays recorded and blocking.
+                    }
+                }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+                throw;
+            }
             var created = await executor.ProbeAsync(
                 $"mkdir /workspace && chown {workspaceOwner} /workspace && chmod 0755 /workspace && cat /etc/hostname",
                 cancellationToken);
@@ -571,7 +605,7 @@ public sealed class MxcExecutor : IDisposable
 
             return executor;
         }
-        catch (Exception exception)
+        catch (Exception exception) when (!handedOff)
         {
             try
             {
