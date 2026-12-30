@@ -250,6 +250,9 @@ public interface IRunExecutor
 {
     // Every request starts an independent workspace and conversation at the declared snapshot.
     Task<ExecutionResult> ExecuteAsync(ExecutionRequest request, CancellationToken cancellationToken);
+
+    // Reads only retained telemetry for an interrupted Run; never dispatches work.
+    ExecutionResult? RecoverTelemetry(Guid runId) => null;
 }
 
 public sealed record EvaluationRequest(Guid RunId, TaskDefinition Task, string? CodePatch, string? CandidateIdentity = null,

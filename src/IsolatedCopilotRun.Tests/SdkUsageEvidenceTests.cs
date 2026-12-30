@@ -7,6 +7,7 @@ namespace IsolatedCopilotRun.Tests;
 public sealed class SdkUsageEvidenceTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"sdk-usage-{Guid.NewGuid():N}");
+    private string? _recoveryRoot;
 
     [Fact]
     public void RunEvents_ReceiveOnlyTurnAbortAndErrorTypes()
@@ -87,7 +88,7 @@ public sealed class SdkUsageEvidenceTests : IDisposable
         Assert.Equal(11m, units.Quantity);
         Assert.Equal("nano-AIU", units.Unit);
         Assert.Equal(lines, File.ReadAllLines(path));
-        Assert.Equal(2, File.ReadAllLines(Path.Combine(_root, "comparison-usage.jsonl")).Length);
+        Assert.Equal(2, File.ReadAllLines(Path.Combine(_root, SdkUsageEvidence.ComparisonJournal)).Length);
     }
 
     [Theory]
@@ -104,6 +105,7 @@ public sealed class SdkUsageEvidenceTests : IDisposable
         Assert.Null(result.Usage);
         Assert.Null(result.RuntimeUsage);
         Assert.Null(result.Timing);
+        Assert.Null(adapter.RecoverTelemetry(request.RunId));
     }
 
     [Fact]
@@ -153,7 +155,88 @@ public sealed class SdkUsageEvidenceTests : IDisposable
         Assert.Equal(2L, counts.ReasoningTokens);
         Assert.Equal((true, true), usage.ModelObservation());
         Assert.Equal(new[] { call, earlier, later, delegated, auto }.Select(item => item.ToJson()),
-            File.ReadAllLines(Path.Combine(_root, "comparison-usage.jsonl")));
+            File.ReadAllLines(Path.Combine(_root, SdkUsageEvidence.ComparisonJournal)));
+    }
+
+    [Fact]
+    public void ComparisonCallbackRejectsRegisteredSecretsInStructuredEventValues()
+    {
+        const string registered = "synthetic recording \"label\"";
+        var evidence = new EvidenceStore(_root);
+        evidence.AddSecret(registered);
+        var usage = new SdkUsageEvidence(evidence, "fixed", retainRaw: false);
+        var rejected = CreateEvent("assistant.usage", JsonSerializer.Serialize(new { model = "fixed", apiCallId = registered, inputTokens = 7 }));
+
+        usage.Record(rejected);
+
+        Assert.Contains(nameof(SecretLeakException), Assert.Throws<InvalidOperationException>(usage.ThrowIfFailed).Message);
+        Assert.Null(usage.ReportedCounts());
+        Assert.Empty(Directory.GetFiles(_root));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RestartRecoversPartialUsageFromInterruptedExecutionWithoutDispatchingAgain(bool truncated)
+    {
+        Guid comparisonId;
+        var adapter = new ComparisonRunAdapter(new ComparisonPreflight());
+        using (var workflow = new ComparisonCore.ComparisonWorkflow(_root, new InterruptedExecutor(request =>
+        {
+            _recoveryRoot = Path.Combine(RunPaths.RunsRoot, $"comparison-{request.RunId:N}");
+            var evidence = new EvidenceStore(new RunPaths(_recoveryRoot).Evidence);
+            var usage = new SdkUsageEvidence(evidence, retainRaw: false);
+            var call = CreateEvent("assistant.usage",
+                """{"model":"fixed","inputTokens":3,"outputTokens":0,"duration":250,"copilotUsage":{"totalNanoAiu":7}}""");
+            usage.Record(call);
+            evidence.AppendLine(SdkUsageEvidence.ComparisonJournal, call.ToJson());
+            if (truncated)
+            {
+                File.AppendAllText(Assert.Single(Directory.GetFiles(evidence.Directory)), "{\"type\":");
+            }
+        }), adapter))
+        {
+            var task = new ComparisonCore.TaskDefinition("task", "commit", "prompt", "fixture",
+                TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), []);
+            var configuration = ComparisonPreflight.Effective("config", new(ComparisonCore.ModelStrategyKind.Fixed, "fixed"));
+            var comparison = workflow.CreateComparison([task], [configuration], repetitions: 1);
+            comparisonId = comparison.Id;
+            await Assert.ThrowsAsync<IOException>(() => workflow.ExecuteAsync(comparisonId, 1));
+            Assert.Null(Assert.Single(workflow.GetRuns(comparisonId)).Usage);
+        }
+
+        using var restarted = new ComparisonCore.ComparisonWorkflow(_root, adapter, adapter);
+        var run = Assert.Single(restarted.GetRuns(comparisonId));
+        Assert.Equal(ComparisonCore.RunOutcome.Interrupted, run.Outcome);
+        Assert.Null(run.AgentOutcome);
+        Assert.Null(run.Timing?.AgentElapsed);
+        Assert.Equal(TimeSpan.FromMilliseconds(250), run.Timing?.ApiDuration);
+        Assert.Equal(3L, run.Usage?.InputTokens);
+        Assert.Equal(0L, run.Usage?.OutputTokens);
+        Assert.Equal(ComparisonCore.UsageCompleteness.Partial, run.Usage?.Completeness);
+        Assert.Equal("fixed", Assert.Single(run.Models!.ModelIds));
+        Assert.Equal(7m, run.RuntimeUsage?.Quantity);
+        Assert.True(run.RuntimeUsage?.IsPartial);
+        if (truncated)
+        {
+            Assert.Contains("usage evidence could not be fully recovered", run.Diagnostic);
+        }
+        else
+        {
+            Assert.Null(run.Diagnostic);
+        }
+        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.ExecuteAsync(comparisonId, 1));
+        Assert.Contains("already started", refusal.Message);
+        Assert.Equal(run.Id, Assert.Single(restarted.GetRuns(comparisonId)).Id);
+    }
+
+    private sealed class InterruptedExecutor(Action<ComparisonCore.ExecutionRequest> record) : ComparisonCore.IRunExecutor
+    {
+        public Task<ComparisonCore.ExecutionResult> ExecuteAsync(ComparisonCore.ExecutionRequest request, CancellationToken cancellationToken)
+        {
+            record(request);
+            throw new IOException("Execution stopped before returning a result.");
+        }
     }
 
     [Fact]
@@ -205,6 +288,10 @@ public sealed class SdkUsageEvidenceTests : IDisposable
 
     public void Dispose()
     {
+        if (_recoveryRoot is not null && Directory.Exists(_recoveryRoot))
+        {
+            Directory.Delete(_recoveryRoot, recursive: true);
+        }
         if (Directory.Exists(_root))
         {
             Directory.Delete(_root, recursive: true);

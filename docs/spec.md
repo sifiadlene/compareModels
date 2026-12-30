@@ -341,7 +341,8 @@ unsandboxed fallback.
   wall-clock time. For the pinned Copilot SDK, Run API duration sums the
   reported API call durations only when each captured call gives a valid
   measurement. First-token latency is shown only for a single captured call
-  that reports it; neither measurement is inferred from elapsed time.
+  that reports it. These measures describe recorded calls, not complete Run
+  coverage, and neither is inferred from elapsed time.
 * Keep Correctness, timing, tokens, usage units, and Estimated cost separate.
   Do not compute a composite winner score.
 * Preserve token categories without adding cache or reasoning subsets twice.
@@ -355,8 +356,10 @@ unsandboxed fallback.
   The SDK 2 gate records usage, Auto resolution, and usage checkpoints as
   they arrive at its callback, preserving the SDK event and its reported
   fields rather than the original wire payload. The gate's probe uses
-  `usage.jsonl`; Comparison Runs use `comparison-usage.jsonl` and ignore
-  replayed event IDs. The paired `session.json` identifies the observed SDK
+  `usage.jsonl`; Comparison Runs use `comparison-usage-events.jsonl` and ignore
+  replayed event IDs. Recovery reads this journal without launching a Run;
+  if the journal ends in a damaged record it keeps the preceding measurements
+  and records a diagnostic. The paired `session.json` identifies the observed SDK
   and runtime versions (currently 2.0.16 and 1.0.129). The Comparison adapter
   labels these counts partial because the session does not prove complete
   routing or delegated usage; no requested Model fills a missing identity.

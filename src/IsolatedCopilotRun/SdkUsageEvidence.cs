@@ -6,6 +6,8 @@ namespace IsolatedCopilotRun;
 
 internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedModel = null, bool retainRaw = true)
 {
+    internal const string ComparisonJournal = "comparison-usage-events.jsonl";
+
     private readonly Lock _gate = new();
     private string? _failureKind;
     private bool _matchingModel;
@@ -54,23 +56,15 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedM
             try
             {
                 _modelCalls += sessionEvent is AssistantUsageEvent ? 1 : 0;
-                if (retainRaw)
+                if (retainRaw || !_retainedEvents.Contains(sessionEvent.Id))
                 {
-                    evidence.AppendLine("usage.jsonl", sessionEvent.ToJson());
-                }
-                else if (_retainedEvents.Add(sessionEvent.Id))
-                {
-                    evidence.AppendLine("comparison-usage.jsonl", sessionEvent.ToJson());
-                    if (sessionEvent is AssistantUsageEvent { Data: var data } usage)
+                    string journal = retainRaw ? "usage.jsonl" : ComparisonJournal;
+                    string json = sessionEvent.ToJson();
+                    VerifyJson(journal, json, evidence.ContainsSecret);
+                    evidence.AppendLine(journal, json);
+                    if (!retainRaw)
                     {
-                        var tokens = new UsageAttribution(data.Model, usage.AgentId, Count(data.InputTokens), Count(data.OutputTokens),
-                            Count(data.CacheReadTokens), Count(data.CacheWriteTokens), Count(data.ReasoningTokens));
-                        _reported.Add((tokens, Count(data.CopilotUsage?.TotalNanoAiu), Ticks(data.Duration), Ticks(data.TimeToFirstToken)));
-                    }
-                    else if (sessionEvent is SessionUsageCheckpointEvent { AgentId: null } checkpoint
-                        && Count(checkpoint.Data.TotalNanoAiu) is long nanoAiu)
-                    {
-                        _checkpointNanoAiu = nanoAiu;
+                        CollectComparisonEvent(sessionEvent);
                     }
                 }
                 if (expectedModel is not null)
@@ -92,6 +86,68 @@ internal sealed class SdkUsageEvidence(EvidenceStore evidence, string? expectedM
                 _failureKind ??= exception.GetType().Name;
             }
         }
+    }
+
+    private void CollectComparisonEvent(SessionEvent sessionEvent)
+    {
+        if (!_retainedEvents.Add(sessionEvent.Id))
+        {
+            return;
+        }
+        if (sessionEvent is AssistantUsageEvent { Data: var data } usage)
+        {
+            var tokens = new UsageAttribution(data.Model, usage.AgentId, Count(data.InputTokens), Count(data.OutputTokens),
+                Count(data.CacheReadTokens), Count(data.CacheWriteTokens), Count(data.ReasoningTokens));
+            _reported.Add((tokens, Count(data.CopilotUsage?.TotalNanoAiu), Ticks(data.Duration), Ticks(data.TimeToFirstToken)));
+        }
+        else if (sessionEvent is SessionUsageCheckpointEvent { AgentId: null } checkpoint
+            && Count(checkpoint.Data.TotalNanoAiu) is long nanoAiu)
+        {
+            _checkpointNanoAiu = nanoAiu;
+        }
+    }
+
+    internal static ExecutionResult? ReadComparisonJournal(string directory, Func<string, bool> containsCredential)
+    {
+        SdkUsageEvidence? usage = null;
+        var result = new ExecutionResult(RunOutcome.Interrupted);
+        try
+        {
+            using var reader = File.OpenText(Path.Combine(directory, ComparisonJournal));
+            usage = new(new EvidenceStore(directory), retainRaw: false);
+            while (reader.ReadLine() is { } line)
+            {
+                VerifyJson(ComparisonJournal, line, containsCredential);
+                usage.CollectComparisonEvent(SessionEvent.FromJson(line));
+            }
+        }
+        catch (IOException exception) when (usage is null && exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecretLeakException
+            or JsonException or NotSupportedException or ArgumentException)
+        {
+            result = result with { Diagnostic = $"Saved usage evidence could not be fully recovered ({exception.GetType().Name})." };
+        }
+        return usage?.WithTelemetry(result) ?? result;
+    }
+
+    private static void VerifyJson(string journal, string json, Func<string, bool> containsSecret)
+    {
+        using var document = JsonDocument.Parse(json);
+        if (HasSecret(document.RootElement))
+        {
+            throw new SecretLeakException(journal);
+        }
+
+        bool HasSecret(JsonElement element) => element.ValueKind switch
+        {
+            JsonValueKind.Object => element.EnumerateObject().Any(item => containsSecret(item.Name) || HasSecret(item.Value)),
+            JsonValueKind.Array => element.EnumerateArray().Any(HasSecret),
+            JsonValueKind.String => containsSecret(element.GetString()!),
+            _ => false
+        };
     }
 
     public void ThrowIfFailed()

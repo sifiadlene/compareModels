@@ -7,6 +7,9 @@ namespace IsolatedCopilotRun;
 
 public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunExecutor, IRunEvaluator
 {
+    public ExecutionResult? RecoverTelemetry(Guid runId) => SdkUsageEvidence.ReadComparisonJournal(
+        new RunPaths(Path.Combine(RunPaths.RunsRoot, $"comparison-{runId:N}")).Evidence, preflight.ContainsCredential);
+
     public async Task<ExecutionResult> ExecuteAsync(ExecutionRequest request, CancellationToken cancellationToken)
     {
         ExecutionResult? agent = null;
