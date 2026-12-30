@@ -309,6 +309,17 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
                     blocking ??= name;
                     continue;
                 }
+                // The reservation is persisted before any release call, so a stalled call stays owned after the lock is
+                // released; without it nothing is dispatched.
+                try
+                {
+                    Reserve(marker + Reserved);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    blocking ??= name;
+                    continue;
+                }
                 var released = new JsonArray();
                 bool verified = true;
                 foreach (var role in roles)
@@ -328,10 +339,7 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
                 }
                 if (!verified)
                 {
-                    if (MxcExecutor.PendingStalledCalls() is { } stalled)
-                    {
-                        Reserve(marker + Reserved, stalled);
-                    }
+                    EndReservationAfter(marker + Reserved, MxcExecutor.PendingStalledCalls() ?? Task.CompletedTask);
                     blocking ??= name;
                     continue;
                 }
@@ -404,14 +412,19 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
         }
     }
 
-    /// <summary>Blocks other processes from recovering a marker until this process's stalled native calls end.</summary>
-    private static void Reserve(string path, Task stalled)
+    /// <summary>Blocks other processes from recovering a marker while this process's release calls for it may run.</summary>
+    private static void Reserve(string path)
     {
         using var self = Process.GetCurrentProcess();
         string partial = $"{path}.{Guid.NewGuid():N}.partial";
         File.WriteAllText(partial, $"owner {Environment.ProcessId} {self.StartTime.ToUniversalTime().Ticks}\n");
         File.Move(partial, path, overwrite: true);
-        stalled.ContinueWith(_ =>
+    }
+
+    /// <summary>Removes this process's reservation once its pending native calls have returned.</summary>
+    private static void EndReservationAfter(string path, Task pending)
+    {
+        pending.ContinueWith(_ =>
         {
             try
             {
@@ -607,7 +620,7 @@ public sealed class MxcExecutor : IDisposable
         {
             if (!provisioning.IsCompletedSuccessfully)
             {
-                if (before is not null && WslcInventory.Containers().SetEquals(before))
+                if (before is not null && !WslcInventory.Containers().Except(before).Any())
                 {
                     ledger!.Release(role);
                     ledger.CloseNow();
@@ -685,7 +698,7 @@ public sealed class MxcExecutor : IDisposable
             ledger?.Track(late);
             throw;
         }
-        catch (Exception) when (before is not null && WslcInventory.Containers().SetEquals(before))
+        catch (Exception) when (before is not null && !WslcInventory.Containers().Except(before).Any())
         {
             ledger!.Release(role);
             throw;

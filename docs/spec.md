@@ -779,9 +779,10 @@ has exited: it terminates a still-listed `cm5-` agent session before checking
 its absence and accepts a WSLc inventory only in its known format. It writes
 the result under `active-mxc-roles\recovered`. Recovery re-reads a marker after
 confirming its owner exited and keeps it blocking if it changed. A recoverer
-whose release call stalled reserves the marker until that native call returns,
-so no other process releases the same roles concurrently; an unreadable
-reservation also blocks. Recovery is serialized across processes and Windows
+persists a reservation of the marker before its first release call and keeps
+it until its pending native calls return, so no other process releases the
+same roles concurrently; a reservation that cannot be persisted or read
+blocks. Recovery is serialized across processes and Windows
 sessions by `recovery.lock` in the ledger directory, waited for at most 30
 seconds before failing closed. A ledger's first marker is written under that
 lock only when no other owner's marker exists, so two processes cannot start

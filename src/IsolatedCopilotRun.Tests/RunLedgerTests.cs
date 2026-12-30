@@ -85,6 +85,42 @@ public sealed class RunLedgerTests : IDisposable
     }
 
     [Fact]
+    public async Task ReservationIsPersistedBeforeReleaseAndEndsWhenNoCallIsPending()
+    {
+        var ledger = Ledger();
+        ledger.Start("executor", Executor);
+        string reservation = Path.Combine(_root, ledger.RunId + ".reserved");
+
+        bool reservedDuringRelease = false;
+
+        Assert.Equal(ledger.RunId, Recover(ownerAlive: false, _ =>
+        {
+            reservedDuringRelease = File.Exists(reservation);
+            return false;
+        }));
+
+        Assert.True(reservedDuringRelease);
+        Assert.Equal([Executor], _released);
+        for (int i = 0; i < 50 && File.Exists(reservation); i++)
+        {
+            await Task.Delay(100);
+        }
+        Assert.False(File.Exists(reservation));
+    }
+
+    [Fact]
+    public void ReservationThatCannotBePersistedKeepsBlockingWithoutAnyRelease()
+    {
+        var ledger = Ledger();
+        ledger.Start("executor", Executor);
+        Directory.CreateDirectory(Path.Combine(_root, ledger.RunId + ".reserved"));
+
+        Assert.Equal(ledger.RunId, Recover(ownerAlive: false));
+        Assert.Empty(_released);
+        Assert.True(File.Exists(Path.Combine(_root, ledger.RunId)));
+    }
+
+    [Fact]
     public void MarkerReplacedBeforeItsOwnerExitedKeepsBlocking()
     {
         var ledger = Ledger();
