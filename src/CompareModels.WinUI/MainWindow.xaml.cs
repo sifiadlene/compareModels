@@ -252,7 +252,7 @@ public sealed partial class MainWindow : Window
                     + $"{comparison.Repetitions} {(comparison.Repetitions == 1 ? "repetition" : "repetitions")} = "
                     + $"{runs} potentially billable {(runs == 1 ? "Run" : "Runs")}, one after another. Every Run of a Task starts "
                     + "fresh from that Task's prepared starting state; Configuration order rotates each repetition and failed "
-                    + "Runs are not retried. Not a spending cap.",
+                    + "Runs are not retried. " + RunTelemetryPresentation.InvoiceWarning,
                 TextWrapping = TextWrapping.Wrap
             });
             _confirmation = new()
@@ -572,38 +572,14 @@ public sealed partial class MainWindow : Window
             {
                 text.Append($"\n\n{RunLabel(comparison, run)}: {run.Outcome}" +
                     $"\nRequested strategy: {Strategy(run.RequestedStrategy)}\nReported models: {Models(run.Models)}" +
-                    $"\nAgent: {Display(run.AgentOutcome)}" +
-                    $"\nAgent elapsed: {Display(run.Timing?.AgentElapsed)}\nCleanup: {Display(run.Cleanup)}" +
+                    $"\nAgent outcome: {Display(run.AgentOutcome)}\nCleanup: {Display(run.Cleanup)}" +
                     $"\nCandidate snapshot: {Display(run.CandidateIdentity)}");
                 if (run.Diagnostic is { } diagnostic)
                 {
                     text.Append($"\n{diagnostic}");
                 }
                 text.Append('\n').Append(run.Evaluation?.DescribeChecks() ?? "Evaluation: Not available.\nCorrectness: Not available.");
-                if (run.Usage is { } usage)
-                {
-                    text.Append($"\nToken usage ({usage.Completeness}): input {Display(usage.InputTokens)}, " +
-                        $"output {Display(usage.OutputTokens)}, reasoning {Display(usage.ReasoningTokens)}, " +
-                        $"cache read {Display(usage.CacheReadTokens)}, cache write {Display(usage.CacheWriteTokens)}");
-                    if (usage.Attribution is { IsDefaultOrEmpty: false } entries)
-                    {
-                        foreach (var entry in entries)
-                        {
-                            text.Append($"\nModel {Display(entry.ModelId)}, agent {Display(entry.AgentId)}: input {Display(entry.InputTokens)}, " +
-                                $"output {Display(entry.OutputTokens)}, reasoning {Display(entry.ReasoningTokens)}, " +
-                                $"cache read {Display(entry.CacheReadTokens)}, cache write {Display(entry.CacheWriteTokens)}");
-                        }
-                    }
-                }
-                else
-                {
-                    text.Append("\nToken usage: Not available.");
-                }
-                if (run.RuntimeUsage is { } runtime)
-                {
-                    string completeness = runtime.IsPartial switch { true => "partial", false => "complete", null => "completeness unknown" };
-                    text.Append($"\nRuntime usage: {runtime.Quantity} {runtime.Unit} ({completeness})");
-                }
+                text.Append('\n').Append(RunTelemetryPresentation.Describe(run));
                 diffs.Append($"=== {RunLabel(comparison, run)} ===\n").Append(workflow.GetArtifacts(run.Id).CodePatch switch
                 {
                     null => "Not available.",
@@ -640,7 +616,8 @@ public sealed partial class MainWindow : Window
             $"\nAgent image: {Display(task.AgentEnvironment)}\nSetup: {(string.IsNullOrEmpty(task.SetupCommand) ? "None" : task.SetupCommand)}" +
             $"\nPrepared starting state: {Display(task.PreparedState)}" +
             $"\nAcceptance command{(command?.Withheld == true ? " (withheld)" : "")}: {command?.Command} {arguments}" +
-            $"\nRun limit: {task.RunTimeout:g}\nEvaluation limit: {task.EvaluationTimeout:g}\nPrompt: {task.Prompt}";
+            $"\nRun limit: {RunTelemetryPresentation.Duration(task.RunTimeout)}" +
+            $"\nEvaluation limit: {RunTelemetryPresentation.Duration(task.EvaluationTimeout)}\nPrompt: {task.Prompt}";
     })) + $"\n\nRepetitions per Task and Configuration: {comparison.Repetitions}; planned Runs: {comparison.PlannedRunCount}";
 
     private static string TaskLabel(Comparison comparison, string taskId) =>

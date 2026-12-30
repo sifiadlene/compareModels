@@ -5,7 +5,7 @@ namespace ComparisonCore;
 public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor executor, IRunEvaluator evaluator,
     IComparisonPreflight? preflight = null) : IDisposable
 {
-    private readonly ComparisonHistory _history = Recover(new(historyDirectory));
+    private readonly ComparisonHistory _history = Recover(new(historyDirectory), executor);
     private readonly SemaphoreSlim _execution = new(1, 1);
     private sealed record PendingReview(Guid? ComparisonId = null);
     /// <summary>The largest schedule a Comparison may hold; each Run can take ten minutes, so this is about a week.</summary>
@@ -594,13 +594,41 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
     /// Records every scheduled slot of a started Comparison that has no Run, such as when the app stopped mid-Comparison,
     /// so each attempt stays inspectable. Nothing is dispatched.
     /// </summary>
-    private static ComparisonHistory Recover(ComparisonHistory history)
+    private static ComparisonHistory Recover(ComparisonHistory history, IRunExecutor executor)
     {
         try
         {
             foreach (var comparison in history.ReadStartedComparisons())
             {
-                var recorded = history.ReadRuns(comparison.Id).Select(run => run.Sequence).ToHashSet();
+                var runs = history.ReadRuns(comparison.Id);
+                foreach (var run in runs)
+                {
+                    if (run is not { Outcome: RunOutcome.Interrupted, AgentOutcome: null, Usage: null, RuntimeUsage: null, Timing: null }
+                        || executor.RecoverTelemetry(run.Id) is not { } recovered)
+                    {
+                        continue;
+                    }
+                    var usage = recovered.Usage?.WithoutInvalidCounts();
+                    var diagnostic = run.Diagnostic;
+                    if (recovered.Diagnostic is { } warning)
+                    {
+                        if (diagnostic is null)
+                        {
+                            diagnostic = warning;
+                        }
+                        else if (diagnostic != warning && !diagnostic.EndsWith("\n" + warning, StringComparison.Ordinal))
+                        {
+                            diagnostic += "\n" + warning;
+                        }
+                    }
+                    history.Save(run with
+                    {
+                        Usage = usage, RuntimeUsage = recovered.RuntimeUsage, Timing = recovered.Timing,
+                        Models = ModelAttribution.From(usage, recovered.ReportedModels),
+                        Diagnostic = diagnostic
+                    });
+                }
+                var recorded = runs.Select(run => run.Sequence).ToHashSet();
                 var plan = Schedule(comparison);
                 for (int sequence = 0; sequence < plan.Count; sequence++)
                 {
@@ -656,9 +684,10 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                 throw new InvalidDataException("The executor returned no terminal Run outcome.");
             }
             bool canRetainArtifacts = !prepared || execution.Cleanup == CleanupStatus.Verified;
+            var usage = execution.Usage?.WithoutInvalidCounts();
             run = run with
             {
-                AgentOutcome = execution.Outcome, Usage = execution.Usage, Models = ModelAttribution.From(execution.Usage, execution.ReportedModels),
+                AgentOutcome = execution.Outcome, Usage = usage, Models = ModelAttribution.From(usage, execution.ReportedModels),
                 Timing = execution.Timing,
                 RuntimeUsage = execution.RuntimeUsage, Cleanup = execution.Cleanup ?? (prepared ? CleanupStatus.Unverified : null),
                 Diagnostic = execution.Diagnostic,

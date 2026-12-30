@@ -115,7 +115,8 @@ public sealed record ReportedUsage(
     ImmutableArray<UsageAttribution>? Attribution = null)
 {
     [JsonIgnore]
-    public long? TotalTokens => checked(InputTokens + OutputTokens);
+    public long? TotalTokens => InputTokens is >= 0 and long input && OutputTokens is >= 0 and long output
+        && output <= long.MaxValue - input ? input + output : null;
 
     [JsonIgnore]
     public UsageCompleteness Completeness =>
@@ -124,6 +125,33 @@ public sealed record ReportedUsage(
             && !(Attribution is { IsDefaultOrEmpty: false } entries && entries.Any(entry => entry.HasTokenCounts))
             ? UsageCompleteness.Unavailable
             : IsPartial || TotalTokens is null ? UsageCompleteness.Partial : UsageCompleteness.Complete;
+
+    internal ReportedUsage WithoutInvalidCounts()
+    {
+        var counts = this with
+        {
+            InputTokens = Nonnegative(InputTokens), OutputTokens = Nonnegative(OutputTokens),
+            CacheReadTokens = Nonnegative(CacheReadTokens), CacheWriteTokens = Nonnegative(CacheWriteTokens),
+            ReasoningTokens = Nonnegative(ReasoningTokens)
+        };
+        bool partial = counts != this;
+        if (Attribution is { IsDefaultOrEmpty: false } entries)
+        {
+            counts = counts with
+            {
+                Attribution = [.. entries.Select(entry => entry with
+                {
+                    InputTokens = Nonnegative(entry.InputTokens), OutputTokens = Nonnegative(entry.OutputTokens),
+                    CacheReadTokens = Nonnegative(entry.CacheReadTokens), CacheWriteTokens = Nonnegative(entry.CacheWriteTokens),
+                    ReasoningTokens = Nonnegative(entry.ReasoningTokens)
+                })]
+            };
+            partial |= !entries.SequenceEqual(counts.Attribution.GetValueOrDefault());
+        }
+        return counts with { IsPartial = IsPartial || partial };
+    }
+
+    private static long? Nonnegative(long? count) => count < 0 ? null : count;
 }
 
 /// <summary>Independent measurements supplied by the executor; agent elapsed excludes setup and Evaluation.</summary>
@@ -178,7 +206,7 @@ public sealed record ModelAttribution(ImmutableArray<string> ModelIds, UsageComp
         var values = attributed.ToArray();
         return total is null
             ? values.All(value => value is null)
-            : values.All(value => value is not null) && values.Sum(value => value!.Value) == total;
+            : values.All(value => value is >= 0) && values.Sum(value => (decimal)value!.Value) == total;
     }
 }
 
@@ -222,6 +250,9 @@ public interface IRunExecutor
 {
     // Every request starts an independent workspace and conversation at the declared snapshot.
     Task<ExecutionResult> ExecuteAsync(ExecutionRequest request, CancellationToken cancellationToken);
+
+    // Reads only retained telemetry for an interrupted Run; never dispatches work.
+    ExecutionResult? RecoverTelemetry(Guid runId) => null;
 }
 
 public sealed record EvaluationRequest(Guid RunId, TaskDefinition Task, string? CodePatch, string? CandidateIdentity = null,
