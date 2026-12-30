@@ -16,6 +16,9 @@
                 </StackPanel>
                 <TextBlock x:Name="PreparationText" Text="New Task. Not prepared." TextWrapping="Wrap" IsTextSelectionEnabled="True"
                            AutomationProperties.AutomationId="TaskPreparation" />
+                <ListView x:Name="OtherTasks" Header="Also run these saved Tasks (each is prepared again before review)"
+                          SelectionMode="Multiple" DisplayMemberPath="Label" MaxHeight="160" SelectionChanged="OtherTasksChanged"
+                          AutomationProperties.AutomationId="OtherTasks" />
                 <StackPanel x:Name="Form" Spacing="8">
                     <TextBox x:Name="Repository" Header="Local Git repository" TextChanged="DraftChanged" />
                     <TextBox x:Name="Commit" Header="Starting commit" TextChanged="DraftChanged" />
@@ -49,6 +52,8 @@
                               DisplayMemberPath="Label" MaxHeight="200" SelectionChanged="ConfigurationsChanged"
                               AutomationProperties.AutomationId="SavedConfigurations" />
                 </StackPanel>
+                <TextBox x:Name="Repetitions" Header="Repetitions per Task and Configuration" Text="3" MaxWidth="420"
+                         HorizontalAlignment="Left" TextChanged="DraftChanged" AutomationProperties.AutomationId="Repetitions" />
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <Button x:Name="PrepareButton" Content="Preflight and review" Click="Prepare_Click"
                             AutomationProperties.AutomationId="ComparisonPrepare" />

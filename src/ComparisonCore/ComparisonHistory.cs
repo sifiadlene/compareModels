@@ -61,6 +61,9 @@ internal sealed class ComparisonHistory : IDisposable
     public ImmutableArray<Comparison> ReadComparisons() =>
         Read<Comparison>("SELECT payload FROM comparisons ORDER BY rowid DESC");
 
+    public ImmutableArray<Comparison> ReadStartedComparisons() =>
+        Read<Comparison>("SELECT payload FROM comparisons WHERE started = 1");
+
     public void StartComparison(Guid id)
     {
         if (Write("UPDATE comparisons SET started = 1 WHERE id = $id AND started = 0", ("$id", Key(id))) != 1)
