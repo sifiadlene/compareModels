@@ -71,6 +71,46 @@ public sealed class RunLedgerTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_root, "recovered", "cm5-comparison-a.json")));
     }
 
+    [Fact]
+    public void MarkerReplacedBeforeItsOwnerExitedKeepsBlocking()
+    {
+        var ledger = Ledger();
+        ledger.Start("executor", Executor);
+
+        // The owner records an agent after the snapshot was read, then exits.
+        string? leftover = RunLedger.RecoverLeftovers(_root, identity =>
+        {
+            _released.Add(identity);
+            return true;
+        }, (_, _) =>
+        {
+            ledger.Start("agent", "agent cm5-comparison-a-agent");
+            return false;
+        });
+
+        Assert.Equal(ledger.RunId, leftover);
+        Assert.Empty(_released);
+        Assert.Contains("agent cm5-comparison-a-agent", File.ReadAllText(Path.Combine(_root, ledger.RunId)));
+    }
+
+    [Fact]
+    public void ReservationByALiveRecovererKeepsBlocking()
+    {
+        var ledger = Ledger();
+        ledger.Start("executor", Executor);
+        File.WriteAllText(Path.Combine(_root, ledger.RunId + ".reserved"), "owner 7 8\n");
+
+        Assert.Equal(ledger.RunId, RunLedger.RecoverLeftovers(_root, identity =>
+        {
+            _released.Add(identity);
+            return true;
+        }, (pid, ticks) => (pid, ticks) == (7, 8)));
+        Assert.Empty(_released);
+
+        Assert.Null(Recover(ownerAlive: false));
+        Assert.Equal([Executor], _released);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("cm-ledger 2\nowner 1 2\n")]

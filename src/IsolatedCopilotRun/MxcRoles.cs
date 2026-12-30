@@ -245,25 +245,19 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
             foreach (string marker in System.IO.Directory.EnumerateFiles(directory, "cm5-*").Order(StringComparer.Ordinal))
             {
                 string name = Path.GetFileName(marker);
-                if (name.EndsWith(".partial", StringComparison.Ordinal))
+                if (name.EndsWith(".partial", StringComparison.Ordinal) || name.EndsWith(Reserved, StringComparison.Ordinal))
                 {
                     continue;
                 }
-                string[] lines;
-                try
+                // Another process whose native release of this marker's roles is still running owns it until that ends.
+                if (ReadLines(marker + Reserved) is [var reservation] && reservation.Split(' ') is ["owner", var rpid, var rstarted]
+                    && int.TryParse(rpid, out int reserver) && long.TryParse(rstarted, out long rticks)
+                    && isOwnerAlive(reserver, rticks))
                 {
-                    // Delete sharing lets a live owner replace its marker atomically while this snapshot is read.
-                    using var stream = new FileStream(marker, FileMode.Open, FileAccess.Read,
-                        FileShare.ReadWrite | FileShare.Delete);
-                    using var reader = new StreamReader(stream);
-                    var read = new List<string>();
-                    while (reader.ReadLine() is { } line)
-                    {
-                        read.Add(line);
-                    }
-                    lines = [.. read];
+                    blocking ??= name;
+                    continue;
                 }
-                catch (IOException)
+                if (ReadLines(marker) is not { } lines)
                 {
                     blocking ??= name;
                     continue;
@@ -273,7 +267,9 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
                     || !lines[2].StartsWith("evidence ", StringComparison.Ordinal)
                     || !int.TryParse(pid, out int owner) || !long.TryParse(started, out long ticks)
                     || roles.Length == 0 || roles.Any(role => role is not ["role", _, { Length: > 0 }])
-                    || isOwnerAlive(owner, ticks))
+                    || isOwnerAlive(owner, ticks)
+                    // The owner may have replaced the marker after this snapshot and then exited.
+                    || ReadLines(marker) is not { } current || !current.SequenceEqual(lines))
                 {
                     blocking ??= name;
                     continue;
@@ -297,6 +293,10 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
                 }
                 if (!verified)
                 {
+                    if (MxcExecutor.PendingStalledCalls() is { } stalled)
+                    {
+                        Reserve(marker + Reserved, stalled);
+                    }
                     blocking ??= name;
                     continue;
                 }
@@ -319,6 +319,49 @@ public sealed class RunLedger(string runId, string evidence, string? directory =
         {
             serial.ReleaseMutex();
         }
+    }
+
+    private const string Reserved = ".reserved";
+
+    /// <summary>The file's lines, or null when it is missing or cannot be read.</summary>
+    private static string[]? ReadLines(string path)
+    {
+        try
+        {
+            // Delete sharing lets a live owner replace its marker atomically while this snapshot is read.
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            var read = new List<string>();
+            while (reader.ReadLine() is { } line)
+            {
+                read.Add(line);
+            }
+            return [.. read];
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Blocks other processes from recovering a marker until this process's stalled native calls end.</summary>
+    private static void Reserve(string path, Task stalled)
+    {
+        using var self = Process.GetCurrentProcess();
+        string partial = $"{path}.{Guid.NewGuid():N}.partial";
+        File.WriteAllText(partial, $"owner {Environment.ProcessId} {self.StartTime.ToUniversalTime().Ticks}\n");
+        File.Move(partial, path, overwrite: true);
+        stalled.ContinueWith(_ =>
+        {
+            try
+            {
+                File.Delete(path);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // The reservation ends with this process anyway.
+            }
+        }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
     }
 
     /// <summary>True unless the process with this ID is gone or was started at a different time (its ID was reused).</summary>
@@ -645,10 +688,17 @@ public sealed class MxcExecutor : IDisposable
             try
             {
                 // One more cancellation-independent inventory read; without an identity the role keeps blocking.
-                if (executor._container is null && before is not null && AddedContainers(before) is [var late])
+                try
                 {
-                    executor._container = late;
-                    ledger!.Identify(role, $"executor {executor.Id.Value} {late}");
+                    if (executor._container is null && before is not null && AddedContainers(before) is [var late])
+                    {
+                        executor._container = late;
+                        ledger!.Identify(role, $"executor {executor.Id.Value} {late}");
+                    }
+                }
+                catch (Exception identify) when (identify is IOException or UnauthorizedAccessException)
+                {
+                    // Release still runs; an unverified release keeps the role recorded.
                 }
                 executor.Dispose();
             }
@@ -841,6 +891,16 @@ public sealed class MxcExecutor : IDisposable
 
     private static readonly Lock StalledGate = new();
     private static readonly List<Task> Stalled = [];
+
+    /// <summary>A task that ends when every timed-out native call of this process has returned, or null when none is running.</summary>
+    internal static Task? PendingStalledCalls()
+    {
+        lock (StalledGate)
+        {
+            Stalled.RemoveAll(task => task.IsCompleted);
+            return Stalled.Count == 0 ? null : Task.WhenAll(Stalled);
+        }
+    }
 
     /// <summary>
     /// Runs one MXC call for at most a minute; a stalled call is reported as a backend error. While a stalled call is

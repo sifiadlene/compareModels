@@ -777,7 +777,10 @@ running" while the other three checks pass). A later check releases only those
 recorded resources of an owner that
 has exited: it terminates a still-listed `cm5-` agent session before checking
 its absence and accepts a WSLc inventory only in its known format. It writes
-the result under `active-mxc-roles\recovered`. A leftover whose owner is
+the result under `active-mxc-roles\recovered`. Recovery re-reads a marker after
+confirming its owner exited and keeps it blocking if it changed. A recoverer
+whose release call stalled reserves the marker until that native call returns,
+so no other process releases the same roles concurrently. A leftover whose owner is
 alive, whose format is unknown, or whose role was never identified (a crash
 inside provisioning while another container appeared) still blocks new Runs.
 Cancelling during Evaluation keeps the Run's verified cleanup only when the
