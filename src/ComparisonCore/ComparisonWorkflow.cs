@@ -5,9 +5,11 @@ namespace ComparisonCore;
 public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor executor, IRunEvaluator evaluator,
     IComparisonPreflight? preflight = null) : IDisposable
 {
-    private readonly ComparisonHistory _history = new(historyDirectory);
+    private readonly ComparisonHistory _history = Recover(new(historyDirectory));
     private readonly SemaphoreSlim _execution = new(1, 1);
     private sealed record PendingReview(Guid? ComparisonId = null);
+    /// <summary>The largest schedule a Comparison may hold; each Run can take ten minutes, so this is about a week.</summary>
+    public const int MaxPlannedRuns = 1000;
     private PendingReview? _pendingReview;
     private bool _disposed;
 
@@ -123,9 +125,10 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         }
         ImmutableArray<Guid> others = draft.OtherTasks.IsDefault ? [] : draft.OtherTasks;
         if (draft.Repetitions < 1
-            || (long)draft.Repetitions * (others.Length + 1) * draft.Configurations.Length > int.MaxValue)
+            || (long)draft.Repetitions * (others.Length + 1) * draft.Configurations.Length > MaxPlannedRuns)
         {
-            throw new ComparisonBlockedException("Enter a repetition count of at least one with a planned Run total the app can track.");
+            throw new ComparisonBlockedException($"Enter a repetition count of at least one with at most {MaxPlannedRuns} "
+                + "planned Runs in total.");
         }
         if (others.Distinct().Count() != others.Length || savedTaskId is { } edited && others.Contains(edited))
         {
@@ -298,7 +301,10 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             }
             ValidateIds(task.Checks.Select(check => check.Id));
         }
-        _ = comparison.PlannedRunCount;
+        if ((long)comparison.Tasks.Length * comparison.Configurations.Length * comparison.Repetitions > MaxPlannedRuns)
+        {
+            throw new ArgumentException($"A Comparison can schedule at most {MaxPlannedRuns} Runs.", nameof(comparison));
+        }
         _history.Add(comparison);
         return comparison;
     }
@@ -379,19 +385,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             }
             _history.StartComparison(comparisonId);
 
-            var plan = new List<(TaskDefinition Task, int Repetition, Configuration Configuration)>();
-            foreach (var task in comparison.Tasks)
-            {
-                for (int repetition = 0; repetition < comparison.Repetitions; repetition++)
-                {
-                    int start = repetition % comparison.Configurations.Length;
-                    for (int offset = 0; offset < comparison.Configurations.Length; offset++)
-                    {
-                        int index = (int)(((long)start + offset) % comparison.Configurations.Length);
-                        plan.Add((task, repetition, comparison.Configurations[index]));
-                    }
-                }
-            }
+            var plan = Schedule(comparison);
 
             string? stopped = null;
             for (int sequence = 0; sequence < plan.Count; sequence++)
@@ -461,8 +455,62 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
 
     private void AddNotStarted(Guid comparisonId, int sequence, TaskDefinition task, int repetition,
         Configuration configuration, RunOutcome outcome, string diagnostic) =>
-        _history.Add(new Run(Guid.NewGuid(), comparisonId, sequence, repetition, task.Id, configuration.Id, outcome,
-            RequestedStrategy: configuration.Strategy, Models: ModelAttribution.From(null), Diagnostic: diagnostic));
+        _history.Add(NotStarted(comparisonId, sequence, task, repetition, configuration, outcome, diagnostic));
+
+    private static Run NotStarted(Guid comparisonId, int sequence, TaskDefinition task, int repetition,
+        Configuration configuration, RunOutcome outcome, string diagnostic) =>
+        new(Guid.NewGuid(), comparisonId, sequence, repetition, task.Id, configuration.Id, outcome,
+            RequestedStrategy: configuration.Strategy, Models: ModelAttribution.From(null), Diagnostic: diagnostic);
+
+    /// <summary>Each Task's repetitions in order, rotating the Configuration order by one per repetition.</summary>
+    private static List<(TaskDefinition Task, int Repetition, Configuration Configuration)> Schedule(Comparison comparison)
+    {
+        var plan = new List<(TaskDefinition Task, int Repetition, Configuration Configuration)>(comparison.PlannedRunCount);
+        foreach (var task in comparison.Tasks)
+        {
+            for (int repetition = 0; repetition < comparison.Repetitions; repetition++)
+            {
+                int start = repetition % comparison.Configurations.Length;
+                for (int offset = 0; offset < comparison.Configurations.Length; offset++)
+                {
+                    int index = (int)(((long)start + offset) % comparison.Configurations.Length);
+                    plan.Add((task, repetition, comparison.Configurations[index]));
+                }
+            }
+        }
+        return plan;
+    }
+
+    /// <summary>
+    /// Records every scheduled slot of a started Comparison that has no Run, such as when the app stopped mid-Comparison,
+    /// so each attempt stays inspectable. Nothing is dispatched.
+    /// </summary>
+    private static ComparisonHistory Recover(ComparisonHistory history)
+    {
+        try
+        {
+            foreach (var comparison in history.ReadStartedComparisons())
+            {
+                var recorded = history.ReadRuns(comparison.Id).Select(run => run.Sequence).ToHashSet();
+                var plan = Schedule(comparison);
+                for (int sequence = 0; sequence < plan.Count; sequence++)
+                {
+                    if (!recorded.Contains(sequence))
+                    {
+                        var (task, repetition, configuration) = plan[sequence];
+                        history.Add(NotStarted(comparison.Id, sequence, task, repetition, configuration, RunOutcome.Interrupted,
+                            "Not started: the app stopped before this Run. Start a fresh Comparison to run it."));
+                    }
+                }
+            }
+            return history;
+        }
+        catch
+        {
+            history.Dispose();
+            throw;
+        }
+    }
 
     /// <summary>Runs one attempt and returns the cleanup status it recorded.</summary>
     private async Task<CleanupStatus?> ExecuteRunAsync(Guid comparisonId, int sequence, int repetition, TaskDefinition task,
@@ -543,6 +591,16 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                 Cleanup = exception.Cleanup ?? (prepared ? CleanupStatus.Unverified : null)
             });
             return exception.Cleanup ?? (prepared ? CleanupStatus.Unverified : null);
+        }
+        catch (Exception) when (!token.IsCancellationRequested)
+        {
+            // An unexpected failure ends this attempt now rather than leaving it running until restart.
+            _history.Save(run with
+            {
+                Outcome = RunOutcome.Interrupted, Models = run.Models ?? ModelAttribution.From(null),
+                Cleanup = run.Cleanup ?? (prepared ? CleanupStatus.Unverified : null)
+            });
+            throw;
         }
     }
 

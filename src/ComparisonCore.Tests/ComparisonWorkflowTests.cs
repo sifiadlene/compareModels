@@ -167,7 +167,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
 
         await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareComparisonAsync(edited with { Repetitions = 0 }));
         await Assert.ThrowsAsync<ComparisonBlockedException>(() =>
-            workflow.PrepareComparisonAsync(edited with { Repetitions = int.MaxValue, OtherTasks = [saved.Id] }));
+            workflow.PrepareComparisonAsync(edited with { Repetitions = 501, OtherTasks = [saved.Id] }));
         await Assert.ThrowsAsync<ComparisonBlockedException>(() =>
             workflow.PrepareComparisonAsync(edited with { OtherTasks = [saved.Id, saved.Id] }));
         await Assert.ThrowsAsync<ComparisonBlockedException>(() =>
@@ -197,6 +197,8 @@ public sealed class ComparisonWorkflowTests : IDisposable
             var comparison = workflow.CreateComparison([NewTask("t")], [Config("a"), Config("b")], repetitions: 2);
             id = comparison.Id;
             await Assert.ThrowsAsync<IOException>(() => workflow.ExecuteAsync(id, 4));
+            Assert.Equal([RunOutcome.Finished, RunOutcome.Interrupted, RunOutcome.Error, RunOutcome.Error],
+                workflow.GetRuns(id).Select(run => run.Outcome));
         }
 
         using var restarted = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
@@ -207,6 +209,67 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Assert.Equal(["a", "b", "b", "a"], runs.Select(run => run.ConfigurationId));
         await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.ExecuteAsync(id, 4));
         Assert.Equal(2, dispatches);
+    }
+
+    [Fact]
+    public async Task RestartRecordsScheduledRunsThatAStoppedAppNeverReached()
+    {
+        Guid id;
+        string database = Path.Combine(_history, "history.sqlite");
+        using (var workflow = new ComparisonWorkflow(_history, new Executor((request, _) =>
+            {
+                if (request.Configuration.Id == "b")
+                {
+                    // Simulate the host stopping: nothing more can be written once this Run has started.
+                    File.SetAttributes(database, FileAttributes.ReadOnly);
+                    throw new IOException("The host stopped.");
+                }
+                return Task.FromResult(new ExecutionResult(RunOutcome.Finished));
+            }), NoEvaluation))
+        {
+            id = workflow.CreateComparison([NewTask("t")], [Config("a"), Config("b")], repetitions: 2).Id;
+            await Assert.ThrowsAnyAsync<Exception>(() => workflow.ExecuteAsync(id, 4));
+        }
+        File.SetAttributes(database, FileAttributes.Normal);
+
+        using var restarted = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
+        var runs = restarted.GetRuns(id);
+        Assert.Equal([0, 1, 2, 3], runs.Select(run => run.Sequence));
+        Assert.Equal([RunOutcome.Finished, .. Enumerable.Repeat(RunOutcome.Interrupted, 3)], runs.Select(run => run.Outcome));
+        Assert.Equal(["a", "b", "b", "a"], runs.Select(run => run.ConfigurationId));
+        Assert.Equal([0, 0, 1, 1], runs.Select(run => run.Repetition));
+        Assert.All(runs[2..], run => Assert.Contains("Not started", run.Diagnostic));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.ExecuteAsync(id, 4));
+    }
+
+    [Fact]
+    public async Task PreparationQueuedBehindARunCannotOutliveADiscard()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int dispatches = 0;
+        using var workflow = new ComparisonWorkflow(_history, new Executor(async (_, _) =>
+        {
+            dispatches++;
+            started.TrySetResult();
+            await release.Task;
+            return new ExecutionResult(RunOutcome.Error, Cleanup: CleanupStatus.Verified);
+        }), NoEvaluation, new Preflight(Prepare));
+        var running = await workflow.PrepareComparisonAsync(Draft);
+        var execution = workflow.ExecuteAsync(running.Id, 1);
+        await started.Task;
+
+        var queued = workflow.PrepareComparisonAsync(Draft with { Task = Draft.Task with { Prompt = "Queued" } });
+        Assert.False(queued.IsCompleted);
+        workflow.DiscardReview();
+        release.SetResult();
+        await execution;
+
+        var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => queued);
+        Assert.Contains("changed during preflight", refusal.Message);
+        var unapproved = workflow.GetComparisons().Single(comparison => comparison.Id != running.Id);
+        await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.ExecuteAsync(unapproved.Id, 1));
+        Assert.Equal(1, dispatches);
     }
 
     [Theory]
@@ -564,7 +627,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
             var comparison = await workflow.PrepareComparisonAsync(Draft);
             id = comparison.Id;
             await Assert.ThrowsAsync<IOException>(() => workflow.ExecuteAsync(id, comparison.PlannedRunCount));
-            Assert.Equal(RunOutcome.InProgress, Assert.Single(workflow.GetRuns(id)).Outcome);
+            Assert.Equal(RunOutcome.Interrupted, Assert.Single(workflow.GetRuns(id)).Outcome);
         }
 
         using var restarted = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
