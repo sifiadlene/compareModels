@@ -306,6 +306,11 @@ public sealed partial class MainWindow : Window
         {
             StatusText.Text = "Cancelling the current Run. Later Runs continue only after its cleanup is verified.";
         }
+        else
+        {
+            StatusText.Text = "No Run is active right now (prerequisites are being checked or the next Run is starting). " +
+                "Use \"Stop Comparison\" to end the whole Comparison.";
+        }
     }
 
     private async void Rerun_Click(object sender, RoutedEventArgs args)

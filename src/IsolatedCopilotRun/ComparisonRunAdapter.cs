@@ -77,7 +77,9 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
                 Artifacts = artifacts,
                 CandidateIdentity = candidateIdentity,
                 CandidateArchive = archive,
-                Diagnostic = Join(agent.Diagnostic, captureFailure)
+                Diagnostic = Join(agent.Diagnostic, captureFailure is not null && agent.Outcome == RunOutcome.TimedOut
+                    ? captureFailure + " A tool call stopped at the execution limit ends its executor, so no candidate remains."
+                    : captureFailure)
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

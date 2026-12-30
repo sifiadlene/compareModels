@@ -87,7 +87,9 @@ prompts, arguments, or output), and each Run keeps them in history.
 "Cancel Run" ends only the active Run: its tools stop, its roles are
 released, and the next Run starts only if that release was verified.
 "Stop Comparison" ends the whole Comparison. A cancelled Run keeps its
-usage, timing, events, and session evidence but no code diff. "Rerun this
+usage, timing, events, and session evidence but no code diff; a Run that
+reaches its execution limit during a tool call likewise has no diff or
+Evaluation. "Rerun this
 Comparison" prepares a fresh Comparison from the selected one's saved Tasks,
 Configurations, and repetitions and shows the same approval dialog; nothing
 is resumed. If the app exits while it owns MXC roles, the next check releases

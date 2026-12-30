@@ -762,8 +762,9 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                 {
                     Lost = true;
                 }
+                // Reported under the same lock so live observers see the persisted order.
+                progress?.Report(runEvent);
             }
-            progress?.Report(runEvent);
         }
     }
     private static void ValidateIds(IEnumerable<string> ids)

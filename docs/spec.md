@@ -754,7 +754,9 @@ in-flight exec. Stop, deprovision, and exec then report `NotProvisioned`, and
 `wslc list` in every `mxc-wslc-daemon-*` session no longer shows the
 container; release now accepts that state as verified only with this
 independent absence check, and an unrelated control container kept working.
-A cancelled Run therefore keeps no code diff. The agent workload is killed
+A cancelled Run therefore keeps no code diff, and neither does a Run whose
+execution limit stops a tool call in flight; its diagnostic says so, and it
+gets no Evaluation. The agent workload is killed
 when it does not exit within 30 seconds and its WSLc session must then be
 absent, which removes the agent-release failure seen during issue #8.
 
