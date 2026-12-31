@@ -446,6 +446,96 @@ public sealed class RunEvidenceExportTests : IDisposable
         Assert.Contains("unreadable", rows[1].GetProperty("diagnostic").GetString());
     }
 
+    [Theory]
+    [InlineData("json_set(payload, '$.TaskId', 'other')", false)]
+    [InlineData("json_set(payload, '$.ConfigurationId', 'other')", false)]
+    [InlineData("json_set(payload, '$.Repetition', 1)", false)]
+    [InlineData("json_set(payload, '$.RequestedStrategy.ModelId', 'other')", true)]
+    public async Task RunThatDoesNotMatchItsScheduledSlotIsQuarantined(string expression, bool keepsId)
+    {
+        Guid comparisonId;
+        Guid runId;
+        using (var workflow = Open(new(new(RunOutcome.Finished, Artifacts: new("patch")))))
+        {
+            comparisonId = Create(workflow).Id;
+            await workflow.ExecuteAsync(comparisonId, 1);
+            runId = Assert.Single(workflow.GetRuns(comparisonId)).Id;
+        }
+        UpdateHistory($"UPDATE runs SET payload = {expression}");
+        using var reopened = Open();
+        var run = Assert.Single(reopened.GetRuns(comparisonId));
+        Assert.Equal((0, 0, "task", "configuration", RunOutcome.Interrupted),
+            (run.Sequence, run.Repetition, run.TaskId, run.ConfigurationId, run.Outcome));
+        Assert.Contains("unreadable", run.Diagnostic);
+        Assert.Equal(keepsId, run.Id == runId);
+        Assert.Equal(1, reopened.QuarantinedHistoryRows);
+    }
+
+    [Fact]
+    public async Task SwappedRunsAreRecoveredInTheirScheduledSlots()
+    {
+        Guid comparisonId;
+        Guid[] original;
+        using (var workflow = Open(new(new(RunOutcome.Finished, Artifacts: new("patch")))))
+        {
+            comparisonId = workflow.CreateComparison([new("task", "commit", "prompt", "environment",
+                    TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), ImmutableArray<AcceptanceCheck>.Empty)],
+                [new("a", new(ModelStrategyKind.Fixed, "model-a"), [], [], []),
+                    new("b", new(ModelStrategyKind.Fixed, "model-b"), [], [], [])], 1).Id;
+            await workflow.ExecuteAsync(comparisonId, 2);
+            original = [.. workflow.GetRuns(comparisonId).Select(run => run.Id)];
+        }
+        UpdateHistory("""
+            UPDATE runs SET sequence = sequence + 10;
+            UPDATE runs SET sequence = 11 - sequence, payload = json_set(payload, '$.Sequence', 11 - sequence);
+            """);
+        using var reopened = Open();
+        var comparison = Assert.Single(reopened.GetComparisons());
+        var runs = reopened.GetRuns(comparisonId);
+        Assert.Equal([(0, "a"), (1, "b")], runs.Select(run => (run.Sequence, run.ConfigurationId)));
+        Assert.All(runs, run => Assert.Equal((RunOutcome.Interrupted, false), (run.Outcome, original.Contains(run.Id))));
+        Assert.Equal(2, reopened.QuarantinedHistoryRows);
+
+        string summary = ComparisonSummary.Describe(comparison, runs);
+        Assert.Equal(2, summary.Split("1 terminal / 1 planned; 0 in progress; 0 without a Run record").Length - 1);
+        Assert.Equal(2, summary.Split("Terminal outcomes: 1 Interrupted").Length - 1);
+
+        string destination = Path.Combine(_root, "swapped.zip");
+        reopened.ExportRunEvidence(comparisonId, destination, []);
+        using var archive = ZipFile.OpenRead(destination);
+        using var json = ReadResults(archive);
+        var rows = json.RootElement.GetProperty("runs").EnumerateArray().ToArray();
+        Assert.Equal([(0, "a", "model-a"), (1, "b", "model-b")], rows.Select(row => row.GetProperty("run")).Select(run =>
+            (run.GetProperty("sequence").GetInt32(), run.GetProperty("configurationId").GetString(),
+                run.GetProperty("requestedStrategy").GetProperty("modelId").GetString())));
+        Assert.All(rows, row => Assert.Equal(JsonValueKind.Null, row.GetProperty("patch").ValueKind));
+    }
+
+    [Fact]
+    public async Task RecoveryNeverReusesARunIdThatAnotherRunOwns()
+    {
+        Guid kept;
+        Guid damaged;
+        Guid keptRun;
+        using (var workflow = Open())
+        {
+            kept = Create(workflow).Id;
+            damaged = Create(workflow).Id;
+            await workflow.ExecuteAsync(kept, 1);
+            await workflow.ExecuteAsync(damaged, 1);
+            keptRun = Assert.Single(workflow.GetRuns(kept)).Id;
+        }
+        UpdateHistory($$"""
+            DELETE FROM runs WHERE comparison = '{{damaged:N}}';
+            INSERT INTO quarantined_history VALUES ('runs', '{{keptRun:N}}', '{{damaged:N}}', '{', 0);
+            """);
+        using var reopened = Open();
+        Assert.Equal(keptRun, Assert.Single(reopened.GetRuns(kept)).Id);
+        var recovered = Assert.Single(reopened.GetRuns(damaged));
+        Assert.NotEqual(keptRun, recovered.Id);
+        Assert.Contains("unreadable", recovered.Diagnostic);
+    }
+
     [Fact]
     public async Task OmittedOptionalArraysKeepTheComparisonAndItsRuns()
     {

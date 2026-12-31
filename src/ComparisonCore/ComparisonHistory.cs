@@ -66,7 +66,7 @@ internal sealed class ComparisonHistory : IDisposable
             {
                 Execute(transaction, "ALTER TABLE quarantined_history ADD COLUMN sequence INTEGER");
             }
-            var plannedCounts = new Dictionary<Guid, int>();
+            var plans = new Dictionary<Guid, List<(TaskDefinition Task, int Repetition, Configuration Configuration)>>();
             Quarantine<Comparison>(transaction, "comparisons", (id, _, _, row) =>
             {
                 if (Key(row.Id) != id || row.Tasks.IsDefaultOrEmpty || row.Configurations.IsDefaultOrEmpty ||
@@ -81,16 +81,17 @@ internal sealed class ComparisonHistory : IDisposable
                 {
                     return false;
                 }
-                plannedCounts.Add(row.Id, row.PlannedRunCount);
+                plans.Add(row.Id, ComparisonWorkflow.Schedule(row));
                 return true;
             });
             Quarantine<Run>(transaction, "runs", (id, owner, sequence, row) =>
                 Key(row.Id) == id && Key(row.ComparisonId) == owner && row.Sequence == sequence &&
-                plannedCounts.TryGetValue(row.ComparisonId, out int count) && (uint)row.Sequence < (uint)count &&
-                Text(row.TaskId) && Text(row.ConfigurationId) && Enum.IsDefined(row.Outcome) &&
+                plans.TryGetValue(row.ComparisonId, out var plan) && (uint)row.Sequence < (uint)plan.Count &&
+                plan[row.Sequence] is var slot && row.TaskId == slot.Task.Id && row.ConfigurationId == slot.Configuration.Id &&
+                row.Repetition == slot.Repetition && (row.RequestedStrategy is null || row.RequestedStrategy == slot.Configuration.Strategy) &&
+                Enum.IsDefined(row.Outcome) &&
                 (row.AgentOutcome is null || Enum.IsDefined(row.AgentOutcome.Value)) &&
                 (row.Cleanup is null || Enum.IsDefined(row.Cleanup.Value)) &&
-                (row.RequestedStrategy is null || ValidStrategy(row.RequestedStrategy)) &&
                 (row.Usage?.Attribution is not { } attribution || ValidItems(attribution)) &&
                 (row.Models is null || (!row.Models.ModelIds.IsDefault && row.Models.ModelIds.All(Text))) &&
                 (row.Evaluation is null || (ValidItems(row.Evaluation.Commands) && row.Evaluation.Commands.All(command =>
@@ -180,12 +181,16 @@ internal sealed class ComparisonHistory : IDisposable
 
     public int QuarantinedRows => ReadScalar<int>("SELECT count(*) FROM quarantined_history");
 
-    public Dictionary<long, string> ReadQuarantinedRunSlots(Guid comparisonId)
+    public Dictionary<long, QuarantinedRunSlot> ReadQuarantinedRunSlots(Guid comparisonId)
     {
-        var slots = new Dictionary<long, string>();
+        var slots = new Dictionary<long, QuarantinedRunSlot>();
         using var connection = new SqliteConnection(_connectionString);
         using var command = Command(connection, """
-            SELECT sequence, id FROM quarantined_history
+            SELECT sequence, id, EXISTS (SELECT 1 FROM runs WHERE runs.id = quarantined_history.id),
+                CASE WHEN json_valid(payload) AND json_type(payload) = 'object' THEN json_extract(payload, '$.TaskId') END,
+                CASE WHEN json_valid(payload) AND json_type(payload) = 'object' THEN json_extract(payload, '$.ConfigurationId') END,
+                CASE WHEN json_valid(payload) AND json_type(payload) = 'object' THEN json_extract(payload, '$.Repetition') END
+            FROM quarantined_history
             WHERE source = 'runs' AND comparison = $id AND sequence IS NOT NULL
             ORDER BY rowid DESC
             """, [("$id", Key(comparisonId))]);
@@ -193,7 +198,8 @@ internal sealed class ComparisonHistory : IDisposable
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
-            slots.TryAdd(reader.GetInt64(0), reader.GetString(1));
+            slots.TryAdd(reader.GetInt64(0), new(reader.GetString(1), reader.GetBoolean(2),
+                reader.GetValue(3), reader.GetValue(4), reader.GetValue(5)));
         }
         return slots;
     }
@@ -489,4 +495,17 @@ internal sealed class ComparisonHistory : IDisposable
         File.WriteAllText(temporary, content);
         File.Move(temporary, path, overwrite: true);
     }
+}
+
+/// <summary>A quarantined Run's slot, its ID, and the Task, Configuration, and repetition its payload names, if readable.</summary>
+internal sealed record QuarantinedRunSlot(string Id, bool InUse, object TaskId, object ConfigurationId, object Repetition)
+{
+    public bool Belongs(string taskId, string configurationId, int repetition) =>
+        !InUse && Guid.TryParseExact(Id, "N", out Guid id) && Id == id.ToString("N") &&
+        Unnamed(TaskId, taskId) && Unnamed(ConfigurationId, configurationId) &&
+        (Repetition is DBNull || Repetition is long saved && saved == repetition);
+
+    // A blank or missing name is unreadable, not a different slot.
+    private static bool Unnamed(object saved, string planned) =>
+        saved is DBNull || saved is string name && (string.IsNullOrWhiteSpace(name) || name == planned);
 }

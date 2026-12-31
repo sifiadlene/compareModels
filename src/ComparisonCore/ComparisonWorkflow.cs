@@ -732,7 +732,7 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
             RequestedStrategy: configuration.Strategy, Models: ModelAttribution.From(null), Diagnostic: diagnostic);
 
     /// <summary>Each Task's repetitions in order, rotating the Configuration order by one per repetition.</summary>
-    private static List<(TaskDefinition Task, int Repetition, Configuration Configuration)> Schedule(Comparison comparison)
+    internal static List<(TaskDefinition Task, int Repetition, Configuration Configuration)> Schedule(Comparison comparison)
     {
         var plan = new List<(TaskDefinition Task, int Repetition, Configuration Configuration)>(comparison.PlannedRunCount);
         foreach (var task in comparison.Tasks)
@@ -805,12 +805,12 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
                     if (!recorded.Contains(sequence))
                     {
                         var (task, repetition, configuration) = plan[sequence];
-                        bool unreadable = quarantined.TryGetValue(sequence, out string? savedId);
+                        bool unreadable = quarantined.TryGetValue(sequence, out var saved);
                         var recovered = NotStarted(comparison.Id, sequence, task, repetition, configuration, RunOutcome.Interrupted,
                             unreadable ? UnreadableRun : "Not started: the app stopped before this Run. Start a fresh Comparison to run it.");
-                        if (Guid.TryParseExact(savedId, "N", out Guid runId) && savedId == runId.ToString("N"))
+                        if (saved is not null && saved.Belongs(task.Id, configuration.Id, repetition))
                         {
-                            recovered = recovered with { Id = runId };
+                            recovered = recovered with { Id = Guid.ParseExact(saved.Id, "N") };
                         }
                         history.Add(recovered);
                     }
