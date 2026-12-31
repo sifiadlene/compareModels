@@ -84,6 +84,10 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
     /// <summary>The most available or denied tool names one Configuration may list; the runtime may support fewer.</summary>
     public const int MaxConfigurationTools = 32;
 
+    /// <summary>The most local MCP servers one Configuration may list; each may allow at most <see cref="MaxMcpTools"/> tools.</summary>
+    public const int MaxMcpServers = 4;
+    public const int MaxMcpTools = 16;
+
     private static void ValidateConfiguration(ConfigurationDraft draft)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(draft.Name);
@@ -103,6 +107,28 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             throw new ArgumentException($"A Configuration may list at most {MaxConfigurationTools} available and denied tools, each "
                 + "named without spaces in at most 64 characters, and a reasoning effort of at most 32 letters or digits.", nameof(draft));
         }
+        if (!Enum.IsDefined(draft.TaskNetwork))
+        {
+            throw new ArgumentException("Choose a defined Task network policy.", nameof(draft));
+        }
+        var servers = draft.McpServers.IsDefault ? [] : draft.McpServers;
+        static bool Identifier(string? value, int length, bool tool) => value is { Length: > 0 } && value.Length <= length
+            && value.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || tool && (char.IsAsciiLetterUpper(c) || c is '_' or '-'));
+        if (servers.Length > MaxMcpServers
+            || servers.Select(server => server.Name).Distinct(StringComparer.Ordinal).Count() != servers.Length
+            || servers.Any(server => !Identifier(server.Name, 16, tool: false)
+                || server.Command.IsDefaultOrEmpty || server.Command.Length > 16 || server.Command[0].Length == 0
+                || server.Command.Any(argument => argument is null || argument.Length > 1024 || argument.Any(char.IsControl))
+                || server.AllowedTools.IsDefaultOrEmpty || server.AllowedTools.Length > MaxMcpTools
+                || server.AllowedTools.Any(tool => !Identifier(tool, 40, tool: true))
+                || server.AllowedTools.Distinct(StringComparer.Ordinal).Count() != server.AllowedTools.Length
+                || server.Contract is { } contract && (contract.Length is 0 or > 128 || contract.Any(char.IsControl))))
+        {
+            throw new ArgumentException($"A Configuration may list at most {MaxMcpServers} local MCP servers, each with a distinct "
+                + "name of at most 16 lowercase letters or digits, a command of 1 to 16 arguments of at most 1024 characters "
+                + $"without control characters, and 1 to {MaxMcpTools} distinct tool names of at most 40 letters, digits, '_' or '-'.",
+                nameof(draft));
+        }
     }
 
     /// <summary>The runtime's Configuration options, each marked verified, experimental, unverified, or unsupported.</summary>
@@ -118,7 +144,18 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             && actual.Order(StringComparer.Ordinal).SequenceEqual(expected.Order(StringComparer.Ordinal), StringComparer.Ordinal);
         return (requested.AvailableTools.IsDefault || Same(prepared.Tools, requested.AvailableTools))
             && (requested.DeniedTools.IsDefault ? prepared.DeniedTools.IsDefaultOrEmpty : Same(prepared.DeniedTools, requested.DeniedTools))
-            && prepared.ReasoningEffort == requested.ReasoningEffort;
+            && prepared.ReasoningEffort == requested.ReasoningEffort
+            && prepared.TaskNetwork == requested.TaskNetwork && prepared.WebTools == requested.WebTools
+            && SameServers(prepared.McpServers, requested.McpServers);
+
+        static bool SameServers(ImmutableArray<McpServerSettings> actual, ImmutableArray<McpServerSettings> expected)
+        {
+            var left = actual.IsDefault ? [] : actual;
+            var right = expected.IsDefault ? [] : expected;
+            return left.Length == right.Length && left.Zip(right).All(pair => pair.First.Name == pair.Second.Name
+                && pair.First.Command.SequenceEqual(pair.Second.Command, StringComparer.Ordinal)
+                && Same(pair.First.AllowedTools, pair.Second.AllowedTools));
+        }
     }
 
     /// <summary>
@@ -440,7 +477,9 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         }
         var draft = new ComparisonDraft(tasks[0]!.Draft,
             [.. comparison.Configurations.Select(configuration => new ConfigurationDraft(configuration.Id, configuration.Strategy,
-                configuration.Tools, configuration.DeniedTools, configuration.ReasoningEffort))],
+                configuration.Tools, configuration.DeniedTools, configuration.ReasoningEffort, configuration.TaskNetwork,
+                configuration.WebTools, configuration.McpServers.IsDefault ? default
+                    : [.. configuration.McpServers.Select(server => server with { Contract = null })]))],
             Repetitions: comparison.Repetitions, OtherTasks: [.. tasks.Skip(1).Select(task => task!.Id)]);
         return PrepareComparisonAsync(draft, tasks[0]!.Id, preparing, cancellationToken, useSavedDraft: true);
     }
