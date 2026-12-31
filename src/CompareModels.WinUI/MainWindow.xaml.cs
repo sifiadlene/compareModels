@@ -36,6 +36,7 @@ public sealed partial class MainWindow : Window
             RefreshHistory();
             RefreshTasks(null, load: false);
             RefreshConfigurations();
+            RefreshControls();
         }
         catch (Exception exception)
         {
@@ -94,6 +95,30 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private const string ModelDefaultEffort = "Model default";
+
+    /// <summary>Lists the controls the runtime adapter enforces, with their support level; the tool lists come from it.</summary>
+    private void RefreshControls()
+    {
+        var controls = _workflow!.GetConfigurationControls();
+        string[] tools = [.. controls.Where(control => control.Name.StartsWith("Tool: ", StringComparison.Ordinal))
+            .Select(control => control.Name["Tool: ".Length..])];
+        VisibleTools.ItemsSource = tools;
+        VisibleTools.SelectAll();
+        DeniedTools.ItemsSource = tools;
+        ReasoningEfforts.ItemsSource = new[] { ModelDefaultEffort };
+        ReasoningEfforts.SelectedIndex = 0;
+        ControlSupportText.Text = string.Join("\n", controls.Select(control => $"{control.Name}: {control.Support}. {control.Note}"));
+    }
+
+    private void Strategies_SelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        var efforts = Strategies.SelectedItem is StrategyItem { Availability.Available: true } choice
+            ? choice.Availability.ReasoningEfforts : [];
+        ReasoningEfforts.ItemsSource = new[] { ModelDefaultEffort }.Concat(efforts).ToArray();
+        ReasoningEfforts.SelectedIndex = 0;
+    }
+
     private void SaveConfiguration_Click(object sender, RoutedEventArgs args)
     {
         if (_workflow is not { } workflow || _operation is not null)
@@ -109,7 +134,12 @@ public sealed partial class MainWindow : Window
         }
         try
         {
-            var saved = workflow.SaveConfiguration(new(ConfigurationName.Text.Trim(), choice.Availability.Strategy));
+            // Without runtime controls the tool lists are empty, so the runtime default tool set applies.
+            var visible = VisibleTools.Items.Count == 0 ? default : VisibleTools.SelectedItems.OfType<string>().ToImmutableArray();
+            var denied = DeniedTools.SelectedItems.OfType<string>().ToImmutableArray();
+            string? effort = ReasoningEfforts.SelectedItem is string selected && selected != ModelDefaultEffort ? selected : null;
+            var saved = workflow.SaveConfiguration(new(ConfigurationName.Text.Trim(), choice.Availability.Strategy, visible,
+                denied.IsEmpty ? default : denied, effort));
             RefreshConfigurations(saved.Id);
             StatusText.Text = $"Saved Configuration {saved.Draft.Name}.";
         }
@@ -245,6 +275,10 @@ public sealed partial class MainWindow : Window
                 VerticalScrollMode = ScrollMode.Disabled,
                 Content = SideBySide(comparison.Configurations)
             });
+            foreach (var warning in comparison.LaunchWarnings)
+            {
+                review.Children.Add(new TextBlock { Text = $"Warning: {warning.Message}", TextWrapping = TextWrapping.Wrap });
+            }
             review.Children.Add(new TextBlock
             {
                 Text = $"{comparison.Tasks.Length} {(comparison.Tasks.Length == 1 ? "Task" : "Tasks")} × "
@@ -455,6 +489,9 @@ public sealed partial class MainWindow : Window
         SaveConfigurationButton.IsEnabled = enabled;
         Strategies.IsEnabled = enabled;
         ConfigurationName.IsEnabled = enabled;
+        VisibleTools.IsEnabled = enabled;
+        DeniedTools.IsEnabled = enabled;
+        ReasoningEfforts.IsEnabled = enabled;
         SavedConfigurations.IsEnabled = enabled;
         SavedTasks.IsEnabled = enabled;
         OtherTasks.IsEnabled = enabled;
@@ -631,8 +668,15 @@ public sealed partial class MainWindow : Window
         runs.GroupBy(run => run.Outcome).OrderBy(group => group.Key).Select(group => $"{group.Count()} {group.Key}"));
 
     private static string Settings(IEnumerable<Configuration> configurations) => string.Join("\n", configurations.Select(config =>
-        $"Configuration {config.Id}: {Strategy(config.Strategy)}; tools {string.Join(", ", config.Tools)}; " +
-        $"permissions {string.Join(", ", config.Permissions)}"));
+        $"Configuration {config.Id}: {Strategy(config.Strategy)}; tools {ToolList(config.Tools, ", ")}; " +
+        $"permissions {string.Join(", ", config.Permissions)}; denied tools {Denied(config)}; reasoning effort {Effort(config)}"));
+
+    private static string ToolList(ImmutableArray<string> tools, string separator) =>
+        tools.IsDefaultOrEmpty ? "none" : string.Join(separator, tools);
+
+    private static string Denied(Configuration config) => ToolList(config.DeniedTools, ", ");
+
+    private static string Effort(Configuration config) => config.ReasoningEffort ?? ModelDefaultEffort;
 
     /// <summary>Effective settings in one column per Configuration, so differences read across a row.</summary>
     private static Grid SideBySide(ImmutableArray<Configuration> configurations)
@@ -643,8 +687,10 @@ public sealed partial class MainWindow : Window
         [
             ("Configuration", config => config.Id),
             ("Strategy", config => Strategy(config.Strategy)),
-            ("Tools", config => string.Join("\n", config.Tools)),
-            ("Permissions", config => string.Join("\n", config.Permissions))
+            ("Visible tools", config => ToolList(config.Tools, "\n")),
+            ("Permissions", config => string.Join("\n", config.Permissions)),
+            ("Denied tools", Denied),
+            ("Reasoning effort", Effort)
         ];
         foreach (var _ in configurations)
         {
@@ -699,7 +745,10 @@ public sealed partial class MainWindow : Window
 
     private sealed record ConfigurationItem(SavedConfiguration Saved)
     {
-        public string Label => $"{Saved.Draft.Name} | {Strategy(Saved.Draft.Strategy)}";
+        public string Label => $"{Saved.Draft.Name} | {Strategy(Saved.Draft.Strategy)}"
+            + (Saved.Draft.AvailableTools.IsDefault ? "" : $" | tools {(Saved.Draft.AvailableTools.IsEmpty ? "none" : string.Join(", ", Saved.Draft.AvailableTools))}")
+            + (Saved.Draft.DeniedTools.IsDefaultOrEmpty ? "" : $" | denied {string.Join(", ", Saved.Draft.DeniedTools)}")
+            + (Saved.Draft.ReasoningEffort is { } effort ? $" | effort {effort}" : "");
     }
 
     private sealed record HistoryItem(Comparison Comparison)

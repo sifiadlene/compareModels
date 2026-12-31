@@ -89,6 +89,62 @@ public sealed class HostControlsTests : IDisposable
     }
 
     [Fact]
+    public void AgentResponse_IsRetainedAsTranscriptWithoutCredentialsAndWithinItsLimit()
+    {
+        static bool Secret(string? text) => text?.Contains("ghp_secret", StringComparison.Ordinal) == true;
+        var patch = new ComparisonCore.RunArtifacts("diff --git");
+
+        Assert.Null(ComparisonRunAdapter.RetainResponse(null, null, Secret));
+        Assert.Equal(patch, ComparisonRunAdapter.RetainResponse(patch, null, Secret));
+        // A no-edit Configuration's answer is kept as text beside the (empty) patch; it is never applied to the project.
+        Assert.Equal(new ComparisonCore.RunArtifacts("", "The bug is in Parse."),
+            ComparisonRunAdapter.RetainResponse(new(""), "The bug is in Parse.", Secret));
+        Assert.Equal(new ComparisonCore.RunArtifacts(null, "Answer without capture"),
+            ComparisonRunAdapter.RetainResponse(null, "Answer without capture", Secret));
+        Assert.Equal(new ComparisonCore.RunArtifacts("diff --git", ""), ComparisonRunAdapter.RetainResponse(patch, "", Secret));
+
+        var withheld = ComparisonRunAdapter.RetainResponse(patch, "token ghp_secret here", Secret)!;
+        Assert.Equal("diff --git", withheld.CodePatch);
+        Assert.DoesNotContain("ghp_secret", withheld.Transcript);
+        Assert.Contains("withheld", withheld.Transcript);
+
+        string limit = new('a', ComparisonRunAdapter.MaxTranscriptCharacters);
+        Assert.Equal(limit, ComparisonRunAdapter.RetainResponse(null, limit, Secret)!.Transcript);
+        string truncated = ComparisonRunAdapter.RetainResponse(null, limit + "tail", Secret)!.Transcript!;
+        Assert.StartsWith(limit, truncated);
+        Assert.DoesNotContain("tail", truncated);
+        Assert.EndsWith("[truncated]", truncated);
+    }
+
+    [Fact]
+    public void ConfiguredToolsAndReasoning_AreVerifiedExactlyWithoutFallback()
+    {
+        string[] visible = ["grep", "view"];
+        SdkRuntimeGate.VerifyTools([("view", true), ("grep", true)], visible);
+        SdkRuntimeGate.VerifyTools([], []);
+        Assert.Equal("Exact", SdkRuntimeGate.VerifyPreInitializationTools([("view", true), ("grep", true)], visible));
+        // Hidden tools must not be initialized, and requested ones must not be missing.
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyTools([("view", true), ("grep", true), ("edit", true)], visible));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyTools([("view", true)], visible));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyTools([("bash", true)], []));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyPreInitializationTools([("edit", true)], visible));
+
+        Assert.Equal("Model default", SdkRuntimeGate.VerifyReasoningEffort(null, null, null));
+        Assert.Equal("Model default", SdkRuntimeGate.VerifyReasoningEffort(["low"], null, "low"));
+        Assert.Equal("high", SdkRuntimeGate.VerifyReasoningEffort(["low", "high"], "high", "high"));
+        foreach (var (supported, requested, applied) in new (string[]?, string, string?)[]
+        {
+            (null, "high", "high"), ([], "high", "high"), (["low"], "high", "high"),
+            (["low", "high"], "high", "low"), (["low", "high"], "high", null)
+        })
+        {
+            var refusal = Assert.Throws<ComparisonCore.ComparisonBlockedException>(
+                () => SdkRuntimeGate.VerifyReasoningEffort(supported, requested, applied));
+            Assert.Contains("not substituted", refusal.Message);
+        }
+    }
+
+    [Fact]
     public async Task SdkGate_BlocksBeforeStartingAnyWorkloadOrProcessWhenMxcIsUnsupported()
     {
         var original = SdkRuntimeGate.UnsupportedReason;
@@ -312,7 +368,11 @@ public sealed class HostControlsTests : IDisposable
         {
             Models =
             [
-                new Sdk2Model { Id = "served", Name = "Served", Capabilities = new() { Supports = new() { ToolCalls = true } } },
+                new Sdk2Model
+                {
+                    Id = "served", Name = "Served", Capabilities = new() { Supports = new() { ToolCalls = true } },
+                    SupportedReasoningEfforts = ["low", "none", "high", "high", "undocumented"]
+                },
                 ToolModel("messages"),
                 ToolModel("unlisted"),
                 ToolModel("malformed"),
@@ -329,6 +389,9 @@ public sealed class HostControlsTests : IDisposable
         var selectable = Assert.Single(strategies, strategy => strategy.Available);
         Assert.Equal(new ComparisonCore.ModelStrategy(ComparisonCore.ModelStrategyKind.Fixed, "served"), selectable.Strategy);
         Assert.Equal("Served", selectable.Name);
+        // Only the session efforts the pinned SDK documents are offered; anything else stays unselectable.
+        Assert.Equal("low,high", string.Join(",", selectable.ReasoningEfforts));
+        Assert.All(strategies.Where(strategy => strategy != selectable), strategy => Assert.Empty(strategy.ReasoningEfforts));
         Assert.Equal(["denied", "malformed", "messages", "no-tools", "unlisted", "utility", null, null],
             strategies.Where(strategy => !strategy.Available).Select(strategy => strategy.Strategy.ModelId));
         Assert.Contains("Offered to this account", strategies.Single(strategy => strategy.Strategy.Kind == ComparisonCore.ModelStrategyKind.Auto).Reason);
@@ -344,7 +407,8 @@ public sealed class HostControlsTests : IDisposable
         {
             selectable with { Name = "Model synthetic-registered-secret" },
             selectable with { Strategy = selectable.Strategy with { ModelId = "synthetic-registered-secret" } },
-            selectable with { Reason = "status synthetic-registered-secret" }
+            selectable with { Reason = "status synthetic-registered-secret" },
+            selectable with { ReasoningEfforts = ["synthetic-registered-secret"] }
         })
         {
             Assert.Throws<SecretLeakException>(() => SdkRuntimeGate.RefuseSecretCatalog([.. strategies, leaked], evidence));
@@ -454,6 +518,44 @@ public sealed class HostControlsTests : IDisposable
     }
 
     [Fact]
+    public async Task ConfiguredPermissions_DenyVisibleToolsAndLateRequestsWithoutPrompting()
+    {
+        var evidence = new EvidenceStore(_root);
+        using var stop = new CancellationTokenSource();
+        var configuration = ComparisonPreflight.Effective(new("read-only", new(ComparisonCore.ModelStrategyKind.Fixed, "test-model"),
+            ["edit", "view"], ["edit"]));
+        var events = new List<ComparisonCore.ExecutionEvent>();
+        var handler = SdkRuntimeGate.CreatePermissionHandler(evidence, configuration, stop.Token, new SyncProgress(events.Add));
+        var invocation = new Sdk2PermissionInvocation
+        {
+            RequestId = "test-request",
+            ApprovalPolicy = new() { HostAutoApprovalAllowed = true, CanAcceptAssistedApproval = false }
+        };
+        Assert.False(invocation.RequiresHumanApproval);
+        Assert.Equal("approve-once", (await handler(CustomTool("view"), invocation)).Kind);
+        // Deny takes precedence over visibility; hidden, non-tool, nameless and human-help requests are refused unprompted.
+        Assert.Equal("reject", (await handler(CustomTool("edit"), invocation)).Kind);
+        Assert.Equal("reject", (await handler(CustomTool("bash"), invocation)).Kind);
+        Assert.Equal("reject", (await handler(ReadRequest("/workspace/a", "/workspace/a"), invocation)).Kind);
+        Assert.Equal("reject", (await handler(CustomTool(""), invocation)).Kind);
+        Assert.Equal("reject", (await handler(CustomTool(null!), invocation)).Kind);
+        Assert.Equal("reject", (await handler(CustomTool("view", skipPermission: true), invocation)).Kind);
+        Assert.Equal("reject", (await handler(CustomTool("view"), new Sdk2PermissionInvocation())).Kind);
+        stop.Cancel();
+        Assert.Equal("reject", (await handler(CustomTool("view"), invocation)).Kind);
+
+        var outcomes = File.ReadAllLines(Path.Combine(_root, "permissions.jsonl"))
+            .Select(line => JsonDocument.Parse(line).RootElement.GetProperty("reason").GetString()!).ToArray();
+        Assert.Equal(["tool permission denied by the Configuration", "request is not for a configured host-owned tool",
+            "request is not for a configured host-owned tool", "request is not for a configured host-owned tool",
+            "request is not for a configured host-owned tool", "request is not for a configured host-owned tool",
+            "human approval required", "Run has ended"], outcomes);
+        Assert.Equal(["edit", "bash", "read", "custom-tool", "custom-tool", "view", "view", "view"],
+            events.Select(item => Assert.IsType<string>(item.Name)));
+        Assert.All(events, item => Assert.Equal(ComparisonCore.RunEventKind.PermissionDenied, item.Kind));
+    }
+
+    [Fact]
     public async Task Sdk2PermissionHandler_RejectsAndRecordsOnlyBoundedEvidence()
     {
         var evidence = new EvidenceStore(Path.Combine(_root, "sdk2-evidence"));
@@ -549,6 +651,11 @@ public sealed class HostControlsTests : IDisposable
         File.WriteAllText(Path.Combine(tree, "clean.txt"), "nothing here");
         File.WriteAllText(Path.Combine(tree, "leak.txt"), "x ghu_secretvalue123 y");
         Assert.Equal(["leak.txt"], evidence.ScanTree(tree));
+    }
+
+    private sealed class SyncProgress(Action<ComparisonCore.ExecutionEvent> report) : IProgress<ComparisonCore.ExecutionEvent>
+    {
+        public void Report(ComparisonCore.ExecutionEvent value) => report(value);
     }
 
     private static Sdk2PermissionRequestCustomTool CustomTool(

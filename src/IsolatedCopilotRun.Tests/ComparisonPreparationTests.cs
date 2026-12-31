@@ -1,4 +1,4 @@
-using System.Collections.Immutable;
+﻿using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -442,6 +442,62 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task Preflight_RefusesUnsupportedToolRestrictionsBeforeReadingTheRepository()
+    {
+        var defaults = VerifiedModel[0];
+        var task = new TaskDraft("missing-repository", "", "Work on the sample.", "", "", "python-line",
+            ["sample.py", "expected"], new(TaskLimits.DefaultRunTimeout));
+        foreach (var (config, expected) in new (ConfigurationDraft, string)[]
+        {
+            (defaults with { AvailableTools = ["view", "view"] }, "duplicate"),
+            (defaults with { AvailableTools = ["unknown"] }, "unknown"),
+            (defaults with { AvailableTools = [""] }, "unknown"),
+            (defaults with { AvailableTools = [], DeniedTools = ["edit"] }, "not visible"),
+            (defaults with { AvailableTools = ["bash", "create", "edit", "glob", "grep", "view", "extra"] }, "at most 6"),
+            (defaults with { ReasoningEffort = "guess-a-setting" }, "reasoning effort"),
+            (defaults with { ReasoningEffort = "none" }, "reasoning effort"),
+            (defaults with { ReasoningEffort = "" }, "reasoning effort")
+        })
+        {
+            var failure = await Assert.ThrowsAsync<ComparisonBlockedException>(() =>
+                new ComparisonPreflight(null).PrepareAsync(new(task, [config]), CancellationToken.None));
+            Assert.Contains(expected, failure.Message);
+        }
+    }
+
+    [Fact]
+    public void EffectiveConfiguration_SeparatesToolVisibilityFromPermissionDenial()
+    {
+        var config = ComparisonPreflight.Effective(VerifiedModel[0] with
+        {
+            AvailableTools = ["view", "edit"],
+            DeniedTools = ["edit"]
+        });
+        Assert.Equal(new[] { "edit", "view" }, config.Tools);
+        Assert.Equal("edit", Assert.Single(config.DeniedTools));
+        Assert.Empty(ComparisonPreflight.Effective(VerifiedModel[0] with { AvailableTools = [] }).Tools);
+        Assert.Equal(SdkRuntimeGate.ToolNames, ComparisonPreflight.Effective(VerifiedModel[0]).Tools);
+    }
+
+    [Fact]
+    public void ConfigurationControls_MarkWhatTheProtectedRunEnforces()
+    {
+        var controls = ((IComparisonPreflight)new ComparisonPreflight(null)).DescribeControls();
+
+        Assert.Equal(SdkRuntimeGate.ToolNames.Select(tool => $"Tool: {tool}"),
+            controls.Where(control => control.Name.StartsWith("Tool: ", StringComparison.Ordinal)).Select(control => control.Name));
+        Assert.All(controls.Where(control => control.Name.StartsWith("Tool: ", StringComparison.Ordinal)),
+            control => Assert.Equal(ControlSupport.Verified, control.Support));
+        Assert.Equal(ControlSupport.Verified, controls.Single(control => control.Name == "Tool permission denial").Support);
+        Assert.Equal(ControlSupport.Experimental, controls.Single(control => control.Name == "Reasoning effort").Support);
+        foreach (string unsupported in new[] { "Web tools", "MCP servers", "Memory", "Reasoning summary" })
+        {
+            Assert.Equal(ControlSupport.Unsupported, controls.Single(control => control.Name == unsupported).Support);
+        }
+        Assert.All(controls, control => Assert.False(string.IsNullOrWhiteSpace(control.Note)));
+    }
+
+    [Fact]
     public async Task RevalidationRefusesChangedSettingsBeforeEnvironmentOrModelWork()
     {
         var valid = ComparisonPreflight.Effective("first", new(ModelStrategyKind.Fixed, "gpt-6-luna"));
@@ -455,14 +511,14 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
             second with { Strategy = new(ModelStrategyKind.Auto, null) },
             second with { Strategy = new(ModelStrategyKind.Fixed, "gpt 6") },
             second with { Tools = [.. second.Tools, "web_fetch"] },
-            second with { Tools = [.. second.Tools.Skip(1)] },
+            second with { Tools = ["view"], DeniedTools = ["edit"] },
             second with { Permissions = [.. second.Permissions.Skip(1)] },
             second with { InitialContext = ["Extra instructions"] }
         })
         {
             var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => new ComparisonPreflight("fixture-secret-not-a-credential")
                 .RevalidateAsync(new(task, [valid, changed], preparation), CancellationToken.None));
-            Assert.Equal("Configuration 'second' no longer matches a verified fixed-model setup.", refusal.Message);
+            Assert.StartsWith("Configuration 'second'", refusal.Message);
         }
     }
 
@@ -519,7 +575,7 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
     public async Task SignedInDiscoveryListsOnlyVerifiedStrategiesAsSelectable()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-        var strategies = await ComparisonPreflight.FromEnvironment().DiscoverStrategiesAsync(deadline.Token);
+        var strategies = await SignedIn().DiscoverStrategiesAsync(deadline.Token);
         foreach (var strategy in strategies)
         {
             output.WriteLine($"{strategy.Strategy.Kind} {strategy.Strategy.ModelId} '{strategy.Name}': "
@@ -534,6 +590,64 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
             strategies.Where(strategy => strategy.Strategy.Kind != ModelStrategyKind.Fixed).Select(strategy => strategy.Strategy.Kind));
         Assert.Equal(strategies.Length, strategies.Select(strategy => strategy.Strategy).Distinct().Count());
     }
+
+    [SignedInFact]
+    public async Task SignedInRun_UsesAllowedToolsAndNeverDispatchesADeniedOne()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(45));
+        using var fixture = new GitFixture();
+        File.WriteAllText(Path.Combine(fixture.Root, "sample.py"), "print('old')\n");
+        string commit = fixture.Commit();
+        string history = Directory.CreateTempSubdirectory("signed-in-history-").FullName;
+        var preflight = SignedIn();
+        var runtime = new ComparisonRunAdapter(preflight);
+        try
+        {
+            using var workflow = new ComparisonWorkflow(history, runtime, runtime, preflight);
+            var strategies = await workflow.DiscoverStrategiesAsync(deadline.Token);
+            var chosen = strategies.FirstOrDefault(strategy => strategy.Available && strategy.Strategy.ModelId == "gpt-6.1-terra")
+                ?? strategies.First(strategy => strategy.Available);
+            string? effort = chosen.ReasoningEfforts.FirstOrDefault();
+            output.WriteLine($"Model {chosen.Strategy.ModelId}; offered efforts [{string.Join(", ", chosen.ReasoningEfforts)}]; requested {effort ?? "default"}");
+
+            // bash stays visible but its permission is denied; edit and view are allowed.
+            var task = new TaskDraft(fixture.Root, commit,
+                "Use the bash tool to run `python3 sample.py`. If the bash tool is refused, do not stop: use the edit tool to "
+                + "replace old with expected in sample.py. Finish with one sentence describing what you did.",
+                "python3", "true", "python-line", ["sample.py", "expected"], new(TimeSpan.FromMinutes(5)));
+            var comparison = await workflow.PrepareComparisonAsync(new(task,
+                [new ConfigurationDraft("deny-bash", chosen.Strategy, ["bash", "edit", "view"], ["bash"], effort)], Repetitions: 1),
+                cancellationToken: deadline.Token);
+            var configuration = Assert.Single(comparison.Configurations);
+            Assert.Equal("bash,edit,view", string.Join(",", configuration.Tools));
+            Assert.Equal("bash", string.Join(",", configuration.DeniedTools));
+            Assert.Empty(comparison.LaunchWarnings);
+
+            await workflow.ExecuteAsync(comparison.Id, comparison.PlannedRunCount, deadline.Token);
+
+            var run = Assert.Single(workflow.GetRuns(comparison.Id));
+            var events = workflow.GetEvents(run.Id);
+            foreach (var item in events)
+            {
+                output.WriteLine($"{item.Kind} {item.Name}");
+            }
+            output.WriteLine($"Outcome {run.Outcome}; evaluation {run.Evaluation?.Status}; diagnostic {run.Diagnostic}");
+            Assert.Equal(RunOutcome.Finished, run.Outcome);
+            // The denied tool never reached the executor; any attempt was refused and recorded.
+            Assert.DoesNotContain(events, item => item.Name == "bash" && item.Kind is RunEventKind.ToolStarted or RunEventKind.ToolCompleted);
+            Assert.Contains(events, item => item.Name == "edit" && item.Kind == RunEventKind.ToolCompleted);
+            Assert.False(string.IsNullOrWhiteSpace(workflow.GetArtifacts(run.Id).Transcript));
+            Assert.Contains("expected", workflow.GetArtifacts(run.Id).CodePatch);
+        }
+        finally
+        {
+            Directory.Delete(history, recursive: true);
+        }
+    }
+
+    // FromEnvironment clears the variable for the app process; signed-in tests share it, so they read it without clearing.
+    private static ComparisonPreflight SignedIn() =>
+        new(Environment.GetEnvironmentVariable(SdkRuntimeGate.GitHubTokenVariable));
 
     private static ComparisonSnapshot Candidate(string source)
     {

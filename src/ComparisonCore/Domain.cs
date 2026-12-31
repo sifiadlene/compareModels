@@ -11,7 +11,22 @@ public sealed record ModelStrategy(ModelStrategyKind Kind, string? ModelId);
 
 public sealed record Configuration(
     string Id, ModelStrategy Strategy, ImmutableArray<string> Tools,
-    ImmutableArray<string> Permissions, ImmutableArray<string> InitialContext);
+    ImmutableArray<string> Permissions, ImmutableArray<string> InitialContext,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<string> DeniedTools = default,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReasoningEffort = null)
+{
+    [JsonIgnore]
+    public bool CanEdit => !Tools.IsDefault && Tools.Any(tool => tool is "bash" or "create" or "edit"
+        && (DeniedTools.IsDefault || !DeniedTools.Contains(tool)));
+}
+
+/// <summary>How the runtime adapter supports one Configuration option; anything not Verified is marked as such.</summary>
+public enum ControlSupport { Verified, Experimental, Unverified, Unsupported }
+
+public sealed record ConfigurationControl(string Name, ControlSupport Support, string Note);
+
+/// <summary>A warning shown with the Run review before launch.</summary>
+public sealed record LaunchWarning(string ConfigurationId, string Message);
 
 public sealed record AcceptanceCheck(string Id, string Command, bool Withheld = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<string> Arguments = default);
@@ -28,6 +43,12 @@ public sealed record Comparison(
 {
     [JsonIgnore]
     public int PlannedRunCount => checked(Tasks.Length * Configurations.Length * Repetitions);
+
+    /// <summary>Configurations that cannot change the project: their Runs evaluate it unchanged.</summary>
+    [JsonIgnore]
+    public ImmutableArray<LaunchWarning> LaunchWarnings => [.. Configurations.Where(configuration => !configuration.CanEdit)
+        .Select(configuration => new LaunchWarning(configuration.Id, $"Configuration '{configuration.Id}' has no editing "
+            + "mechanism. Its response is retained and the unchanged project is evaluated; generated text is never applied as a patch."))];
 }
 
 /// <summary>CPU and memory are recorded as requested; a backend that cannot enforce them must refuse launch.</summary>
@@ -44,11 +65,26 @@ public sealed record TaskLimits(TimeSpan RunTimeout, int? CpuCount = null, int? 
 public sealed record TaskDraft(string RepositoryPath, string Commit, string Prompt, string Packages, string SetupCommand,
     string AcceptanceCommand, ImmutableArray<string> AcceptanceArguments, TaskLimits Limits, bool WithholdCheck = false);
 
-/// <summary>A Model strategy offered by the runtime for the signed-in account, or the reason it cannot be selected.</summary>
-public sealed record StrategyAvailability(ModelStrategy Strategy, string Name, bool Available, string? Reason = null);
+/// <summary>
+/// A Model strategy offered by the runtime for the signed-in account, or the reason it cannot be selected.
+/// <paramref name="ReasoningEfforts"/> are the efforts the runtime lists for the model and can set for a session.
+/// </summary>
+public sealed record StrategyAvailability(ModelStrategy Strategy, string Name, bool Available, string? Reason = null,
+    ImmutableArray<string> ReasoningEfforts = default)
+{
+    public ImmutableArray<string> ReasoningEfforts { get; init; } = ReasoningEfforts.IsDefault ? [] : ReasoningEfforts;
+}
 
-/// <summary>A user-named Configuration choice. Its other effective settings are fixed by preflight for the runtime.</summary>
-public sealed record ConfigurationDraft(string Name, ModelStrategy Strategy);
+/// <summary>Omitted tool availability uses runtime defaults; an explicit empty list exposes no tools.</summary>
+public sealed record ConfigurationDraft(string Name, ModelStrategy Strategy,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<string> AvailableTools = default,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<string> DeniedTools = default,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReasoningEffort = null)
+{
+    public IEnumerable<string?> SettingsText() => new[] { Name, Strategy.ModelId, ReasoningEffort }
+        .Concat(AvailableTools.IsDefault ? [] : AvailableTools)
+        .Concat(DeniedTools.IsDefault ? [] : DeniedTools);
+}
 
 public sealed record SavedConfiguration(Guid Id, ConfigurationDraft Draft, DateTimeOffset SavedAt);
 
@@ -85,6 +121,9 @@ public interface IComparisonPreflight
 
     /// <summary>True when <paramref name="value"/> contains the configured credential and must not be persisted.</summary>
     bool ContainsCredential(string? value) => false;
+
+    /// <summary>The Configuration options this runtime offers, each marked with how it is enforced.</summary>
+    ImmutableArray<ConfigurationControl> DescribeControls();
 }
 
 public class ComparisonBlockedException(string message) : InvalidOperationException(message);
@@ -222,7 +261,7 @@ public sealed record ExecutionRequest(
     Configuration Configuration, string? RepositoryPath = null, string? BaselineIdentity = null, string? AgentEnvironment = null,
     string? PreparedState = null, IProgress<ExecutionEvent>? Events = null);
 
-public enum RunEventKind { Started, Stage, ToolStarted, ToolCompleted, ToolFailed, Session, Evaluating, Ended }
+public enum RunEventKind { Started, Stage, ToolStarted, ToolCompleted, ToolFailed, Session, Evaluating, Ended, PermissionDenied }
 
 /// <summary>
 /// An execution event an executor reports while a Run is active. <paramref name="Name"/> is an identifier such as a stage,

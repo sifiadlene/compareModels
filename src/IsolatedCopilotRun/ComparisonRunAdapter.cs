@@ -5,6 +5,14 @@ using Microsoft.Copilot;
 
 namespace IsolatedCopilotRun;
 
+/// <summary>The submitted agent turn of a verified session; the seam that maps a turn to its Run outcome.</summary>
+internal interface IAgentTurn
+{
+    Task<AssistantMessageEvent?> SendAndWaitAsync(string prompt, TimeSpan timeout, CancellationToken cancellationToken);
+    Task<IReadOnlyList<SessionEvent>> GetEventsAsync(CancellationToken cancellationToken);
+    Task<bool> AbortAsync(CancellationToken cancellationToken);
+}
+
 public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunExecutor, IRunEvaluator
 {
     public ExecutionResult? RecoverTelemetry(Guid runId) => SdkUsageEvidence.ReadComparisonJournal(
@@ -19,6 +27,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
         string? candidateIdentity = null;
         string? captureFailure = null;
         bool executorLost = false;
+        string? response = null;
         // Cancelled with the Run or at its deadline, so no further host tool call reaches the executor.
         using var toolStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         try
@@ -35,7 +44,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
                 {
                     usage = collected;
                     collected.Events = request.Events;
-                    agent = await SubmitAsync(session, guard, request, toolStop, cancellationToken);
+                    (agent, response) = await SubmitAsync(new SessionTurn(session), guard, request, toolStop, cancellationToken);
                 },
                 cancellationToken, async (executor, evidence, token) =>
                 {
@@ -69,7 +78,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
                     {
                         captureFailure = $"Candidate capture or diff is unavailable ({exception.GetType().Name}).";
                     }
-                }, runTimeout: request.Timeout, events: request.Events, toolStop: toolStop.Token);
+                }, runTimeout: request.Timeout, events: request.Events, toolStop: toolStop.Token, configuration: request.Configuration);
             if (agent is null)
             {
                 throw new RunInfrastructureException("The approved Run did not reach submission.", CleanupStatus.Verified);
@@ -77,7 +86,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
             return WithTelemetry(agent) with
             {
                 Cleanup = CleanupStatus.Verified,
-                Artifacts = artifacts,
+                Artifacts = RetainResponse(artifacts, response, preflight.ContainsCredential),
                 CandidateIdentity = candidateIdentity,
                 CandidateArchive = archive,
                 Diagnostic = Join(agent.Diagnostic, captureFailure is not null && agent.Outcome == RunOutcome.TimedOut && executorLost
@@ -126,7 +135,24 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
         }
     }
 
-    private static async Task<ExecutionResult> SubmitAsync(CopilotSession session, InferenceGuard guard,
+    internal const int MaxTranscriptCharacters = 64 * 1024;
+
+    /// <summary>
+    /// Keeps the agent's final response as the Run transcript beside the captured patch. The text is evidence only and is
+    /// never applied to the project; a response that contains the credential is withheld, and a long one is truncated.
+    /// </summary>
+    internal static RunArtifacts? RetainResponse(RunArtifacts? artifacts, string? response, Func<string?, bool> containsCredential)
+    {
+        if (response is null)
+        {
+            return artifacts;
+        }
+        string transcript = containsCredential(response) ? "[Agent response withheld: it contained a credential.]"
+            : response.Length > MaxTranscriptCharacters ? response[..MaxTranscriptCharacters] + "[truncated]" : response;
+        return (artifacts ?? new()) with { Transcript = transcript };
+    }
+
+    internal static async Task<(ExecutionResult Result, string? Response)> SubmitAsync(IAgentTurn session, InferenceGuard guard,
         ExecutionRequest request, CancellationTokenSource toolStop, CancellationToken cancellationToken)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -150,11 +176,12 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
             string abort = await AbortAsync(session);
             var outcome = cancellationToken.IsCancellationRequested ? RunOutcome.Cancelled
                 : deadline.IsCancellationRequested || exception is TimeoutException ? RunOutcome.TimedOut : RunOutcome.Error;
-            return new(outcome, Timing: timing, Diagnostic: $"Agent attempt ended ({exception.GetType().Name}); abort {abort}.");
+            return (new(outcome, Timing: timing, Diagnostic: $"Agent attempt ended ({exception.GetType().Name}); abort {abort}."), null);
         }
         finally
         {
             guard.AllowInference(false);
+            toolStop.Cancel();
         }
         var elapsed = new RunTiming(AgentElapsed: Stopwatch.GetElapsedTime(started));
         using var audit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -162,37 +189,49 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
         try
         {
             var events = await session.GetEventsAsync(audit.Token);
-            var tools = SdkRuntimeGate.ToolNames;
+            var tools = request.Configuration.Tools;
             if (guard.AdmittedInference && reply is not null
                 && SdkSlugifyRun.ObserveTurn(events, reply, request.Prompt, request.Configuration.Strategy.ModelId!, tools, [])
                     is { Terminal: true, ModelMismatch: false }
                 && SdkSlugifyRun.CountProviderHostedTools(events) == 0 && SdkSlugifyRun.CountNonHostToolRequests(events, tools) == 0)
             {
-                return new(RunOutcome.Finished, Timing: elapsed);
+                return (new(RunOutcome.Finished, Timing: elapsed), reply.Data.Content);
             }
-            return new(RunOutcome.Error, Timing: elapsed, Diagnostic: "The terminal response or tool and model restrictions were not verified.");
+            return (new(RunOutcome.Error, Timing: elapsed, Diagnostic: "The terminal response or tool and model restrictions were not verified."),
+                null);
         }
         catch (Exception exception) when (exception is OperationCanceledException || ComparisonPreflight.IsInfrastructure(exception))
         {
-            return new(cancellationToken.IsCancellationRequested ? RunOutcome.Cancelled : RunOutcome.Error,
-                Timing: elapsed, Diagnostic: "The agent turn could not be audited.");
+            return (new(cancellationToken.IsCancellationRequested ? RunOutcome.Cancelled : RunOutcome.Error,
+                Timing: elapsed, Diagnostic: "The agent turn could not be audited."), null);
         }
     }
 
-    private static async Task<string> AbortAsync(CopilotSession session)
+    private static async Task<string> AbortAsync(IAgentTurn session)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         try
         {
-#pragma warning disable MCPSDK001
-            return (await session.Rpc.AbortAsync(cancellationToken: timeout.Token).WaitAsync(timeout.Token)).Success
-                ? "acknowledged" : "rejected";
-#pragma warning restore MCPSDK001
+            return await session.AbortAsync(timeout.Token).WaitAsync(timeout.Token) ? "acknowledged" : "rejected";
         }
         catch (Exception exception) when (exception is OperationCanceledException || ComparisonPreflight.IsInfrastructure(exception))
         {
             return "unverified";
         }
+    }
+
+    private sealed class SessionTurn(CopilotSession session) : IAgentTurn
+    {
+        public Task<AssistantMessageEvent?> SendAndWaitAsync(string prompt, TimeSpan timeout, CancellationToken cancellationToken) =>
+            session.SendAndWaitAsync(prompt, timeout, cancellationToken);
+
+        public async Task<IReadOnlyList<SessionEvent>> GetEventsAsync(CancellationToken cancellationToken) =>
+            [.. await session.GetEventsAsync(cancellationToken)];
+
+#pragma warning disable MCPSDK001
+        public async Task<bool> AbortAsync(CancellationToken cancellationToken) =>
+            (await session.Rpc.AbortAsync(cancellationToken: cancellationToken)).Success;
+#pragma warning restore MCPSDK001
     }
 
     private static string? Join(string? first, string? second) => first is null ? second : second is null ? first : $"{first} {second}";

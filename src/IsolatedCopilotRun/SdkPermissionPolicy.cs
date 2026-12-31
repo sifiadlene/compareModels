@@ -1,3 +1,4 @@
+using ComparisonCore;
 using Microsoft.Copilot;
 
 namespace IsolatedCopilotRun;
@@ -6,12 +7,29 @@ internal static class SdkPermissionPolicy
 {
 #pragma warning disable MCPSDK001 // Canonical SDK paths are required for fail-closed authorization.
     internal static (bool Approved, string Kind, string Reason) Decide(
-        PermissionRequest request, bool requiresHumanApproval)
+        PermissionRequest request, bool requiresHumanApproval,
+        Configuration? configuration = null, CancellationToken stop = default)
     {
         string kind = GetKind(request);
         if (requiresHumanApproval)
         {
             return (false, kind, "human approval required");
+        }
+        if (stop.IsCancellationRequested)
+        {
+            return (false, kind, "Run has ended");
+        }
+        if (configuration is not null)
+        {
+            if (request is not PermissionRequestCustomTool { ToolName: { } tool, SkipPermission: not true }
+                || !configuration.Tools.Contains(tool))
+            {
+                return (false, kind, "request is not for a configured host-owned tool");
+            }
+            if (!configuration.DeniedTools.IsDefault && configuration.DeniedTools.Contains(tool))
+            {
+                return (false, kind, "tool permission denied by the Configuration");
+            }
         }
 
         return request switch
