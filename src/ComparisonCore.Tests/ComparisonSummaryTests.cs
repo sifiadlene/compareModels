@@ -76,7 +76,7 @@ public sealed class ComparisonSummaryTests : IDisposable
         Assert.Contains("Runtime usage (units-a): 2/4 terminal measured (1 Finished, 1 Error); min 0, median 1, max 2; 1 partial", summary);
         Assert.Contains("Runtime usage (units-b): 1/4 terminal measured (1 TimedOut); min 8, median 8, max 8; 0 partial, 1 completeness unknown", summary);
         Assert.Contains("Setup duration: not available", summary);
-        Assert.Contains("Evaluation duration: not available", summary);
+        Assert.Contains("Evaluation duration: not available (0/4 terminal measured)", summary);
         Assert.Contains("Estimated cost: not available (no verified pricing conversion)", summary);
     }
 
@@ -125,6 +125,39 @@ public sealed class ComparisonSummaryTests : IDisposable
     }
 
     [Fact]
+    public async Task EvaluationDurationIsMeasuredSeparatelyAndStaysUnavailableWhenEvaluationNeverRan()
+    {
+        var delay = TimeSpan.FromMilliseconds(40);
+        int attempt = 0;
+        using (var workflow = new ComparisonWorkflow(_history, new Executor(_ => ++attempt switch
+            {
+                1 => new(RunOutcome.Finished, Artifacts: new("pass"), Timing: new(TimeSpan.FromSeconds(3))),
+                2 => new(RunOutcome.Finished, Artifacts: new("infrastructure")),
+                _ => new(RunOutcome.TimedOut, Timing: new(TimeSpan.FromSeconds(5)))
+            }), new Evaluator(delay)))
+        {
+            var created = workflow.CreateComparison([NewTask("alpha")], [Config("editor", ["edit"])], repetitions: 3);
+            await workflow.ExecuteAsync(created.Id, created.PlannedRunCount);
+        }
+
+        using var reopened = new ComparisonWorkflow(_history, new Executor(_ => throw new InvalidOperationException()),
+            new Evaluator());
+        var comparison = Assert.Single(reopened.GetComparisons());
+        var runs = reopened.GetRuns(comparison.Id).OrderBy(run => run.Sequence).ToArray();
+
+        Assert.Equal(TimeSpan.FromSeconds(3), runs[0].Timing?.AgentElapsed);
+        Assert.True(runs[0].Timing?.EvaluationElapsed >= delay);
+        Assert.Null(runs[1].Timing?.AgentElapsed);
+        Assert.True(runs[1].Timing?.EvaluationElapsed >= delay);
+        Assert.NotNull(runs[1].Evaluation?.Diagnostic);
+        Assert.Equal(TimeSpan.FromSeconds(5), runs[2].Timing?.AgentElapsed);
+        Assert.Null(runs[2].Timing?.EvaluationElapsed);
+        Assert.Contains("Evaluation duration: Not available", RunTelemetryPresentation.Describe(runs[2]));
+        Assert.DoesNotContain("Evaluation duration: Not available", RunTelemetryPresentation.Describe(runs[0]));
+        Assert.Contains("Evaluation duration: 2/3 terminal measured (2 Finished); min ", Summarize(reopened, comparison));
+    }
+
+    [Fact]
     public void SummaryKeepsAllGroupsAtTheThousandRunCapWithoutPoolingTasksOrConfigurations()
     {
         using var workflow = new ComparisonWorkflow(_history, new Executor(_ => throw new InvalidOperationException()),
@@ -160,10 +193,15 @@ public sealed class ComparisonSummaryTests : IDisposable
             Task.FromResult(execute(request));
     }
 
-    private sealed class Evaluator : IRunEvaluator
+    private sealed class Evaluator(TimeSpan delay = default) : IRunEvaluator
     {
-        public Task<IReadOnlyList<CommandReport>> EvaluateAsync(EvaluationRequest request, CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyList<CommandReport>>([new("check", request.CodePatch == "fail" ? 1 : 0)]);
+        public async Task<IReadOnlyList<CommandReport>> EvaluateAsync(EvaluationRequest request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(delay, cancellationToken);
+            return request.CodePatch == "infrastructure"
+                ? throw new RunInfrastructureException("Evaluation host failed.")
+                : [new("check", request.CodePatch == "fail" ? 1 : 0)];
+        }
     }
 
     public void Dispose() => Directory.Delete(_history, recursive: true);

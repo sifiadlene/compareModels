@@ -54,11 +54,11 @@ public static class ComparisonSummary
 
     private static void AppendTelemetry(StringBuilder text, Run[] terminal)
     {
-        text.Append("\nSetup duration: not available");
+        text.Append("\nSetup duration: not available (setup runs once in preflight and is not recorded)");
         Timing("Agent elapsed", run => run.Timing?.AgentElapsed);
         Timing("API duration (reported calls only)", run => run.Timing?.ApiDuration);
         Timing("First-token latency (one reported call)", run => run.Timing?.FirstTokenLatency);
-        text.Append("\nEvaluation duration: not available");
+        Timing("Evaluation duration", run => run.Timing?.EvaluationElapsed);
 
         Tokens("Total tokens (input + output)", usage => usage?.TotalTokens);
         Tokens("Input tokens", usage => usage?.InputTokens);

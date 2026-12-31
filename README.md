@@ -109,7 +109,12 @@ Configurations, and repetitions and shows the same approval dialog; nothing
 is resumed. If the app exits while it owns MXC roles, the next check releases
 only the containers and agent sessions recorded for that exited process and
 records them under `active-mxc-roles\recovered`; a leftover whose roles were
-never identified still blocks new Runs until it is inspected. History lists
+never identified still blocks new Runs until it is inspected. Selecting a
+saved Comparison first shows a summary for each Task and Configuration
+pair: terminal outcomes, Correctness over Runs with a verdict, and timing,
+token, and usage distributions that each state their denominator and which
+outcomes they include. Missing measurements stay unavailable rather than
+zero, and no combined winner score is shown. History lists
 every event of the Run chosen under "Inspect Run", loaded on demand. Select
 a terminal Run to add, edit, or clear its optional human review separately
 from the automated results.

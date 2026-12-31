@@ -807,11 +807,16 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
                     _history.Save(run);
                 }
                 events.Add(RunEventKind.Evaluating);
+                var evaluation = System.Diagnostics.Stopwatch.StartNew();
                 try
                 {
                     var reports = await evaluator.EvaluateAsync(
                         new(run.Id, task, patch, execution.CandidateIdentity, execution.CandidateArchive), token);
-                    run = run with { Evaluation = EvaluationResult.FromReports(task.Checks, reports), Cleanup = priorCleanup };
+                    run = run with
+                    {
+                        Evaluation = EvaluationResult.FromReports(task.Checks, reports), Cleanup = priorCleanup,
+                        Timing = (run.Timing ?? new()) with { EvaluationElapsed = evaluation.Elapsed }
+                    };
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
@@ -821,7 +826,11 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
                 }
                 catch (RunInfrastructureException exception)
                 {
-                    run = run with { Evaluation = new([], exception.Message), Cleanup = exception.Cleanup ?? priorCleanup };
+                    run = run with
+                    {
+                        Evaluation = new([], exception.Message), Cleanup = exception.Cleanup ?? priorCleanup,
+                        Timing = (run.Timing ?? new()) with { EvaluationElapsed = evaluation.Elapsed }
+                    };
                 }
             }
             token.ThrowIfCancellationRequested();
