@@ -50,10 +50,12 @@ winapp run .\src\WslContainerFeasibility.WinUI\WslContainerFeasibility.WinUI.csp
 Select **Check prerequisites**, then **Run fixture**. The run repeats the
 prerequisite check even if it was not selected separately. Under **Protected
 Evaluation**, select **Correct**, **Incorrect**, or **Tampered** and choose
-**Evaluate sample**. The correct sample should pass; the other two should
-fail. The interface shows the check's outcome and exit status, bounded standard
-output and error, the separate time limit and elapsed time, and paths to the
-saved evidence and available project archive. Output can include untrusted
+**Evaluate sample**. The correct sample should pass and the other two should
+fail the check. The tampered sample also fails archive capture, so its
+terminal outcome is `InfrastructureFailure`. The interface shows the result
+and check exit status, bounded standard output and error, the separate time
+limit and elapsed time, and paths to the saved evidence and available project
+archive. Output can include untrusted
 sample text and is not itself the authoritative result.
 
 ## Isolated Copilot Run
@@ -68,11 +70,12 @@ pinned Microsoft Copilot SDK 2.0.16 runtime 1.0.129 and builds digest-pinned
 Debian images with `wslc build`; Docker Desktop is not required.
 
 The agent and executor are separate MXC WSLc workloads. The agent holds the
-connection token and any Copilot token, and has no direct egress: it reaches
-the network only through an app-owned allowlist proxy that accepts IPv4
-endpoints and refuses hostnames. The SDK reaches its runtime through a stdio
-relay, with no port mapping. The executor has egress, ingress, and host
-loopback denied, receives no token or agent runtime, and has no host mount:
+connection token and any Copilot token, and has no direct egress. The
+credential-free proxy probe uses an IPv4 endpoint; authenticated agent
+egress allows only the pinned service hostnames listed below. The SDK reaches
+its runtime through a stdio relay, with no port mapping. The executor has
+egress, ingress, and host loopback denied, receives no token or agent runtime,
+and has no host mount:
 its `/workspace` is seeded and captured as tar. SDK 2 host-owned tools
 dispatch commands and file operations to the executor as UID/GID 1000 with no
 workload capabilities and `no_new_privs`. Protected Evaluation runs in a
@@ -126,7 +129,8 @@ Model-layer requests (catalog and inference) are routed through the SDK to a
 host-side inference guard. It forwards a request only to the API host over
 HTTPS on 443, and only when every tool it offers is one of the six host-owned
 function tools. A request offering provider-hosted web search, MCP, or any
-other tool, and any WebSocket request, is refused and fails the attempt.
+other tool is refused and fails the attempt. WebSocket connections are also
+refused, but the attempt may continue over inspected HTTPS.
 `inferenceRequests` lists each request by method, host, path, interaction type,
 offered tool names and decision; headers and bodies are not recorded.
 
@@ -180,16 +184,17 @@ finally {
 }
 ```
 
-The harness discovers available model strategies without substitution and
-requires both the synthetic gate and live preflight to pass. Type `RUN` only
-at the subsequent billable-work confirmation. One Run can make multiple
+The live command checks isolation and exact model admission in its own
+invocation. Run `sdk-gate` and `sdk-preflight` separately to inspect their
+evidence without inference. Enter the exact displayed `RUN <run-id>` only
+to approve the billable attempt. One Run can make multiple
 model calls; its timeout is not a monetary cap. Use Ctrl+C to cancel. No Run
 is retried automatically and no changes are published.
 
 Task definitions under `src/IsolatedCopilotRun/tasks` contain the prompt,
-starting workspace, trusted checks, package list, network policy (`blocked`
-or explicitly `unrestricted`), and timeout for the fixed bundled `slugify`
-Task. No custom task path is accepted by the live command. Linux tools are
+starting workspace, trusted checks, package list, network policy, and timeout
+for the fixed bundled `slugify` Task. The live command accepts only that Task
+with `blocked` networking and no custom Task path. Linux tools are
 installed at image build time through the Task's package list, never on Run
 startup. Package repositories can change, so the manifest records built image
 IDs and tar hashes as well as pinned SDK/runtime/WSL versions.
@@ -215,6 +220,7 @@ dotnet test
 Pop-Location
 ```
 
+The full suite also needs the [non-root image digest inputs](#windows-integration-and-privileged-mode-limitation).
 The tests exercise the real native API, negative and unverified boundary
 checks, cancellation and timeout, and preservation of a control container in
 another session. Descendant-stop tests mount only a synthetic temporary
@@ -237,7 +243,8 @@ dotnet test .\src\WslContainerFeasibility.Tests\WslContainerFeasibility.Tests.cs
 ```
 
 `correct` is expected to pass; `incorrect` and `tampered` are expected to fail
-the protected check and return a nonzero process exit. `tampered` replaces the
+the protected check and return a nonzero process exit. The `tampered` sample
+also has a capture failure, as noted below. `tampered` replaces the
 workspace check and report, attempts direct, symlink, parent-directory and
 parent-output writes, and emits a forged pass. The result is the separately
 provisioned, root-owned check's exit status, not the workspace check, report,
@@ -295,7 +302,7 @@ the observed image ID was
 | Isolation and unsafe controls | The host-file, synthetic credential and network controls passed. Root, an incomplete capability drop, a writable authoritative check, and an unavailable post-check verification were rejected; effective privileged mode was verified as false. |
 | Distinct outcomes | A missing check was `Unrunnable`; a subject exiting 126 produced an executed failed check; a simulated project-capture failure was `InfrastructureFailure`. Timeout and cancellation were recorded separately. |
 | Termination and retention | The timeout and cancellation tests observed a descendant before stopping and its absence or zombie state afterward. Evidence and project archives remained accessible after cleanup, and a container in another session remained usable. |
-| Desktop flow | The existing fixture completed; the correct sample passed and the incorrect and tampered samples failed in fresh containers. The interface displayed check output, timing, and retained paths; cancellation and closing an active Evaluation saved cancelled evidence after cleanup. |
+| Desktop flow | The existing fixture completed; the correct sample passed and the incorrect and tampered samples failed the check in fresh containers. The interface displayed check output, timing, and retained paths; cancellation and closing an active Evaluation saved cancelled evidence after cleanup. |
 
 These are observations of the fixed fixture on that environment, not a
 general security certification. The per-run JSON and project archive provide
