@@ -25,13 +25,18 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
         var paths = new RunPaths(Path.Combine(runsRoot, $"comparison-{runId:N}"));
         foreach (string directory in new[] { runsRoot, paths.Root, paths.Evidence })
         {
-            if (!Directory.Exists(directory))
+            FileAttributes attributes;
+            try
+            {
+                attributes = File.GetAttributes(directory);
+            }
+            catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
             {
                 return;
             }
-            if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
             {
-                throw new IOException("Local evidence deletion refused a redirected Run directory.");
+                throw new IOException("Local evidence deletion requires a regular Run directory.");
             }
         }
         Directory.Delete(paths.Evidence, recursive: true);

@@ -180,6 +180,39 @@ public sealed class RunEvidenceExportTests : IDisposable
     }
 
     [Fact]
+    public void VersionOneQuarantineMigratesWithoutDiscardingExistingRows()
+    {
+        using (var workflow = Open())
+        {
+            Create(workflow);
+        }
+        UpdateHistory("""
+            ALTER TABLE quarantined_history DROP COLUMN sequence;
+            INSERT INTO quarantined_history VALUES ('runs', 'previous-record', NULL, '{');
+            PRAGMA user_version = 1;
+            """);
+        using var reopened = Open();
+        Assert.Single(reopened.GetComparisons());
+        Assert.Equal(1, reopened.QuarantinedHistoryRows);
+    }
+
+    [Fact]
+    public async Task InaccessibleArtifactLocationDoesNotDropPendingDeletion()
+    {
+        using var workflow = Open();
+        var comparison = Create(workflow);
+        await workflow.ExecuteAsync(comparison.Id, 1);
+        string artifacts = Path.Combine(_root, "history", "artifacts");
+        string moved = artifacts + "-saved";
+        Directory.Move(artifacts, moved);
+        File.WriteAllText(artifacts, "not a directory");
+
+        Assert.Throws<IOException>(() => workflow.DeleteComparison(comparison.Id));
+        Assert.True(workflow.HasPendingArtifactDeletions);
+        Assert.Equal("not a directory", File.ReadAllText(artifacts));
+    }
+
+    [Fact]
     public async Task CorruptPatchIsUnavailableWithoutHidingOtherEvidence()
     {
         const string secret = "runtime-only-credential";
@@ -208,6 +241,7 @@ public sealed class RunEvidenceExportTests : IDisposable
     public async Task CorruptRowsAreQuarantinedWithoutLosingUnrelatedHistory()
     {
         Guid valid;
+        Guid validRun;
         Guid invalid;
         Guid invalidDraft;
         using (var workflow = Open())
@@ -217,6 +251,7 @@ public sealed class RunEvidenceExportTests : IDisposable
             valid = Create(workflow).Id;
             await workflow.ExecuteAsync(invalid, 1);
             await workflow.ExecuteAsync(valid, 1);
+            validRun = Assert.Single(workflow.GetRuns(valid)).Id;
         }
         using (var connection = Connect())
         using (var command = connection.CreateCommand())
@@ -236,9 +271,115 @@ public sealed class RunEvidenceExportTests : IDisposable
         {
             using var workflow = Open();
             Assert.Equal(valid, Assert.Single(workflow.GetComparisons()).Id);
-            Assert.Equal(RunOutcome.Interrupted, Assert.Single(workflow.GetRuns(valid)).Outcome);
+            var recovered = Assert.Single(workflow.GetRuns(valid));
+            Assert.Equal(RunOutcome.Interrupted, recovered.Outcome);
+            Assert.Equal(validRun, recovered.Id);
+            Assert.Contains("unreadable", recovered.Diagnostic);
             Assert.Equal(4, workflow.QuarantinedHistoryRows);
         }
+    }
+
+    [Theory]
+    [InlineData("json_set(payload, '$.Sequence', 500)")]
+    [InlineData("json_set(payload, '$.Evaluation', json('{}'))")]
+    [InlineData("json_set(payload, '$.Evaluation', json('{\"Commands\":null}'))")]
+    [InlineData("json_set(payload, '$.Evaluation', json('{\"Commands\":[null]}'))")]
+    [InlineData("json_set(payload, '$.Evaluation', json('{\"Commands\":[{}]}'))")]
+    [InlineData("json_set(payload, '$.Evaluation', json('{\"Commands\":[{\"Tests\":null}]}'))")]
+    [InlineData("json_set(payload, '$.Evaluation', json('{\"Commands\":[{\"Tests\":[null]}]}'))")]
+    public async Task UnreadableRunKeepsItsOriginalSlotAndOwnedEvidence(string expression)
+    {
+        Guid comparisonId;
+        Guid runId;
+        using (var workflow = Open(new(new(RunOutcome.Finished, Artifacts: new("kept patch")))))
+        {
+            comparisonId = Create(workflow).Id;
+            await workflow.ExecuteAsync(comparisonId, 1);
+            runId = Assert.Single(workflow.GetRuns(comparisonId)).Id;
+        }
+        UpdateHistory($"UPDATE runs SET payload = {expression}");
+        using var reopened = Open();
+        var run = Assert.Single(reopened.GetRuns(comparisonId));
+        Assert.Equal((runId, 0), (run.Id, run.Sequence));
+        Assert.Contains("unreadable", run.Diagnostic);
+        Assert.Equal("kept patch", reopened.GetArtifacts(runId).CodePatch);
+    }
+
+    [Fact]
+    public void MissingTaskLimitsAndNullChecksAreQuarantined()
+    {
+        Guid invalid;
+        using (var workflow = Open())
+        {
+            invalid = Create(workflow).Id;
+        }
+        string id = Guid.NewGuid().ToString("N");
+        UpdateHistory($$$"""
+                UPDATE comparisons SET payload = json_set(payload, '$.Tasks[0].Checks', json('[null]')) WHERE id = '{{{invalid:N}}}';
+                INSERT INTO tasks VALUES ('{{{id}}}', '{"Id":"{{{id}}}","Draft":{},"Preparation":{}}');
+                """);
+        using var reopened = Open();
+        Assert.Empty(reopened.GetComparisons());
+        Assert.Empty(reopened.GetSavedTasks());
+        Assert.Equal(2, reopened.QuarantinedHistoryRows);
+    }
+
+    [Fact]
+    public async Task DeletionSkipsUnsafeQuarantinedIdsAndContinuesAfterAnIoFailure()
+    {
+        Guid comparisonId;
+        var executor = new Executor();
+        Guid[] ids;
+        using (var workflow = Open(executor))
+        {
+            comparisonId = Create(workflow, 3).Id;
+            await workflow.ExecuteAsync(comparisonId, 3);
+            ids = [.. workflow.GetRuns(comparisonId).Select(run => run.Id).Order()];
+        }
+        UpdateHistory($"UPDATE runs SET id = '../unrelated' WHERE id = '{ids[2]:N}'");
+        var attempted = new List<Guid>();
+        executor.OnDelete = id =>
+        {
+            attempted.Add(id);
+            if (attempted.Count == 1)
+            {
+                throw new IOException("Simulated access error.");
+            }
+        };
+        using (var workflow = Open(executor))
+        {
+            Assert.Throws<IOException>(() => workflow.DeleteComparison(comparisonId));
+            Assert.True(workflow.HasPendingArtifactDeletions);
+            Assert.Equal(2, attempted.Intersect(ids.Take(2)).Count());
+        }
+        Guid failed = attempted[0];
+        attempted.Clear();
+        executor.OnDelete = attempted.Add;
+        using var reopened = Open(executor);
+        Assert.False(reopened.HasPendingArtifactDeletions);
+        Assert.Equal(failed, Assert.Single(attempted));
+    }
+
+    [Fact]
+    public async Task RedactingRunDataDoesNotRewriteGeneratedArchiveReferences()
+    {
+        using var workflow = Open(new(new(RunOutcome.Finished, Artifacts: new("content runs"))));
+        var comparison = Create(workflow);
+        await workflow.ExecuteAsync(comparison.Id, 1);
+        string destination = Path.Combine(_root, "references.zip");
+        Assert.True(workflow.ExportRunEvidence(comparison.Id, destination, ["runs", "change.patch"]));
+        using var archive = ZipFile.OpenRead(destination);
+        using var json = ReadResults(archive);
+        var row = Assert.Single(json.RootElement.GetProperty("runs").EnumerateArray());
+        Assert.Equal("content [REDACTED]", ReadEntry(archive, row.GetProperty("patch").GetString()!));
+    }
+
+    private void UpdateHistory(string sql)
+    {
+        using var connection = Connect();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
     }
     [Fact]
     public async Task CancellationWhileWritingLeavesNoPublishedOrTemporaryFile()

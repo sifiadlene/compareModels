@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -7,7 +8,7 @@ namespace ComparisonCore;
 
 internal sealed class ComparisonHistory : IDisposable
 {
-    private const int SchemaVersion = 1;
+    private const int SchemaVersion = 2;
     private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
     private readonly string _connectionString;
     private readonly string _artifacts;
@@ -33,7 +34,8 @@ internal sealed class ComparisonHistory : IDisposable
             using var transaction = connection.BeginTransaction();
             using var version = Command(connection, "PRAGMA user_version", []);
             version.Transaction = transaction;
-            if ((long)version.ExecuteScalar()! > SchemaVersion)
+            long storedVersion = (long)version.ExecuteScalar()!;
+            if (storedVersion > SchemaVersion)
             {
                 throw new NotSupportedException("Local history was written by a newer version of the app.");
             }
@@ -53,24 +55,31 @@ internal sealed class ComparisonHistory : IDisposable
                 );
                 CREATE TABLE IF NOT EXISTS quarantined_history (
                     source TEXT NOT NULL, id TEXT NOT NULL, comparison TEXT, payload TEXT NOT NULL,
+                    sequence INTEGER,
                     PRIMARY KEY(source, id)
                 );
                 CREATE TABLE IF NOT EXISTS pending_artifact_deletions (
                     id TEXT PRIMARY KEY
                 );
                 """);
-            Quarantine<Comparison>(transaction, "comparisons", "NULL", (id, _, row) =>
+            if (storedVersion == 1)
+            {
+                Execute(transaction, "ALTER TABLE quarantined_history ADD COLUMN sequence INTEGER");
+            }
+            Quarantine<Comparison>(transaction, "comparisons", (id, _, _, row) =>
                 Key(row.Id) == id && !row.Tasks.IsDefaultOrEmpty && !row.Configurations.IsDefaultOrEmpty &&
                 row.Repetitions > 0 && (long)row.Tasks.Length * row.Configurations.Length * row.Repetitions <= ComparisonWorkflow.MaxPlannedRuns &&
-                row.Tasks.All(task => task is not null && !task.Checks.IsDefault) &&
+                row.Tasks.All(task => task is not null && !task.Checks.IsDefault && task.Checks.All(check => check is not null)) &&
                 row.Configurations.All(config => config is not null && config.Strategy is not null && Enum.IsDefined(config.Strategy.Kind)));
-            Quarantine<Run>(transaction, "runs", "comparison", (id, owner, row) =>
-                Key(row.Id) == id && Key(row.ComparisonId) == owner && Enum.IsDefined(row.Outcome) &&
+            Quarantine<Run>(transaction, "runs", (id, owner, sequence, row) =>
+                Key(row.Id) == id && Key(row.ComparisonId) == owner && row.Sequence == sequence && Enum.IsDefined(row.Outcome) &&
                 (row.AgentOutcome is null || Enum.IsDefined(row.AgentOutcome.Value)) &&
-                (row.Cleanup is null || Enum.IsDefined(row.Cleanup.Value)));
-            Quarantine<SavedTask>(transaction, "tasks", "NULL", (id, _, row) =>
-                Key(row.Id) == id && row.Draft is not null && row.Preparation is not null && Enum.IsDefined(row.Preparation.Status));
-            Quarantine<SavedConfiguration>(transaction, "configurations", "NULL", (id, _, row) =>
+                (row.Cleanup is null || Enum.IsDefined(row.Cleanup.Value)) &&
+                (row.Evaluation is null || (!row.Evaluation.Commands.IsDefault && row.Evaluation.Commands.All(command =>
+                    command is not null && !command.Tests.IsDefault && command.Tests.All(test => test is not null)))));
+            Quarantine<SavedTask>(transaction, "tasks", (id, _, _, row) =>
+                Key(row.Id) == id && row.Draft?.Limits is not null && row.Preparation is not null && Enum.IsDefined(row.Preparation.Status));
+            Quarantine<SavedConfiguration>(transaction, "configurations", (id, _, _, row) =>
                 Key(row.Id) == id && row.Draft?.Strategy is { } strategy && Enum.IsDefined(strategy.Kind));
             Execute(transaction, """
                 UPDATE runs SET payload = json_set(payload, '$.Outcome', $interrupted)
@@ -86,11 +95,13 @@ internal sealed class ComparisonHistory : IDisposable
         }
     }
 
-    private static void Quarantine<T>(SqliteTransaction transaction, string table, string ownerColumn,
-        Func<string, string?, T, bool> valid)
+    private static void Quarantine<T>(SqliteTransaction transaction, string table,
+        Func<string, string?, long?, T, bool> valid)
     {
+        string ownerColumn = table == "runs" ? "comparison" : "NULL";
+        string sequenceColumn = table == "runs" ? "sequence" : "NULL";
         var corrupt = new List<string>();
-        using (var command = Command(transaction.Connection!, $"SELECT id, {ownerColumn}, payload FROM {table}", []))
+        using (var command = Command(transaction.Connection!, $"SELECT id, {ownerColumn}, payload, {sequenceColumn} FROM {table}", []))
         {
             command.Transaction = transaction;
             using var reader = command.ExecuteReader();
@@ -100,7 +111,8 @@ internal sealed class ComparisonHistory : IDisposable
                 try
                 {
                     if (JsonSerializer.Deserialize<T>(reader.GetString(2)) is { } row &&
-                        valid(id, reader.IsDBNull(1) ? null : reader.GetString(1), row))
+                        valid(id, reader.IsDBNull(1) ? null : reader.GetString(1),
+                            reader.IsDBNull(3) ? null : reader.GetInt64(3), row))
                     {
                         continue;
                     }
@@ -118,19 +130,37 @@ internal sealed class ComparisonHistory : IDisposable
             {
                 Execute(transaction, """
                         INSERT OR REPLACE INTO quarantined_history
-                        SELECT 'runs', id, comparison, payload FROM runs WHERE comparison = $id;
+                        SELECT 'runs', id, comparison, payload, sequence FROM runs WHERE comparison = $id;
                         DELETE FROM runs WHERE comparison = $id;
                         """, ("$id", id));
             }
             Execute(transaction, $"""
                     INSERT OR REPLACE INTO quarantined_history
-                    SELECT $source, id, {ownerColumn}, payload FROM {table} WHERE id = $id;
+                    SELECT $source, id, {ownerColumn}, payload, {sequenceColumn} FROM {table} WHERE id = $id;
                     DELETE FROM {table} WHERE id = $id;
                     """, ("$source", table), ("$id", id));
         }
     }
 
     public int QuarantinedRows => ReadScalar<int>("SELECT count(*) FROM quarantined_history");
+
+    public Dictionary<long, string> ReadQuarantinedRunSlots(Guid comparisonId)
+    {
+        var slots = new Dictionary<long, string>();
+        using var connection = new SqliteConnection(_connectionString);
+        using var command = Command(connection, """
+            SELECT sequence, id FROM quarantined_history
+            WHERE source = 'runs' AND comparison = $id AND sequence IS NOT NULL
+            ORDER BY rowid DESC
+            """, [("$id", Key(comparisonId))]);
+        connection.Open();
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            slots.TryAdd(reader.GetInt64(0), reader.GetString(1));
+        }
+        return slots;
+    }
 
     public bool HasPendingArtifactDeletions => ReadScalar<int>("SELECT count(*) FROM pending_artifact_deletions") != 0;
 
@@ -167,40 +197,54 @@ internal sealed class ComparisonHistory : IDisposable
                 ids.Add(reader.GetString(0));
             }
         }
+        ExceptionDispatchInfo? failure = null;
         foreach (string id in ids)
         {
-            if (!Guid.TryParseExact(id, "N", out Guid runId))
+            try
             {
-                throw new InvalidDataException("An invalid Run ID prevents safe artifact deletion.");
-            }
-            if (Directory.Exists(_artifacts))
-            {
-                RequireRegularDirectory(_artifacts);
-                string directory = Path.Combine(_artifacts, Key(runId));
-                if (Directory.Exists(directory))
+                if (Guid.TryParseExact(id, "N", out Guid runId) && id == Key(runId))
                 {
-                    RequireRegularDirectory(directory);
-                    foreach (string name in new[] { "change.patch", "change.patch.tmp", "transcript.txt", "transcript.txt.tmp", "events.jsonl" })
-                    {
-                        File.Delete(Path.Combine(directory, name));
-                    }
-                    if (!Directory.EnumerateFileSystemEntries(directory).Any())
-                    {
-                        Directory.Delete(directory);
-                    }
+                    DeleteLocalArtifacts(runId);
+                    deleteExternalEvidence(runId);
                 }
             }
-            deleteExternalEvidence(runId);
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                failure ??= ExceptionDispatchInfo.Capture(exception);
+                continue;
+            }
             using var command = Command(connection, "DELETE FROM pending_artifact_deletions WHERE id = $id", [("$id", id)]);
             command.ExecuteNonQuery();
         }
+        failure?.Throw();
     }
 
-    private static void RequireRegularDirectory(string path)
+    private void DeleteLocalArtifacts(Guid runId)
     {
-        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+        string directory = Path.Combine(_artifacts, Key(runId));
+        foreach (string path in new[] { _artifacts, directory })
         {
-            throw new IOException("Local evidence deletion refused a redirected artifact directory.");
+            FileAttributes attributes;
+            try
+            {
+                attributes = File.GetAttributes(path);
+            }
+            catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return;
+            }
+            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+            {
+                throw new IOException("Local evidence deletion requires a regular artifact directory.");
+            }
+        }
+        foreach (string name in new[] { "change.patch", "change.patch.tmp", "transcript.txt", "transcript.txt.tmp", "events.jsonl" })
+        {
+            File.Delete(Path.Combine(directory, name));
+        }
+        if (!Directory.EnumerateFileSystemEntries(directory).Any())
+        {
+            Directory.Delete(directory);
         }
     }
     public void Add(Comparison comparison) =>

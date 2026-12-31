@@ -14,6 +14,7 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
     private readonly Lock _runGate = new();
     private CancellationTokenSource? _currentRun;
     private const int MaxRunEvents = 5000;
+    private const string UnreadableRun = "The retained Run record was unreadable. Its outcome and measurements are unavailable.";
     private bool _disposed;
 
     public Comparison CreateComparison(IEnumerable<TaskDefinition> tasks, IEnumerable<Configuration> configurations, int repetitions = 3)
@@ -771,6 +772,7 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
                 foreach (var run in runs)
                 {
                     if (run is not { Outcome: RunOutcome.Interrupted, AgentOutcome: null, Usage: null, RuntimeUsage: null, Timing: null }
+                        || run.Diagnostic == UnreadableRun
                         || executor.RecoverTelemetry(run.Id) is not { } recovered)
                     {
                         continue;
@@ -797,13 +799,20 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
                 }
                 var recorded = runs.Select(run => run.Sequence).ToHashSet();
                 var plan = Schedule(comparison);
+                var quarantined = recorded.Count < plan.Count ? history.ReadQuarantinedRunSlots(comparison.Id) : null;
                 for (int sequence = 0; sequence < plan.Count; sequence++)
                 {
                     if (!recorded.Contains(sequence))
                     {
                         var (task, repetition, configuration) = plan[sequence];
-                        history.Add(NotStarted(comparison.Id, sequence, task, repetition, configuration, RunOutcome.Interrupted,
-                            "Not started: the app stopped before this Run. Start a fresh Comparison to run it."));
+                        bool unreadable = quarantined!.TryGetValue(sequence, out string? savedId);
+                        var recovered = NotStarted(comparison.Id, sequence, task, repetition, configuration, RunOutcome.Interrupted,
+                            unreadable ? UnreadableRun : "Not started: the app stopped before this Run. Start a fresh Comparison to run it.");
+                        if (Guid.TryParseExact(savedId, "N", out Guid runId) && savedId == runId.ToString("N"))
+                        {
+                            recovered = recovered with { Id = runId };
+                        }
+                        history.Add(recovered);
                     }
                 }
             }

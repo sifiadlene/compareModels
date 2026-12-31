@@ -70,16 +70,17 @@ public static class RunEvidenceExport
                         cancellationToken.ThrowIfCancellationRequested();
                         Run run = runs[i];
                         var entries = artifacts[i];
-                        JsonSerializer.Serialize(json, new
-                        {
-                            Run = run,
-                            UsageCompleteness = UsageOf(run),
-                            Correctness = run.Evaluation?.Correctness ?? Correctness.Unavailable,
-                            Events = workflow.GetEvents(run.Id),
-                            entries.Patch,
-                            entries.Transcript,
-                            entries.PatchRedacted
-                        }, options);
+                        json.WriteStartObject();
+                        json.WritePropertyName("run");
+                        JsonSerializer.Serialize(json, run, options);
+                        json.WriteString("usageCompleteness", UsageOf(run).ToString());
+                        json.WriteString("correctness", (run.Evaluation?.Correctness ?? Correctness.Unavailable).ToString());
+                        json.WritePropertyName("events");
+                        JsonSerializer.Serialize(json, workflow.GetEvents(run.Id), options);
+                        json.WriteString("patch", entries.Patch);
+                        json.WriteString("transcript", entries.Transcript);
+                        json.WriteBoolean("patchRedacted", entries.PatchRedacted);
+                        json.WriteEndObject();
                         json.Flush();
                         runsWritten?.Report(i + 1);
                     }

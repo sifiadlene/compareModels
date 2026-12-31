@@ -737,12 +737,21 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception exception)
         {
+            string detail = "";
             if (!export && !_closeRequested)
             {
-                RefreshHistory();
+                try
+                {
+                    RefreshHistory();
+                    detail = HistoryStatus.Text;
+                }
+                catch (Exception refreshError)
+                {
+                    detail = $"History could not be refreshed ({refreshError.GetType().Name}).";
+                }
             }
             HistoryStatus.Text = $"Could not finish {(export ? "exporting evidence" : "deleting history")} ({exception.GetType().Name}). "
-                + (export ? "" : HistoryStatus.Text);
+                + detail;
         }
         finally
         {

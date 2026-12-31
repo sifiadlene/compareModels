@@ -10,6 +10,25 @@ public sealed class ComparisonRunAdapterTests
     private const string Model = "test-model";
 
     [Fact]
+    public void DeletingRetainedEvidenceReportsAnInvalidRunDirectory()
+    {
+        string root = Directory.CreateTempSubdirectory("comparison-runtime-evidence-").FullName;
+        try
+        {
+            Guid runId = Guid.NewGuid();
+            string runDirectory = Path.Combine(root, $"comparison-{runId:N}");
+            File.WriteAllText(runDirectory, "unrelated");
+
+            Assert.Throws<IOException>(() => ComparisonRunAdapter.DeleteRetainedEvidence(root, runId));
+            Assert.Equal("unrelated", File.ReadAllText(runDirectory));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void DeletingRetainedEvidenceLeavesWorkAndOtherRunsUntouched()
     {
         string root = Directory.CreateTempSubdirectory("comparison-runtime-evidence-").FullName;
