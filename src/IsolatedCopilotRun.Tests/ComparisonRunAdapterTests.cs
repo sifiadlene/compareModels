@@ -128,10 +128,32 @@ public sealed class ComparisonRunAdapterTests
         Assert.Null(response);
     }
 
-    private static async Task<(ExecutionResult Result, string? Response, CancellationTokenSource ToolStop)> SubmitAsync(
-        FakeTurn turn, InferenceGuard guard, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+    [Theory]
+    [InlineData("mcp_notes_read_note", RunOutcome.Finished)]
+    [InlineData("mcp_notes_write_note", RunOutcome.Error)]
+    [InlineData("mcp_other_read_note", RunOutcome.Error)]
+    public async Task McpToolRequests_CountAsSessionToolsOnlyWhenConfigured(string tool, RunOutcome outcome)
     {
-        var configuration = ComparisonPreflight.Effective(new ConfigurationDraft("read-only",
+        var reply = Reply("Done");
+        var turn = new FakeTurn
+        {
+            Reply = reply,
+            Events = [.. Turn(reply), Event("assistant.message",
+                $$$"""{"messageId":"m9","content":"","toolRequests":[{"toolCallId":"c9","name":"{{{tool}}}","arguments":{}}]}""")]
+        };
+        var configuration = ComparisonPreflight.Effective(new ConfigurationDraft("mcp", new(ModelStrategyKind.Fixed, Model), ["view"],
+            McpServers: [new("notes", ["python3", "notes.py"], ["read_note"])]));
+
+        var (result, _, _) = await SubmitAsync(turn, Admitted(), configuration: configuration);
+
+        Assert.Equal(outcome, result.Outcome);
+    }
+
+    private static async Task<(ExecutionResult Result, string? Response, CancellationTokenSource ToolStop)> SubmitAsync(
+        FakeTurn turn, InferenceGuard guard, TimeSpan? timeout = null, CancellationToken cancellationToken = default,
+        Configuration? configuration = null)
+    {
+        configuration ??= ComparisonPreflight.Effective(new ConfigurationDraft("read-only",
             new(ModelStrategyKind.Fixed, Model), ["view"]));
         var request = new ExecutionRequest(Guid.NewGuid(), "commit", Prompt, "environment",
             timeout ?? TimeSpan.FromSeconds(30), configuration);

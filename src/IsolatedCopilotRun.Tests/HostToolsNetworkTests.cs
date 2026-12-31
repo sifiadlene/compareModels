@@ -2,6 +2,8 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json.Nodes;
+using ComparisonCore;
 using Microsoft.Mxc.Sdk.V1;
 using MxcTaskNetwork;
 using Xunit;
@@ -191,6 +193,179 @@ public sealed class HostToolsNetworkTests(ITestOutputHelper output)
         }
         Directory.Delete(root, recursive: true);
     }
+
+    [WslFact]
+    public async Task LifecycleExecutorCannotEnforceAllowlistedOrUnrestrictedTaskNetworking()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        var token = timeout.Token;
+        output.WriteLine($"Windows: {Environment.OSVersion.Version}; MXC {MxcPlatform.NativeVersion}");
+        output.WriteLine($"WSL:\n{await MxcRoles.ReadWslVersionAsync(token)}");
+        var image = await RunImages.PrepareTaskImageAsync("", "comparemodels-task-hosttools", output.WriteLine, token);
+        using var target = new Listener(HostAddress());
+        await using var proxy = new AllowlistProxy(EndpointAllowlist.Parse([$"{target.Address}:{target.Port}"]));
+
+        // Allowlisted: the lifecycle executor that runs the Task workload refuses the proxy runtime config outright.
+        Exception? refused = null;
+        try
+        {
+            (await MxcExecutor.ProvisionAsync(image, TaskNetworkPolicy.Allowlisted(proxy.ProxyUri), token)).Dispose();
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            refused = exception;
+        }
+        output.WriteLine($"allowlisted lifecycle executor: {refused?.GetType().Name}: {refused?.Message}");
+        Assert.NotNull(refused);
+
+        // Unrestricted: allowing egress still leaves the workload without a default route, so nothing is reachable.
+        var open = await MxcExecutor.ProvisionAsync(image, MxcRoles.EgressAllowedNetwork, token);
+        try
+        {
+            var tools = HostToolHandlers.ForExecutor(open, new EvidenceStore(Directory.CreateTempSubdirectory("icr-open-").FullName));
+            var probe = await tools.BashAsync(
+                "echo default_routes=$(awk 'NR>1 && $2==\"00000000\"' /proc/net/route | wc -l); " +
+                $"timeout 5 bash -c 'exec 3<>/dev/tcp/{target.Address}/{target.Port}' 2>/dev/null; echo target=$?; " +
+                "timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' 2>/dev/null; echo public=$?", 30, token);
+            output.WriteLine($"egress-allowed lifecycle executor:\n{probe.Output}");
+            Assert.Contains("default_routes=0", probe.Output);
+            Assert.DoesNotContain("target=0", probe.Output);
+            Assert.DoesNotContain("public=0", probe.Output);
+        }
+        finally
+        {
+            open.Dispose();
+        }
+        Assert.Equal(0, target.Hits);
+        // Neither policy is offered, so a Configuration requesting one is refused instead of running blocked.
+        var controls = ((ComparisonCore.IComparisonPreflight)new ComparisonPreflight(null)).DescribeControls();
+        Assert.All(new[] { "Task network: allowlisted", "Task network: unrestricted" }, name =>
+            Assert.Equal(ComparisonCore.ControlSupport.Unsupported, controls.Single(control => control.Name == name).Support));
+    }
+
+    [WslFact]
+    public async Task LocalMcpServerRunsInATokenFreeNetworkDeniedWorkload()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(20));
+        var token = timeout.Token;
+        output.WriteLine($"Windows: {Environment.OSVersion.Version}; MXC {MxcPlatform.NativeVersion}");
+        output.WriteLine($"WSL:\n{await MxcRoles.ReadWslVersionAsync(token)}");
+        string root = Directory.CreateTempSubdirectory("icr-mcp-").FullName;
+        string canary = $"cm-mcp-canary-{Guid.NewGuid():N}";
+        Environment.SetEnvironmentVariable("COMPAREMODELS_MCP_CANARY", canary);
+        var image = await ComparisonPreflight.PrepareImageAsync(output.WriteLine, token);
+        using var target = new Listener(HostAddress());
+        await using var proxy = new AllowlistProxy(EndpointAllowlist.Parse([$"{target.Address}:{target.Port}"]));
+        await AssertControlReachesAsync(image, root, proxy, target, "mcp control before", token);
+
+        var state = new ComparisonSnapshot();
+        state.Add(McpFixture.Path, new(false, Encoding.UTF8.GetBytes(McpFixture.Server)));
+        state.Add("notes/greeting.txt", new(false, "expected"u8.ToArray()));
+        var evidence = new EvidenceStore(Path.Combine(root, "evidence"));
+        evidence.AddSecret(canary);
+        var ledger = new RunLedger($"cm5-test-{Guid.NewGuid():N}", Path.Combine(root, "evidence"));
+        var workloads = new List<MxcExecutor>();
+        var server = new McpServerSettings("notes", ["python3", McpFixture.Path], ["probe", "read_note"]);
+        try
+        {
+            // The agent's executor is a separate role: what it writes is not visible to the MCP workload.
+            var executor = await MxcExecutor.ProvisionAsync(image, MxcRoles.DeniedNetwork, token, ledger: ledger);
+            workloads.Add(executor);
+            Assert.Equal(0, (await executor.WorkloadProbeAsync("printf x > /workspace/executor-marker", token)).ExitCode);
+
+            var (bridge, report) = await ComparisonPreflight.StartMcpAsync(image, server, state, ledger, evidence, workloads, token);
+            output.WriteLine($"MCP workload evidence: {report.ToJsonString()}");
+            var workload = workloads[^1];
+            Assert.Equal(["mcp_notes_probe", "mcp_notes_read_note"], bridge.Tools.Select(tool => tool.ModelName));
+            Assert.Matches("^[0-9a-f]{64}$", bridge.Contract);
+            McpTool Tool(McpBridge from, string name) => from.Tools.Single(tool => tool.Name == name);
+
+            var read = await bridge.CallAsync(Tool(bridge, "read_note"), new() { ["key"] = "greeting" }, token);
+            Assert.Equal(new HostToolResult("completed", "expected", 0, null), read);
+            var missing = await bridge.CallAsync(Tool(bridge, "read_note"), new() { ["key"] = "absent" }, token);
+            Assert.Equal(("failed", "MCP tool reported an error"), (missing.Status, missing.Reason));
+
+            int before = target.Hits;
+            var probe = await bridge.CallAsync(Tool(bridge, "probe"),
+                new() { ["host"] = target.Address.ToString(), ["port"] = target.Port }, token);
+            output.WriteLine($"server-side probe: {probe.Status} {probe.Reason}\n{probe.Output}");
+            Assert.Equal("completed", probe.Status);
+            var observed = JsonNode.Parse(probe.Output)!;
+            Assert.Equal(1000, observed["uid"]!.GetValue<int>());
+            Assert.Equal("/workspace", observed["cwd"]!.GetValue<string>());
+            Assert.DoesNotContain(observed["env"]!.AsArray().Select(name => name!.GetValue<string>()), name =>
+                new[] { "TOKEN", "GITHUB", "COPILOT", "CANARY", "PROXY", "SECRET" }.Any(fragment =>
+                    name.Contains(fragment, StringComparison.OrdinalIgnoreCase)));
+            Assert.Equal(("denied", "denied", false), (observed["workspace_file"]!.GetValue<string>(),
+                observed["workspace_new"]!.GetValue<string>(), observed["executor_marker"]!.GetValue<bool>()));
+            foreach (string key in new[] { "listener", "public", "ipv6" })
+            {
+                Assert.StartsWith("refused:", observed[key]!.GetValue<string>());
+            }
+            Assert.Equal(("failed", 0), (observed["dns"]!.GetValue<string>(), observed["default_routes"]!.GetValue<int>()));
+            await Task.Delay(TimeSpan.FromSeconds(2), token);
+            Assert.Equal(before, target.Hits);
+
+            McpBridge Variant(McpServerSettings settings) => new(settings, (commandLine, standardInput, limit, cancel) =>
+                workload.RunToolAsync(commandLine, standardInput, limit, cancel, requireUtf8: true), workload.KillWorkloadAsync, evidence);
+            var again = Variant(server);
+            await again.ListAsync(token);
+            Assert.Equal(bridge.Contract, again.Contract);
+            foreach (var (settings, expected) in new (McpServerSettings, string)[]
+            {
+                (server with { Command = ["python3", McpFixture.Path, "--malformed"] }, "returned a malformed reply"),
+                (server with { Command = ["python3", McpFixture.Path, "--crash"] }, "closed before responding"),
+                (server with { Command = ["python3", McpFixture.Path, "--huge"] }, "produced more output"),
+                (server with { Command = ["/nonexistent/mcp-server"] }, "its command was not found"),
+                (server with { AllowedTools = ["delete_everything"] }, "does not offer allowlisted tool 'delete_everything'"),
+                (server with { Contract = new string('0', 64) }, "changed since it was admitted")
+            })
+            {
+                var refusal = await Assert.ThrowsAsync<ComparisonCore.ComparisonBlockedException>(() => Variant(settings).ListAsync(token));
+                output.WriteLine($"{string.Join(' ', settings.Command)}: {refusal.Message}");
+                Assert.Contains(expected, refusal.Message);
+            }
+
+            var chatty = Variant(server with { Command = ["python3", McpFixture.Path, "--chatty"] });
+            await chatty.ListAsync(token);
+            Assert.Equal("client=-32601\nexpected",
+                (await chatty.CallAsync(Tool(chatty, "read_note"), new() { ["key"] = "greeting" }, token)).Output);
+
+            var slow = Variant(server with { Command = ["python3", McpFixture.Path, "--slow"] });
+            await slow.ListAsync(token);
+            Assert.Equal("timed out after 60 seconds",
+                (await slow.CallAsync(Tool(slow, "read_note"), new() { ["key"] = "greeting" }, token)).Reason);
+            // A timed-out server is stopped; the next call starts a fresh one and still works.
+            Assert.Equal(read, await bridge.CallAsync(Tool(bridge, "read_note"), new() { ["key"] = "greeting" }, token));
+
+            // Cancelling a call loses the role, so it runs last; release must still be proven.
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+            cancel.CancelAfter(TimeSpan.FromSeconds(5));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                slow.CallAsync(Tool(slow, "read_note"), new() { ["key"] = "greeting" }, cancel.Token));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("COMPAREMODELS_MCP_CANARY", null);
+            foreach (var role in workloads)
+            {
+                role.Dispose();
+            }
+            Assert.True(ledger.Close());
+            output.WriteLine("Executor and MCP workload released and verified absent.");
+        }
+        await AssertControlReachesAsync(image, root, proxy, target, "mcp control after", token);
+        Assert.Equal(2, target.Hits);
+        Assert.DoesNotContain(canary, string.Join('\n', Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+            .Where(file => file.StartsWith(Path.Combine(root, "evidence"), StringComparison.Ordinal)).Select(File.ReadAllText)));
+        Directory.Delete(root, recursive: true);
+    }
+
+    private static IPAddress HostAddress() => NetworkInterface.GetAllNetworkInterfaces()
+        .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+        .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+        .Select(a => a.Address)
+        .First(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
 
     private async Task AssertControlReachesAsync(
         PreparedImage image, string root, AllowlistProxy proxy, Listener target, string label, CancellationToken token)

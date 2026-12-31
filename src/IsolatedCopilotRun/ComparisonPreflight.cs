@@ -114,8 +114,20 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
         new("Reasoning effort", ControlSupport.Experimental, "Offered only from the model's catalog list. Set through the SDK "
             + "session options and refused unless the session reports the requested effort; never substituted."),
         new("Reasoning summary", ControlSupport.Unsupported, "Not configurable here; disabling summaries would not disable reasoning."),
-        new("Web tools", ControlSupport.Unsupported, "Not available: the host inference guard refuses provider-hosted tools."),
-        new("MCP servers", ControlSupport.Unsupported, "Not available: protected Runs verify that no MCP server is configured."),
+        new("Task network: blocked", ControlSupport.Verified, "The Task workload has no network route, proxy or DNS; every "
+            + "preflight and Run probes this. Model inference goes only through the app's guard and is not Task network access."),
+        new("Task network: allowlisted", ControlSupport.Unsupported, "Not available: the MXC 1.3.0 WSLc lifecycle executor cannot "
+            + "enforce a destination allowlist for the Task workload, so it is refused rather than run with another policy."),
+        new("Task network: unrestricted", ControlSupport.Unsupported, "Not available: the MXC 1.3.0 WSLc lifecycle executor gives "
+            + "an allowed-egress workload no usable route, so it is refused rather than run with another policy."),
+        new("Web tools", ControlSupport.Unsupported, "Not available: the host inference guard refuses provider-hosted tools. "
+            + "This is separate from the Task network policy."),
+        new("Local MCP servers", ControlSupport.Verified, "Each server runs from the Task environment in its own token-free, "
+            + "network-denied workload with read-only Task files; only allowlisted tools with a bounded input schema are offered, "
+            + "and the host relays every call. Preflight starts the configured command in that sandbox before preparation "
+            + "completes."),
+        new("Remote MCP servers", ControlSupport.Unsupported, "Not available: no verified way to grant a remote endpoint its own "
+            + "credential without exposing the agent's."),
         new("Memory", ControlSupport.Unsupported, "Not available: each Run starts a fresh session without memory.")
     ];
 
@@ -226,17 +238,20 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
                 throw Admission(preparation, $"The prepared agent image could not be verified ({exception.GetType().Name}). "
                     + "No model request was sent.");
             }
+            var configurations = ImmutableArray.CreateBuilder<Configuration>();
             foreach (var configuration in draft.Configurations)
             {
-                string? refusal = await VerifyAdmissionAsync(image, agent, wslVersion, Effective(configuration), cancellationToken);
+                var (refusal, admitted) = await VerifyAdmissionAsync(image, agent, wslVersion, Effective(configuration), state,
+                    cancellationToken);
                 if (refusal is not null)
                 {
                     throw Admission(preparation, refusal);
                 }
+                configurations.Add(admitted);
             }
             return new(new("task", commit, task.Prompt, environment, task.Limits.RunTimeout, ProtectedLineEvaluation.Timeout, [check],
                     Path.GetFullPath(task.RepositoryPath), identity, ImageIdentity(agent), task.SetupCommand, prepared),
-                [.. draft.Configurations.Select(Effective)],
+                configurations.ToImmutable(),
                 preparation);
         }
         catch (RunInfrastructureException exception)
@@ -265,10 +280,22 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
         {
             throw new ComparisonBlockedException($"Configuration '{draft.Name}' requests an unverified reasoning effort.");
         }
+        if (draft.TaskNetwork != TaskNetworkMode.Blocked || draft.WebTools)
+        {
+            throw new ComparisonBlockedException($"Configuration '{draft.Name}' requests "
+                + (draft.WebTools ? "web tools" : $"{draft.TaskNetwork} Task networking") + ", which this runtime cannot enforce: "
+                + "the MXC 1.3.0 WSLc executor offers only a network-denied Task workload, and the host inference guard refuses "
+                + "provider-hosted tools. It was not substituted. No model request was sent.");
+        }
+        var servers = draft.McpServers.IsDefault ? [] : draft.McpServers;
         return new(draft.Name, draft.Strategy, visible,
-            ["Task networking blocked", "Agent GitHub sign-in only; guarded Enterprise inference",
-             "Exact model allowlist; no Auto or Fusion routing", "No web, MCP, or auto-continuation",
-             "No host mounts, host tools, or publication"], [], denied, draft.ReasoningEffort);
+            ["Task networking blocked", "Agent GitHub sign-in only; guarded Enterprise inference, not Task network access",
+             "Exact model allowlist; no Auto or Fusion routing", "No web tools",
+             .. servers.Length == 0 ? ["No MCP servers"] : servers.Select(server => $"Local MCP server {server.Name}: "
+                 + $"{string.Join(", ", server.AllowedTools.Order(StringComparer.Ordinal))}; token-free, network-denied workload "
+                 + "with read-only Task files"),
+             "No auto-continuation", "No host mounts, host tools, or publication"], [], denied, draft.ReasoningEffort,
+            McpServers: draft.McpServers.IsDefaultOrEmpty ? default : draft.McpServers);
 
         ImmutableArray<string> Normalize(ImmutableArray<string> names, string kind)
         {
@@ -293,28 +320,33 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
     /// the only allowed model, initialize exactly its visible tools and apply its reasoning effort. Returns the refusal, or
     /// null when admitted. No model request is sent.
     /// </summary>
-    private async Task<string?> VerifyAdmissionAsync(PreparedImage image, PreparedImage agent, Version wslVersion,
-        Configuration configuration, CancellationToken cancellationToken)
+    private async Task<(string? Refusal, Configuration Admitted)> VerifyAdmissionAsync(PreparedImage image, PreparedImage agent,
+        Version wslVersion, Configuration configuration, ComparisonSnapshot mcpState, CancellationToken cancellationToken)
     {
         string model = configuration.Strategy.ModelId!;
         string prefix = $"Configuration '{configuration.Id}' ({model}) was not admitted for this account and runtime";
+        var admitted = configuration;
         try
         {
+            // Local MCP tool contracts are fixed here, so a server that later advertises other tools is refused.
             await WithVerifiedSessionAsync(Guid.NewGuid(), model, image, agent, wslVersion, null, null, cancellationToken,
-                configuration: configuration);
-            return null;
+                configuration: configuration, mcpState: mcpState, admitted: bridges => admitted = configuration with
+                {
+                    McpServers = [.. bridges.Select(bridge => bridge.Server with { Contract = bridge.Contract })]
+                });
+            return (null, admitted);
         }
         catch (ComparisonBlockedException exception) when (exception is not TaskPreparationException)
         {
-            return $"{prefix}: {exception.Message} It was not substituted.";
+            return ($"{prefix}: {exception.Message} It was not substituted.", configuration);
         }
         catch (RunInfrastructureException exception)
         {
-            return $"{prefix}: {exception.Message} It was not substituted. No model request was sent.";
+            return ($"{prefix}: {exception.Message} It was not substituted. No model request was sent.", configuration);
         }
         catch (Exception exception) when (IsInfrastructure(exception))
         {
-            return $"{prefix} ({exception.GetType().Name}). It was not substituted. No model request was sent.";
+            return ($"{prefix} ({exception.GetType().Name}). It was not substituted. No model request was sent.", configuration);
         }
     }
 
@@ -490,8 +522,8 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
             // Every strategy is admitted again before the first Run, so a later strategy cannot fail after billable work began.
             foreach (var configuration in comparison.Configurations)
             {
-                if (await VerifyAdmissionAsync(inputs.TaskImage, inputs.AgentImage, inputs.WslVersion, configuration,
-                    cancellationToken) is { } refusal)
+                if ((await VerifyAdmissionAsync(inputs.TaskImage, inputs.AgentImage, inputs.WslVersion, configuration,
+                    inputs.Snapshot, cancellationToken)).Refusal is { } refusal)
                 {
                     throw new ComparisonBlockedException(refusal);
                 }
@@ -533,12 +565,15 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
     private static void VerifyConfiguration(Configuration configuration)
     {
         var expected = Effective(new(configuration.Id, configuration.Strategy, configuration.Tools,
-            configuration.DeniedTools, configuration.ReasoningEffort));
+            configuration.DeniedTools, configuration.ReasoningEffort, configuration.TaskNetwork, configuration.WebTools,
+            configuration.McpServers));
         if (configuration.Strategy.Kind != ModelStrategyKind.Fixed || !SdkRuntimeGate.IsModelId(configuration.Strategy.ModelId)
             || configuration.Tools.IsDefault || !configuration.Tools.SequenceEqual(expected.Tools)
             || (!configuration.DeniedTools.IsDefault && !configuration.DeniedTools.SequenceEqual(expected.DeniedTools))
             || configuration.Permissions.IsDefault || !configuration.Permissions.SequenceEqual(expected.Permissions)
-            || !configuration.InitialContext.IsDefaultOrEmpty)
+            || !configuration.InitialContext.IsDefaultOrEmpty
+            || (!configuration.McpServers.IsDefault && configuration.McpServers.Any(server => server.Contract is not { } contract
+                || !System.Text.RegularExpressions.Regex.IsMatch(contract, @"\A[0-9a-f]{64}\z"))))
         {
             throw new ComparisonBlockedException($"Configuration '{configuration.Id}' no longer matches a verified fixed-model setup.");
         }
@@ -616,7 +651,7 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
         Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit, CancellationToken token,
         Func<MxcExecutor, EvidenceStore, CancellationToken, Task>? capture = null, Func<ImmutableArray<StrategyAvailability>, Task>? catalog = null,
         TimeSpan? runTimeout = null, IProgress<ExecutionEvent>? events = null, CancellationToken toolStop = default,
-        Configuration? configuration = null)
+        Configuration? configuration = null, ComparisonSnapshot? mcpState = null, Action<IReadOnlyList<McpBridge>>? admitted = null)
     {
         if (_credential is not { } credential || !SdkRuntimeGate.IsConfiguredCredential(credential))
         {
@@ -637,11 +672,13 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
             ["wsl"] = wslVersion.ToString(),
             ["mxc"] = MxcPlatform.NativeVersion.ToString()
         };
+        var servers = configuration is null || configuration.McpServers.IsDefault ? [] : configuration.McpServers;
         using var setup = CancellationTokenSource.CreateLinkedTokenSource(token);
-        setup.CancelAfter(TimeSpan.FromMinutes(3));
+        setup.CancelAfter(TimeSpan.FromMinutes(3) + McpSetupBudget * servers.Length);
         try
         {
             MxcExecutor? executor = null;
+            var workloads = new List<MxcExecutor>();
             try
             {
                 events?.Report(new(RunEventKind.Stage, "ExecutorSetup"));
@@ -650,9 +687,26 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
                 {
                     await executor.SeedArchiveAsync(baseline.ToArchive(), setup.Token, asWorkload: true);
                 }
+                var bridges = new List<McpBridge>();
+                if (servers.Length > 0)
+                {
+                    report["stage"] = "McpSetup";
+                    events?.Report(new(RunEventKind.Stage, "McpSetup"));
+                    var state = mcpState ?? baseline
+                        ?? throw new ComparisonBlockedException("Local MCP servers need the Task's prepared starting state.");
+                    var mcpReport = new JsonObject();
+                    report["mcp"] = mcpReport;
+                    foreach (var server in servers)
+                    {
+                        var (bridge, evidenceItem) = await StartMcpAsync(task, server, state, ledger, evidence, workloads, setup.Token);
+                        bridges.Add(bridge);
+                        mcpReport[server.Name] = evidenceItem;
+                    }
+                    admitted?.Invoke(bridges);
+                }
                 events?.Report(new(RunEventKind.Stage, "AgentSetup"));
                 await SdkRuntimeGate.VerifyComparisonSessionAsync(paths, agent, executor, credential, model, evidence,
-                    report, ledger, setup.Token, submit, catalog, runTimeout, events, toolStop, configuration);
+                    report, ledger, setup.Token, submit, catalog, runTimeout, events, toolStop, configuration, bridges);
                 if (capture is not null)
                 {
                     await capture(executor, evidence, token);
@@ -673,18 +727,31 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
             }
             finally
             {
-                if (executor is not null)
+                if (executor is not null || workloads.Count > 0)
                 {
                     events?.Report(new(RunEventKind.Stage, "Release"));
+                }
+                InvalidOperationException? unreported = null;
+                foreach (var role in workloads.Prepend(executor).OfType<MxcExecutor>())
+                {
                     try
                     {
-                        executor.Dispose();
+                        role.Dispose();
                     }
-                    catch (InvalidOperationException release) when (RecordRelease(report, release.Message)
-                        && report.ContainsKey("failure"))
+                    catch (InvalidOperationException release)
                     {
-                        // The original failure is reported; the run ledger keeps the unverified release.
+                        // Every role is released; the run ledger keeps any unverified release. A release failure is
+                        // raised only when no earlier failure is already reported.
+                        RecordRelease(report, release.Message);
+                        if (!report.ContainsKey("failure"))
+                        {
+                            unreported ??= release;
+                        }
                     }
+                }
+                if (unreported is not null)
+                {
+                    throw unreported;
                 }
             }
         }
@@ -699,6 +766,37 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
         {
             CompleteSession(paths, ledger, evidence, report, retainReport: submit is not null);
         }
+    }
+
+    internal static readonly TimeSpan McpSetupBudget = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// Starts one local MCP server's workload: a token-free, network-denied role from the Task image with the prepared
+    /// starting state seeded read-only and root-owned. The workload's isolation and network boundary are verified before
+    /// the server is listed through the bridge. The role is added to <paramref name="workloads"/> as soon as it exists so
+    /// the caller always releases it.
+    /// </summary>
+    internal static async Task<(McpBridge Bridge, JsonObject Evidence)> StartMcpAsync(PreparedImage task, McpServerSettings server,
+        ComparisonSnapshot state, RunLedger ledger, EvidenceStore evidence, List<MxcExecutor> workloads, CancellationToken token)
+    {
+        var workload = await MxcExecutor.ProvisionAsync(task, MxcRoles.DeniedNetwork, token, workspaceOwner: "0:0",
+            ledger: ledger, role: $"mcp-{server.Name}");
+        workloads.Add(workload);
+        string privilege = await IsolationChecks.VerifyExecutorAsync(workload, token);
+        var network = await SdkRuntimeGate.VerifyTaskNetworkAsync(workload, token);
+        await workload.SeedArchiveAsync(state.ToArchive(), token, asWorkload: false);
+        var bridge = new McpBridge(server, (commandLine, standardInput, timeout, cancellationToken) =>
+            workload.RunToolAsync(commandLine, standardInput, timeout, cancellationToken, requireUtf8: true),
+            workload.KillWorkloadAsync, evidence);
+        await bridge.ListAsync(token);
+        return (bridge, new JsonObject
+        {
+            ["privilege"] = privilege,
+            ["network"] = network,
+            ["files"] = "Prepared starting state, root-owned and read-only",
+            ["tools"] = new JsonArray([.. bridge.Tools.Select(tool => (JsonNode)tool.ModelName)]),
+            ["contract"] = bridge.Contract
+        });
     }
 
     /// <summary>Keeps a release diagnostic (role flags only, never a credential) in the session report; always true.</summary>
