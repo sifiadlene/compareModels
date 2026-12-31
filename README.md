@@ -140,6 +140,9 @@ available usage locally; it does not apply the diff to the source checkout.
 For gated Windows coverage, set `COMPAREMODELS_WSL_TESTS=1` and run
 `IsolatedCopilotRun.Tests` and `MxcTaskNetwork.Tests`. The credential-free
 tests and the CLI feasibility fixture do not replace the live WinUI smoke.
+Signed-in tests also need `COPILOT_GITHUB_TOKEN` and only read the catalog;
+the billable tool-control Run test additionally requires
+`COMPAREMODELS_BILLABLE_TESTS=1` and submits one model prompt.
 Use one separately approved Run on a disposable, non-sensitive Git fixture
 with a runnable failing baseline and dirty/untracked sentinels. Confirm no
 preflight prompt submission, confirm the retained diff and Evaluation refer to

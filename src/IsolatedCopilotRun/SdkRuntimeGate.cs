@@ -249,7 +249,7 @@ internal static class SdkRuntimeGate
         string credential, string model, EvidenceStore evidence, JsonObject report, RunLedger ledger,
         CancellationToken cancellationToken, Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit = null,
         Func<ImmutableArray<StrategyAvailability>, Task>? catalog = null, TimeSpan? runTimeout = null,
-        IProgress<ExecutionEvent>? events = null, CancellationToken toolStop = default)
+        IProgress<ExecutionEvent>? events = null, CancellationToken toolStop = default, Configuration? configuration = null)
     {
         string sdk = typeof(CopilotClient).Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "";
@@ -258,10 +258,10 @@ internal static class SdkRuntimeGate
         evidence.AddSecret(connectionToken);
         report["executorPrivilege"] = await IsolationChecks.VerifyExecutorAsync(executor, cancellationToken);
         report["taskNetwork"] = await VerifyTaskNetworkAsync(executor, cancellationToken);
-        var definitions = CreateToolDefinitions(HostToolHandlers.ForExecutor(executor, evidence, events, toolStop));
+        var definitions = CreateToolDefinitions(HostToolHandlers.ForExecutor(executor, evidence, events, toolStop, configuration));
         await VerifyInAgentAsync(paths, agentImage, executor, sdk, connectionToken, evidence, report, definitions,
             cancellationToken, model, credential, null, ledger, comparison: true, submit: submit, catalog: catalog,
-            runTimeout: runTimeout);
+            runTimeout: runTimeout, controls: new(configuration, events, toolStop));
     }
 
     private static async Task<JsonObject> VerifyTaskNetworkAsync(MxcExecutor executor, CancellationToken token)
@@ -409,7 +409,7 @@ internal static class SdkRuntimeGate
         JsonObject report, AIFunction[] definitions, CancellationToken cancellationToken, string? model, string? githubToken,
         SdkSlugifyRun? run, RunLedger ledger, bool comparison = false,
         Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit = null, Func<ImmutableArray<StrategyAvailability>, Task>? catalog = null,
-        TimeSpan? runTimeout = null)
+        TimeSpan? runTimeout = null, SessionControls controls = default)
     {
         // The credential-free agent needs no endpoint; TEST-NET-1 is unroutable, so the proxy permits nothing reachable.
         // With a credential, the agent may also CONNECT to the pinned Copilot service hosts, resolved on the host.
@@ -446,7 +446,7 @@ internal static class SdkRuntimeGate
                 }
                 report["runtimeProcessVisibility"] = await IsolationChecks.VerifyProcessVisibilityAsync(executor, cancellationToken);
                 await VerifySessionAsync(agent.Port, sdk, connectionToken, evidence, report, definitions, cancellationToken,
-                    model, run, comparison, submit, catalog);
+                    model, run, comparison, submit, catalog, controls);
                 if (model is not null)
                 {
                     report["stage"] = "AgentCleanup";
@@ -507,15 +507,17 @@ internal static class SdkRuntimeGate
     private static async Task VerifySessionAsync(
         int port, string? sdk, string connectionToken, EvidenceStore evidence, JsonObject report,
         AIFunction[] definitions, CancellationToken cancellationToken, string? model, SdkSlugifyRun? run,
-        bool comparison, Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit, Func<ImmutableArray<StrategyAvailability>, Task>? catalog)
+        bool comparison, Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit, Func<ImmutableArray<StrategyAvailability>, Task>? catalog,
+        SessionControls controls)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
         var token = timeout.Token;
-        var guard = new InferenceGuard(InferenceHost, ToolNames, comparison, string.IsNullOrEmpty(model) ? null : model);
+        var guard = new InferenceGuard(InferenceHost, controls.Configuration?.Tools ?? (IReadOnlyCollection<string>)ToolNames, comparison, string.IsNullOrEmpty(model) ? null : model);
         try
         {
-            await VerifyClientAsync(port, sdk, connectionToken, evidence, report, definitions, token, model, run, guard, submit, catalog);
+            await VerifyClientAsync(port, sdk, connectionToken, evidence, report, definitions, token, model, run, guard, submit, catalog,
+                controls);
         }
         finally
         {
@@ -531,8 +533,10 @@ internal static class SdkRuntimeGate
     private static async Task VerifyClientAsync(
         int port, string? sdk, string connectionToken, EvidenceStore evidence, JsonObject report,
         AIFunction[] definitions, CancellationToken token, string? model, SdkSlugifyRun? run, InferenceGuard guard,
-        Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit, Func<ImmutableArray<StrategyAvailability>, Task>? catalog = null)
+        Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit, Func<ImmutableArray<StrategyAvailability>, Task>? catalog = null,
+        SessionControls controls = default)
     {
+        var configuration = controls.Configuration;
         await using var client = new CopilotClient(new()
         {
             Mode = CopilotClientMode.Empty,
@@ -571,9 +575,10 @@ internal static class SdkRuntimeGate
             await catalog(strategies);
             return;
         }
+        Model? selected = null;
         if (model is not null)
         {
-            await VerifyCatalogAsync(client, model, report, token);
+            selected = await VerifyCatalogAsync(client, model, report, token);
         }
         else
         {
@@ -586,7 +591,8 @@ internal static class SdkRuntimeGate
 
         var usage = new SdkUsageEvidence(evidence, run is null && submit is null ? null : model, retainRaw: submit is null);
         var descriptions = definitions.ToDictionary(tool => tool.Name, tool => tool.Description, StringComparer.Ordinal);
-        await using (var session = await client.CreateSessionAsync(CreateSessionOptions(evidence, usage, definitions, model), token))
+        await using (var session = await client.CreateSessionAsync(CreateSessionOptions(evidence, usage, definitions, model,
+            configuration, controls.ToolStop, controls.Events), token))
         {
             report["stage"] = "ExecutionPolicy";
             var execution = await session.Rpc.Options.UpdateAsync(execution: new SessionUpdateExecutionOptions
@@ -617,6 +623,8 @@ internal static class SdkRuntimeGate
                     throw new InvalidOperationException("The session did not select the requested model.");
                 }
                 report["model"] = model;
+                report["reasoningEffort"] = VerifyReasoningEffort(selected?.SupportedReasoningEfforts,
+                    configuration?.ReasoningEffort, current.ReasoningEffort);
                 report["stage"] = "ModelRoute";
                 if (!Endpoints(await session.Rpc.Model.ListAsync(new SessionModelListRequest(), token)).TryGetValue(model, out var routes)
                     || !routes.Contains(ResponsesRoute))
@@ -628,17 +636,14 @@ internal static class SdkRuntimeGate
                 report["stage"] = "ToolMetadata";
             }
 
-            (string Name, bool IsHostOwned)[]? ReadTools(ToolsGetCurrentMetadataResult? metadata) => metadata is null ? null
-                : (metadata.Tools ?? []).Select(tool => (tool.Name, IsHostOwned: tool.McpServerName is null
-                    && descriptions.TryGetValue(tool.Name, out string? description) && tool.Description == description)).ToArray();
-
             report["mcpBeforeInitialization"] = await VerifyMcpAsync(session, token);
             report["toolsBeforeInitialization"] =
-                VerifyPreInitializationTools(ReadTools(await session.Rpc.Tools.GetCurrentMetadataAsync(token)));
+                VerifyPreInitializationTools(ReadTools(await session.Rpc.Tools.GetCurrentMetadataAsync(token), descriptions,
+                    initialized: false), configuration?.Tools);
             await session.Rpc.Tools.InitializeAndValidateAsync(token);
-            var tools = ReadTools(await session.Rpc.Tools.GetCurrentMetadataAsync(token));
+            var tools = ReadTools(await session.Rpc.Tools.GetCurrentMetadataAsync(token), descriptions, initialized: true);
             report["tools"] = new JsonArray(tools?.Select(tool => (JsonNode?)tool.Name).ToArray() ?? []);
-            VerifyTools(tools);
+            VerifyTools(tools, configuration?.Tools);
             report["mcpAfterInitialization"] = await VerifyMcpAsync(session, token);
             // Confirmation only: listing materialized servers may start servers on a cache miss, so it runs after the
             // configuration reads have shown none exist.
@@ -718,13 +723,14 @@ internal static class SdkRuntimeGate
         run?.RecordUsage(usage);
     }
 
-    private static async Task VerifyCatalogAsync(CopilotClient client, string model, JsonObject report, CancellationToken token)
+    private static async Task<Model> VerifyCatalogAsync(CopilotClient client, string model, JsonObject report, CancellationToken token)
     {
         await VerifyAccountAsync(client, report, token);
         report["stage"] = "ModelCatalog";
         var selected = SelectModel(await client.ListModelsAsync(token), model);
         report["modelMultiplier"] = selected.Billing?.Multiplier;
         report["stage"] = "SessionCreation";
+        return selected;
     }
 
     private static async Task VerifyAccountAsync(CopilotClient client, JsonObject report, CancellationToken token)
@@ -774,7 +780,7 @@ internal static class SdkRuntimeGate
                     ? $"The catalog does not state that it is served on {ResponsesRoute}, the only inference route the host guard verifies."
                     : null);
             strategies.Add(new(new(ModelStrategyKind.Fixed, model.Id), string.IsNullOrWhiteSpace(model.Name) ? model.Id : model.Name,
-                reason is null, reason));
+                reason is null, reason, [.. (model.SupportedReasoningEfforts ?? []).Where(IsSessionReasoningEffort).Distinct(StringComparer.Ordinal)]));
         }
         var tiers = catalog.Auto?.Tiers ?? [];
         foreach (var (kind, offered) in new[]
@@ -825,6 +831,7 @@ internal static class SdkRuntimeGate
     internal static void RefuseSecretCatalog(ImmutableArray<StrategyAvailability> strategies, EvidenceStore evidence)
     {
         if (strategies.Any(strategy => new[] { strategy.Strategy.ModelId, strategy.Name, strategy.Reason }
+                .Concat(strategy.ReasoningEfforts)
                 .Any(value => value is not null && evidence.ContainsSecret(value))))
         {
             throw new SecretLeakException("catalog");
@@ -888,42 +895,57 @@ internal static class SdkRuntimeGate
         ];
     }
 
+    /// <summary>The Configuration a protected session enforces, with the Run's tool-call events and stop signal.</summary>
+    internal readonly record struct SessionControls(Configuration? Configuration, IProgress<ExecutionEvent>? Events,
+        CancellationToken ToolStop);
+
     internal static CreateSessionOptions CreateSessionOptions(
-        EvidenceStore evidence, SdkUsageEvidence usage, AIFunction[] definitions, string? model = null)
+        EvidenceStore evidence, SdkUsageEvidence usage, AIFunction[] definitions, string? model = null,
+        Configuration? configuration = null, CancellationToken toolStop = default, IProgress<ExecutionEvent>? events = null)
     {
+        IReadOnlyCollection<string> visible = configuration is null ? ToolNames : configuration.Tools;
         var available = new ToolSet();
-        foreach (string name in ToolNames)
+        foreach (string name in visible)
         {
             available.AddCustom(name);
         }
 
-        return new CreateSessionOptions
+        var options = new CreateSessionOptions
         {
             Model = model,
             Tools = new SessionToolOptions
             {
                 AvailableTools = available,
-                Definitions = definitions
+                Definitions = [.. definitions.Where(tool => visible.Contains(tool.Name))]
             },
             Permissions = new SessionPermissionOptions
             {
-                OnRequest = CreatePermissionHandler(evidence)
+                OnRequest = CreatePermissionHandler(evidence, configuration, toolStop, events)
             },
             Events = new SessionEventOptions
             {
                 OnEvent = usage.Record
             }
         };
+        if (configuration?.ReasoningEffort is { } effort)
+        {
+            options.Inference = new SessionInferenceOptions { ReasoningEffort = effort };
+        }
+        return options;
     }
 
 #pragma warning disable MCPSDK001 // The pinned SDK 2 permission decision type is evaluation-only.
     internal static Func<PermissionRequest, PermissionInvocation, Task<PermissionDecision>> CreatePermissionHandler(
-        EvidenceStore evidence) =>
+        EvidenceStore evidence, Configuration? configuration = null, CancellationToken stop = default,
+        IProgress<ExecutionEvent>? events = null) =>
         (request, invocation) =>
         {
-            var decision = SdkPermissionPolicy.Decide(request, invocation.RequiresHumanApproval);
+            var decision = SdkPermissionPolicy.Decide(request, invocation.RequiresHumanApproval, configuration, stop);
             if (!decision.Approved)
             {
+                events?.Report(new(RunEventKind.PermissionDenied,
+                    request is PermissionRequestCustomTool { ToolName: { Length: > 0 } tool } && !evidence.ContainsSecret(tool)
+                        ? tool : decision.Kind));
                 evidence.AppendLine("permissions.jsonl", new JsonObject
                 {
                     ["time"] = DateTimeOffset.UtcNow,
@@ -951,13 +973,48 @@ internal static class SdkRuntimeGate
         }
     }
 
-    internal static void VerifyTools((string Name, bool IsHostOwned)[]? metadata)
+    /// <summary>
+    /// Reads the session's tool metadata; a tool is host-owned only with no MCP server and its registered description. A
+    /// missing list is unreadable (null) once tools are initialized, so it can never pass as an exact empty tool set.
+    /// </summary>
+#pragma warning disable MCPSDK001 // The pinned SDK's tool metadata result is evaluation-only.
+    internal static (string Name, bool IsHostOwned)[]? ReadTools(ToolsGetCurrentMetadataResult? metadata,
+        IReadOnlyDictionary<string, string> descriptions, bool initialized) =>
+        metadata is null || (initialized && metadata.Tools is null) ? null
+        : (metadata.Tools ?? []).Select(tool => (tool.Name, IsHostOwned: tool.McpServerName is null
+            && descriptions.TryGetValue(tool.Name, out string? description) && tool.Description == description)).ToArray();
+#pragma warning restore MCPSDK001
+
+    internal static void VerifyTools((string Name, bool IsHostOwned)[]? metadata, IReadOnlyCollection<string>? expected = null)
     {
-        if (metadata is null || !metadata.OrderBy(tool => tool.Name, StringComparer.Ordinal).Select(tool => tool.Name)
-                .SequenceEqual(ToolNames) || metadata.Any(tool => !tool.IsHostOwned))
+        expected ??= ToolNames;
+        if (metadata is null || !metadata.Select(tool => tool.Name).Order(StringComparer.Ordinal)
+                .SequenceEqual(expected.Order(StringComparer.Ordinal)) || metadata.Any(tool => !tool.IsHostOwned))
         {
-            throw new InvalidOperationException($"Initialized tool metadata must contain only: {string.Join(", ", ToolNames)}.");
+            throw new InvalidOperationException($"Initialized tool metadata must contain only: {string.Join(", ", expected)}.");
         }
+    }
+
+    /// <summary>
+    /// Returns the effective reasoning setting. A requested effort must be listed for the model by the account catalog and
+    /// reported back by the session; otherwise the Configuration is refused rather than run at another effort.
+    /// </summary>
+    internal static string VerifyReasoningEffort(IList<string>? supported, string? requested, string? applied)
+    {
+        if (requested is null)
+        {
+            return "Model default";
+        }
+        if (supported is null || !supported.Contains(requested, StringComparer.Ordinal))
+        {
+            throw new ComparisonBlockedException($"The model does not list reasoning effort '{requested}' for this account, so it was "
+                + "not substituted.");
+        }
+        if (applied != requested)
+        {
+            throw new ComparisonBlockedException($"The runtime did not apply reasoning effort '{requested}', so it was not substituted.");
+        }
+        return requested;
     }
 
     // ListConfiguredAsync reads the effective configuration (enabled or not) without starting servers. The pinned SDK
@@ -984,7 +1041,8 @@ internal static class SdkRuntimeGate
     }
 
     /// <summary>Before initialization the runtime may not have built its tools yet; anything present must be exactly the six.</summary>
-    internal static string VerifyPreInitializationTools((string Name, bool IsHostOwned)[]? metadata)
+    internal static string VerifyPreInitializationTools((string Name, bool IsHostOwned)[]? metadata,
+        IReadOnlyCollection<string>? expected = null)
     {
         if (metadata is null)
         {
@@ -994,7 +1052,7 @@ internal static class SdkRuntimeGate
         {
             return "Empty";
         }
-        VerifyTools(metadata);
+        VerifyTools(metadata, expected);
         return "Exact";
     }
 
@@ -1006,6 +1064,9 @@ internal static class SdkRuntimeGate
 
     internal static bool IsHostOwnedToolName(string? name) =>
         name is not null && ToolNames.Contains(name, StringComparer.Ordinal);
+
+    /// <summary>The reasoning efforts the pinned SDK documents for a session; a model's catalog may list fewer.</summary>
+    internal static bool IsSessionReasoningEffort(string? effort) => effort is "low" or "medium" or "high" or "xhigh" or "max";
 
     /// <summary>A public IPv4 address of the Copilot API host, resolved on Windows, for direct-route denial probes.</summary>
     private static async Task<string> ResolveServiceAddressAsync(CancellationToken cancellationToken)

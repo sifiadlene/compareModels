@@ -1659,6 +1659,180 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Assert.Equal(0, dispatches);
     }
 
+    private static ConfigurationDraft ReadOnly(string name = "Read only") =>
+        new(name, new(ModelStrategyKind.Fixed, "model-r"), ["view", "edit"], ["edit"], "high");
+
+    [Fact]
+    public async Task ToolAndReasoningSettingsSurviveSavingPreparationRestartAndRerun()
+    {
+        var drafts = new List<ComparisonDraft>();
+        var requests = new List<ExecutionRequest>();
+        Guid id;
+        using (var workflow = new ComparisonWorkflow(_history, new Executor((request, _) =>
+        {
+            requests.Add(request);
+            return Task.FromResult(new ExecutionResult(RunOutcome.Error, Cleanup: CleanupStatus.Verified));
+        }), NoEvaluation, new Preflight(draft => { drafts.Add(draft); return KeepSettings(draft); })))
+        {
+            workflow.SaveConfiguration(ReadOnly());
+            workflow.SaveConfiguration(Fixed("Defaults", "model-d"));
+            var comparison = await workflow.PrepareComparisonAsync(
+                Strategies([.. workflow.GetSavedConfigurations().Select(saved => saved.Draft)]));
+            id = comparison.Id;
+            await workflow.ExecuteAsync(id, comparison.PlannedRunCount);
+        }
+
+        var sent = requests.Single(request => request.Configuration.Id == "Read only").Configuration;
+        Assert.Equal("edit,view|edit|high", Settings(sent.Tools, sent.DeniedTools, sent.ReasoningEffort));
+        using var restarted = new ComparisonWorkflow(_history, NoExecution, NoEvaluation,
+            new Preflight(draft => { drafts.Add(draft); return KeepSettings(draft); }));
+        var saved = restarted.GetSavedConfigurations();
+        Assert.Equal("view,edit|edit|high",
+            Settings(saved[0].Draft.AvailableTools, saved[0].Draft.DeniedTools, saved[0].Draft.ReasoningEffort));
+        // A draft saved without settings keeps the runtime defaults rather than gaining an empty tool list.
+        Assert.True(saved[1].Draft.AvailableTools.IsDefault && saved[1].Draft.DeniedTools.IsDefault);
+        Assert.Null(saved[1].Draft.ReasoningEffort);
+        var persisted = restarted.GetComparison(id).Configurations[0];
+        Assert.Equal("edit,view|edit|high", Settings(persisted.Tools, persisted.DeniedTools, persisted.ReasoningEffort));
+
+        await restarted.PrepareRerunAsync(id);
+        var rerun = drafts[^1].Configurations[0];
+        Assert.Equal("edit,view|edit|high", Settings(rerun.AvailableTools, rerun.DeniedTools, rerun.ReasoningEffort));
+
+        static string Settings(ImmutableArray<string> tools, ImmutableArray<string> denied, string? effort) =>
+            $"{string.Join(",", tools)}|{string.Join(",", denied)}|{effort}";
+    }
+
+    [Theory]
+    [InlineData("tools")]
+    [InlineData("denied")]
+    [InlineData("reasoning")]
+    public async Task PreflightThatChangesToolOrReasoningSettingsCannotCreateARun(string changed)
+    {
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(draft =>
+        {
+            var prepared = KeepSettings(draft);
+            var configuration = prepared.Configurations[0];
+            return prepared with
+            {
+                Configurations = [changed switch
+                {
+                    "tools" => configuration with { Tools = ["bash", "edit", "view"] },
+                    "denied" => configuration with { DeniedTools = [] },
+                    _ => configuration with { ReasoningEffort = null }
+                }]
+            };
+        }));
+
+        var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareComparisonAsync(Strategies(ReadOnly())));
+        Assert.Contains("not substituted", refusal.Message);
+        Assert.Empty(workflow.GetComparisons());
+    }
+
+    [Fact]
+    public async Task MalformedToolAndReasoningSettingsAreRefusedBeforeSavingOrPreflight()
+    {
+        int preflights = 0;
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation,
+            new Preflight(draft => { preflights++; return KeepSettings(draft); }, Secret: "secret-token"));
+        var tooMany = Enumerable.Range(0, ComparisonWorkflow.MaxConfigurationTools + 1).Select(index => $"tool{index}").ToArray();
+        foreach (var malformed in new[]
+        {
+            ReadOnly() with { AvailableTools = [""] },
+            ReadOnly() with { AvailableTools = ["view tool"] },
+            ReadOnly() with { AvailableTools = [new string('v', 65)] },
+            ReadOnly() with { AvailableTools = [.. tooMany] },
+            ReadOnly() with { DeniedTools = [.. tooMany] },
+            ReadOnly() with { DeniedTools = ["\n"] },
+            ReadOnly() with { ReasoningEffort = "" },
+            ReadOnly() with { ReasoningEffort = "very high" },
+            ReadOnly() with { ReasoningEffort = new string('h', 33) }
+        })
+        {
+            Assert.Throws<ArgumentException>(() => workflow.SaveConfiguration(malformed));
+            await Assert.ThrowsAsync<ArgumentException>(() => workflow.PrepareComparisonAsync(Strategies(malformed)));
+        }
+        Assert.Throws<UnsafeDraftException>(() => workflow.SaveConfiguration(ReadOnly() with { AvailableTools = ["secret-token"] }));
+        Assert.Throws<UnsafeDraftException>(() => workflow.SaveConfiguration(ReadOnly() with { DeniedTools = ["secret-token"] }));
+        Assert.Throws<UnsafeDraftException>(() => workflow.SaveConfiguration(ReadOnly() with { ReasoningEffort = "secret-token" }));
+        Assert.Empty(workflow.GetSavedConfigurations());
+        Assert.Equal(0, preflights);
+        // At the maximum size, an explicit list (including an empty one) is accepted for the runtime to verify.
+        workflow.SaveConfiguration(ReadOnly() with { AvailableTools = [.. tooMany[1..]], DeniedTools = [] });
+        workflow.SaveConfiguration(ReadOnly("No tools") with { AvailableTools = [], DeniedTools = [] });
+    }
+
+    [Fact]
+    public async Task NoEditConfigurationWarnsBeforeLaunchAndEvaluatesTheUnchangedProject()
+    {
+        var evaluated = new List<EvaluationRequest>();
+        using var workflow = new ComparisonWorkflow(_history, new Executor((request, _) =>
+        {
+            bool canEdit = request.Configuration.CanEdit;
+            return Task.FromResult(new ExecutionResult(RunOutcome.Finished,
+                Artifacts: new(canEdit ? "diff --git a/sample.py b/sample.py" : "",
+                    canEdit ? null : "Apply this patch yourself:\ndiff --git a/sample.py b/sample.py"),
+                Cleanup: CleanupStatus.Verified, CandidateIdentity: canEdit ? "edited" : "pinned-baseline",
+                CandidateArchive: "archive"u8.ToArray()));
+        }), Evaluate(request =>
+        {
+            evaluated.Add(request);
+            return [new("acceptance", 1)];
+        }), new Preflight(KeepSettings));
+        var comparison = await workflow.PrepareComparisonAsync(Strategies(Fixed("Editor", "model-e"), ReadOnly(),
+            ReadOnly("No tools") with { AvailableTools = [], DeniedTools = [] }));
+
+        Assert.Equal(["Read only", "No tools"], comparison.LaunchWarnings.Select(warning => warning.ConfigurationId));
+        Assert.All(comparison.LaunchWarnings, warning => Assert.Contains("unchanged project", warning.Message));
+        await workflow.ExecuteAsync(comparison.Id, comparison.PlannedRunCount);
+
+        var runs = workflow.GetRuns(comparison.Id);
+        Assert.All(runs, run => Assert.Equal((RunOutcome.Finished, Correctness.Failed), (run.Outcome, run.Evaluation?.Correctness)));
+        Assert.Equal(["diff --git a/sample.py b/sample.py", "", ""], evaluated.Select(request => request.CodePatch));
+        Assert.Equal(["edited", "pinned-baseline", "pinned-baseline"], evaluated.Select(request => request.CandidateIdentity));
+        var readOnly = runs.Single(run => run.ConfigurationId == "Read only");
+        Assert.Equal(new RunArtifacts("", "Apply this patch yourself:\ndiff --git a/sample.py b/sample.py"),
+            workflow.GetArtifacts(readOnly.Id));
+        Assert.Equal("pinned-baseline", readOnly.CandidateIdentity);
+    }
+
+    [Fact]
+    public async Task PermissionDenialsArePersistedAsRunEvents()
+    {
+        using var workflow = new ComparisonWorkflow(_history, new Executor((request, _) =>
+        {
+            request.Events!.Report(new(RunEventKind.PermissionDenied, "edit"));
+            request.Events.Report(new(RunEventKind.PermissionDenied, "not an identifier"));
+            return Task.FromResult(new ExecutionResult(RunOutcome.Error, Cleanup: CleanupStatus.Verified));
+        }), NoEvaluation, new Preflight(KeepSettings));
+        var comparison = await workflow.PrepareComparisonAsync(Strategies(ReadOnly()));
+        await workflow.ExecuteAsync(comparison.Id, 1);
+
+        var events = workflow.GetEvents(Assert.Single(workflow.GetRuns(comparison.Id)).Id);
+        Assert.Equal([(RunEventKind.PermissionDenied, "edit"), (RunEventKind.PermissionDenied, null)],
+            events.Where(item => item.Kind == RunEventKind.PermissionDenied).Select(item => (item.Kind, item.Name)));
+    }
+
+    [Fact]
+    public void ConfigurationControlsComeFromTheRuntimeAdapter()
+    {
+        ImmutableArray<ConfigurationControl> controls = [new("Tool: view", ControlSupport.Verified, "Host-owned.")];
+        using (var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(KeepSettings, Controls: controls)))
+        {
+            Assert.Equal(controls, workflow.GetConfigurationControls());
+        }
+        using var unconfigured = new ComparisonWorkflow(_history, NoExecution, NoEvaluation);
+        Assert.Empty(unconfigured.GetConfigurationControls());
+    }
+
+    private static PreparedComparison KeepSettings(ComparisonDraft draft) => Prepare(draft) with
+    {
+        Configurations = [.. draft.Configurations.Select(configuration => new Configuration(configuration.Name, configuration.Strategy,
+            configuration.AvailableTools.IsDefault ? ["bash", "create", "edit", "glob", "grep", "view"]
+                : [.. configuration.AvailableTools.Order(StringComparer.Ordinal)],
+            ["blocked"], [], configuration.DeniedTools.IsDefault ? [] : [.. configuration.DeniedTools], configuration.ReasoningEffort))]
+    };
+
     private const string PinnedImage = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
         + "@sha256:2222222222222222222222222222222222222222222222222222222222222222";
 
@@ -1715,8 +1889,11 @@ public sealed class ComparisonWorkflowTests : IDisposable
     }
 
     private sealed record Preflight(Func<ComparisonDraft, PreparedComparison> Prepare, Action<PreparedComparison>? Revalidate = null,
-        ImmutableArray<StrategyAvailability> Strategies = default, string? Secret = null) : IComparisonPreflight
+        ImmutableArray<StrategyAvailability> Strategies = default, string? Secret = null,
+        ImmutableArray<ConfigurationControl> Controls = default) : IComparisonPreflight
     {
+        public ImmutableArray<ConfigurationControl> DescribeControls() => Controls.IsDefault ? [] : Controls;
+
         public bool ContainsCredential(string? value) => Secret is not null && value?.Contains(Secret, StringComparison.Ordinal) == true;
 
         public Task<ImmutableArray<StrategyAvailability>> DiscoverStrategiesAsync(CancellationToken cancellationToken) =>

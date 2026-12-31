@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Copilot;
 using Microsoft.Extensions.AI;
 using Xunit;
 
@@ -22,7 +23,7 @@ public sealed class HostToolHandlersTests : IDisposable
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
-    private HostToolHandlers Handlers() => new(
+    private HostToolHandlers Handlers(ComparisonCore.Configuration? configuration = null) => new(
         (commandLine, standardInput, timeout, _) =>
         {
             _calls.Add((commandLine, standardInput, timeout));
@@ -33,7 +34,7 @@ public sealed class HostToolHandlersTests : IDisposable
             _kills++;
             return _kill();
         },
-        _evidence);
+        _evidence, configuration: configuration);
 
     private sealed class Events : IProgress<ComparisonCore.ExecutionEvent>
     {
@@ -45,6 +46,20 @@ public sealed class HostToolHandlersTests : IDisposable
                 Items.Add(value);
             }
         }
+    }
+
+    [Fact]
+    public async Task ConfiguredTools_BlockDirectDispatchOfDeniedAndHiddenTools()
+    {
+        var configuration = ComparisonPreflight.Effective(new ComparisonCore.ConfigurationDraft("read-only",
+            new(ComparisonCore.ModelStrategyKind.Fixed, "test-model"), ["view", "grep"], ["grep"]));
+        var tools = Handlers(configuration);
+
+        Assert.Equal("rejected", (await tools.GrepAsync("pattern")).Status);
+        Assert.Equal("rejected", (await tools.CreateAsync("new.txt", "text")).Status);
+        Assert.Empty(_calls);
+        Assert.Equal("completed", (await tools.ViewAsync("existing.txt")).Status);
+        Assert.Single(_calls);
     }
 
     [Fact]
@@ -136,6 +151,30 @@ public sealed class HostToolHandlersTests : IDisposable
         Assert.All(_calls.Skip(1), call => Assert.Equal(HostToolHandlers.FileToolTimeout, call.Timeout));
         Assert.Equal(1, _kills);
         Assert.All(Records(), record => Assert.Equal("completed", record.GetProperty("status").GetString()));
+    }
+
+    [Fact]
+    public async Task SessionOptions_RegisterOnlyVisibleToolsWithTheConfiguredReasoningAndPermissions()
+    {
+        var configuration = ComparisonPreflight.Effective(new ComparisonCore.ConfigurationDraft("read-only",
+            new(ComparisonCore.ModelStrategyKind.Fixed, "test-model"), ["view", "grep"], ["grep"], "high"));
+        var options = SdkRuntimeGate.CreateSessionOptions(_evidence, new SdkUsageEvidence(_evidence),
+            SdkRuntimeGate.CreateToolDefinitions(Handlers()), "test-model", configuration);
+
+        Assert.Equal(["grep", "view"], options.Tools!.Definitions!.OfType<AIFunction>().Select(tool => tool.Name).Order());
+        Assert.Equal(new ToolSet().AddCustom("grep").AddCustom("view"), options.Tools.AvailableTools);
+        Assert.Equal("high", options.Inference?.ReasoningEffort);
+        var auto = new PermissionInvocation { ApprovalPolicy = new() { HostAutoApprovalAllowed = true, CanAcceptAssistedApproval = false } };
+        Assert.Equal("reject", (await options.Permissions!.OnRequest!(Custom("grep"), auto)).Kind);
+        Assert.Equal("approve-once", (await options.Permissions.OnRequest(Custom("view"), auto)).Kind);
+
+        var none = SdkRuntimeGate.CreateSessionOptions(_evidence, new SdkUsageEvidence(_evidence),
+            SdkRuntimeGate.CreateToolDefinitions(Handlers()), "test-model", configuration with { Tools = [], DeniedTools = [] });
+        Assert.Empty(none.Tools!.Definitions!);
+        Assert.Empty(none.Tools.AvailableTools!);
+        Assert.Null(SdkRuntimeGate.CreateSessionOptions(_evidence, new SdkUsageEvidence(_evidence), []).Inference.ReasoningEffort);
+
+        static PermissionRequestCustomTool Custom(string name) => new() { ToolName = name, ToolDescription = "ignored" };
     }
 
     [Fact]

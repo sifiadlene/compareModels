@@ -27,7 +27,7 @@ public sealed record HostToolResult(string Status, string Output, int? ExitCode,
 /// call in flight is cancelled. Each call is reported to <c>events</c> by tool name only.
 /// </remarks>
 public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWorkload, EvidenceStore evidence,
-    IProgress<ExecutionEvent>? events = null, CancellationToken stop = default)
+    IProgress<ExecutionEvent>? events = null, CancellationToken stop = default, Configuration? configuration = null)
 {
     public const int MaxArgumentLength = 16 * 1024;
     public const int MaxFileBytes = 1024 * 1024;
@@ -67,12 +67,13 @@ public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWork
     private bool _poisoned;
 
     public static HostToolHandlers ForExecutor(MxcExecutor executor, EvidenceStore evidence,
-        IProgress<ExecutionEvent>? events = null, CancellationToken stop = default) => new(
+        IProgress<ExecutionEvent>? events = null, CancellationToken stop = default, Configuration? configuration = null) => new(
         executor.RunToolAsync,
         executor.KillWorkloadAsync,
         evidence,
         events,
-        stop);
+        stop,
+        configuration);
 
     public Task<HostToolResult> BashAsync(string command, int? timeoutSeconds = null, CancellationToken cancellationToken = default) =>
         InvokeAsync("bash", [command, timeoutSeconds?.ToString() ?? ""], () =>
@@ -146,6 +147,14 @@ public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWork
             if (stop.IsCancellationRequested)
             {
                 return Ended(tool, argumentsSha256, started);
+            }
+            if (configuration is not null && (!configuration.Tools.Contains(tool)
+                || (!configuration.DeniedTools.IsDefault && configuration.DeniedTools.Contains(tool))))
+            {
+                var denied = Reject("tool not permitted by the Configuration");
+                Record(tool, argumentsSha256, denied, started);
+                events?.Report(new(RunEventKind.PermissionDenied, tool));
+                return denied;
             }
             events?.Report(new(RunEventKind.ToolStarted, tool));
             result = await ExecuteAsync(prepare, call.Token);

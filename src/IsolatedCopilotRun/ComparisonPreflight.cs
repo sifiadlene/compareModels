@@ -96,11 +96,28 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
             {
                 throw new ComparisonBlockedException($"Configuration '{configuration.Name}' needs an exact model ID.");
             }
+            Effective(configuration);
         }
     }
 
     public bool ContainsCredential(string? value) =>
         SdkRuntimeGate.IsConfiguredCredential(_credential) && value?.Contains(_credential!, StringComparison.Ordinal) == true;
+
+    public ImmutableArray<ConfigurationControl> DescribeControls() =>
+    [
+        .. SdkRuntimeGate.ToolNames.Select(tool => new ConfigurationControl($"Tool: {tool}", ControlSupport.Verified,
+            "Host-owned tool run in the executor. Preflight and each Run verify the session initializes exactly the visible tools.",
+            tool)),
+        new("Tool permission denial", ControlSupport.Verified, "Enforced by the host for every model: a denied tool stays "
+            + "visible, the executor refuses to dispatch it, and each runtime permission request for it is rejected without "
+            + "prompting and recorded. Denial is separate from tool visibility and from the Task network policy."),
+        new("Reasoning effort", ControlSupport.Experimental, "Offered only from the model's catalog list. Set through the SDK "
+            + "session options and refused unless the session reports the requested effort; never substituted."),
+        new("Reasoning summary", ControlSupport.Unsupported, "Not configurable here; disabling summaries would not disable reasoning."),
+        new("Web tools", ControlSupport.Unsupported, "Not available: the host inference guard refuses provider-hosted tools."),
+        new("MCP servers", ControlSupport.Unsupported, "Not available: protected Runs verify that no MCP server is configured."),
+        new("Memory", ControlSupport.Unsupported, "Not available: each Run starts a fresh session without memory.")
+    ];
 
     public async Task<PreparedComparison> PrepareAsync(ComparisonDraft draft, CancellationToken cancellationToken)
     {
@@ -108,7 +125,7 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
         if (new[] { task.RepositoryPath, task.Commit, task.Prompt, task.Packages, task.SetupCommand, task.AcceptanceCommand }
                 .Concat(task.AcceptanceArguments.IsDefault ? [] : task.AcceptanceArguments)
                 .Concat(draft.Configurations.IsDefault ? []
-                    : draft.Configurations.SelectMany(configuration => new[] { configuration.Name, configuration.Strategy.ModelId }))
+                    : draft.Configurations.SelectMany(configuration => configuration.SettingsText()))
                 .Any(ContainsCredential))
         {
             throw new UnsafeDraftException("The draft contains the configured Copilot credential, so it was not saved.");
@@ -211,8 +228,7 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
             }
             foreach (var configuration in draft.Configurations)
             {
-                string? refusal = await VerifyAdmissionAsync(image, agent, wslVersion, configuration.Name,
-                    configuration.Strategy.ModelId!, cancellationToken);
+                string? refusal = await VerifyAdmissionAsync(image, agent, wslVersion, Effective(configuration), cancellationToken);
                 if (refusal is not null)
                 {
                     throw Admission(preparation, refusal);
@@ -220,7 +236,7 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
             }
             return new(new("task", commit, task.Prompt, environment, task.Limits.RunTimeout, ProtectedLineEvaluation.Timeout, [check],
                     Path.GetFullPath(task.RepositoryPath), identity, ImageIdentity(agent), task.SetupCommand, prepared),
-                [.. draft.Configurations.Select(configuration => Effective(configuration.Name, configuration.Strategy))],
+                [.. draft.Configurations.Select(Effective)],
                 preparation);
         }
         catch (RunInfrastructureException exception)
@@ -233,24 +249,59 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
         }
     }
 
-    /// <summary>The settings every protected Run uses; only the Model strategy is chosen by the user.</summary>
     internal static Configuration Effective(string name, ModelStrategy strategy) =>
-        new(name, strategy, [.. SdkRuntimeGate.ToolNames],
+        Effective(new(name, strategy));
+
+    internal static Configuration Effective(ConfigurationDraft draft)
+    {
+        var visible = draft.AvailableTools.IsDefault ? [.. SdkRuntimeGate.ToolNames] : Normalize(draft.AvailableTools, "visible");
+        var denied = draft.DeniedTools.IsDefault ? [] : Normalize(draft.DeniedTools, "denied");
+        if (denied.Any(tool => !visible.Contains(tool)))
+        {
+            throw new ComparisonBlockedException($"Configuration '{draft.Name}' denies a tool that is not visible.");
+        }
+        // The values the pinned SDK documents for a session's reasoning effort; the model's own list is checked at admission.
+        if (draft.ReasoningEffort is not null && !SdkRuntimeGate.IsSessionReasoningEffort(draft.ReasoningEffort))
+        {
+            throw new ComparisonBlockedException($"Configuration '{draft.Name}' requests an unverified reasoning effort.");
+        }
+        return new(draft.Name, draft.Strategy, visible,
             ["Task networking blocked", "Agent GitHub sign-in only; guarded Enterprise inference",
              "Exact model allowlist; no Auto or Fusion routing", "No web, MCP, or auto-continuation",
-             "No host mounts, host tools, or publication"], []);
+             "No host mounts, host tools, or publication"], [], denied, draft.ReasoningEffort);
+
+        ImmutableArray<string> Normalize(ImmutableArray<string> names, string kind)
+        {
+            if (names.Length > SdkRuntimeGate.ToolNames.Length)
+            {
+                throw new ComparisonBlockedException($"Configuration '{draft.Name}' may list at most {SdkRuntimeGate.ToolNames.Length} {kind} tools.");
+            }
+            if (names.Any(name => !SdkRuntimeGate.IsHostOwnedToolName(name)))
+            {
+                throw new ComparisonBlockedException($"Configuration '{draft.Name}' lists an unknown {kind} tool.");
+            }
+            if (names.Distinct(StringComparer.Ordinal).Count() != names.Length)
+            {
+                throw new ComparisonBlockedException($"Configuration '{draft.Name}' lists a duplicate {kind} tool.");
+            }
+            return [.. names.Order(StringComparer.Ordinal)];
+        }
+    }
 
     /// <summary>
     /// Opens a verified session for one exact model: the account catalog must enable it and the runtime must enforce it as
-    /// the only allowed model. Returns the refusal, or null when admitted. No model request is sent.
+    /// the only allowed model, initialize exactly its visible tools and apply its reasoning effort. Returns the refusal, or
+    /// null when admitted. No model request is sent.
     /// </summary>
-    private async Task<string?> VerifyAdmissionAsync(PreparedImage image, PreparedImage agent, Version wslVersion, string name,
-        string model, CancellationToken cancellationToken)
+    private async Task<string?> VerifyAdmissionAsync(PreparedImage image, PreparedImage agent, Version wslVersion,
+        Configuration configuration, CancellationToken cancellationToken)
     {
-        string prefix = $"Configuration '{name}' ({model}) was not admitted for this account and runtime";
+        string model = configuration.Strategy.ModelId!;
+        string prefix = $"Configuration '{configuration.Id}' ({model}) was not admitted for this account and runtime";
         try
         {
-            await WithVerifiedSessionAsync(Guid.NewGuid(), model, image, agent, wslVersion, null, null, cancellationToken);
+            await WithVerifiedSessionAsync(Guid.NewGuid(), model, image, agent, wslVersion, null, null, cancellationToken,
+                configuration: configuration);
             return null;
         }
         catch (ComparisonBlockedException exception) when (exception is not TaskPreparationException)
@@ -439,8 +490,8 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
             // Every strategy is admitted again before the first Run, so a later strategy cannot fail after billable work began.
             foreach (var configuration in comparison.Configurations)
             {
-                if (await VerifyAdmissionAsync(inputs.TaskImage, inputs.AgentImage, inputs.WslVersion, configuration.Id,
-                    configuration.Strategy.ModelId!, cancellationToken) is { } refusal)
+                if (await VerifyAdmissionAsync(inputs.TaskImage, inputs.AgentImage, inputs.WslVersion, configuration,
+                    cancellationToken) is { } refusal)
                 {
                     throw new ComparisonBlockedException(refusal);
                 }
@@ -481,9 +532,11 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
 
     private static void VerifyConfiguration(Configuration configuration)
     {
-        var expected = Effective(configuration.Id, configuration.Strategy);
+        var expected = Effective(new(configuration.Id, configuration.Strategy, configuration.Tools,
+            configuration.DeniedTools, configuration.ReasoningEffort));
         if (configuration.Strategy.Kind != ModelStrategyKind.Fixed || !SdkRuntimeGate.IsModelId(configuration.Strategy.ModelId)
             || configuration.Tools.IsDefault || !configuration.Tools.SequenceEqual(expected.Tools)
+            || (!configuration.DeniedTools.IsDefault && !configuration.DeniedTools.SequenceEqual(expected.DeniedTools))
             || configuration.Permissions.IsDefault || !configuration.Permissions.SequenceEqual(expected.Permissions)
             || !configuration.InitialContext.IsDefaultOrEmpty)
         {
@@ -562,7 +615,8 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
         ComparisonSnapshot? baseline,
         Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit, CancellationToken token,
         Func<MxcExecutor, EvidenceStore, CancellationToken, Task>? capture = null, Func<ImmutableArray<StrategyAvailability>, Task>? catalog = null,
-        TimeSpan? runTimeout = null, IProgress<ExecutionEvent>? events = null, CancellationToken toolStop = default)
+        TimeSpan? runTimeout = null, IProgress<ExecutionEvent>? events = null, CancellationToken toolStop = default,
+        Configuration? configuration = null)
     {
         if (_credential is not { } credential || !SdkRuntimeGate.IsConfiguredCredential(credential))
         {
@@ -598,7 +652,7 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
                 }
                 events?.Report(new(RunEventKind.Stage, "AgentSetup"));
                 await SdkRuntimeGate.VerifyComparisonSessionAsync(paths, agent, executor, credential, model, evidence,
-                    report, ledger, setup.Token, submit, catalog, runTimeout, events, toolStop);
+                    report, ledger, setup.Token, submit, catalog, runTimeout, events, toolStop, configuration);
                 if (capture is not null)
                 {
                     await capture(executor, evidence, token);

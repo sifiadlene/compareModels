@@ -268,6 +268,14 @@ unsandboxed fallback.
 * Distinguish tool availability, permission decisions, and network policy.
   Disabling reasoning summaries does not disable reasoning; hiding a web tool
   does not prevent shell or MCP network access.
+  The protected MXC backend exposes each host-owned tool (`bash`, `view`,
+  `create`, `edit`, `glob`, `grep`) as a verified visibility setting, tool
+  permission denial as a separate verified setting (a denied tool stays
+  visible; denial wins), and reasoning effort as experimental, offered only
+  from the model's catalog list. Web tools, MCP servers, memory, and reasoning
+  summaries are marked unsupported. Preflight and every Run verify the session
+  initializes exactly the visible tools and reports the requested reasoning
+  effort; otherwise the Configuration is refused, never substituted.
 * Provide blocked, allowlisted, and unrestricted task network policies.
   Necessary inference-service connectivity is distinct from task internet
   access. Unsupported combinations fail preflight.
@@ -289,7 +297,12 @@ unsandboxed fallback.
 * Require a disposable sandbox without an unsandboxed fallback. A working
   directory or Git worktree alone does not establish a security boundary.
 * Fix permissions before launch. Deny and record out-of-policy actions without
-  prompting for selective mid-Run approval or coaching.
+  prompting for selective mid-Run approval or coaching. The protected backend
+  approves only host-owned tool requests for visible, undenied tools; every
+  other request, including one needing human approval or arriving after the
+  Run ended, is rejected, written to `permissions.jsonl`, and recorded as a
+  `PermissionDenied` Run event. The executor dispatch path independently
+  refuses hidden or denied tools, even without an SDK permission callback.
 * Grant no repository-push or publishing capability by default. Require
   approval before publishing, automatic prerequisite installation, or elevated
   system changes.
@@ -329,7 +342,9 @@ unsandboxed fallback.
   human review note on a terminal Run separately from automated Correctness.
 * For a Configuration with no editing mechanism, warn before execution, retain
   the response, and evaluate the unchanged project. Do not apply a generated
-  patch on the competitor's behalf.
+  patch on the competitor's behalf. The protected backend keeps the final
+  agent response as the Run transcript (text containing a registered secret withheld,
+  long text truncated after 65,536 characters).
 * Never retry automatically. On restart, mark unfinished Runs interrupted,
   preserve available evidence, and clean up only app-owned containers.
   Explicit reruns always start fresh.
@@ -558,7 +573,7 @@ the MXC WSLc agent workload with `RuntimeConnection.ForTcp(host, port)`.
 | Fixed permissions | `Permissions.OnRequest`; kinds include shell, read, write, URL, MCP, custom tool, memory | Documented |
 | MCP | `Mcp.Servers` (`McpStdioServerConfig`, `McpHttpServerConfig`), per-server `Tools`, `Mcp.DisabledServers` | Documented; no custom MCP launcher |
 | Network | Experimental `Network` proxy callbacks; `allowedUrls` and `sandbox` settings; `Permissions.Sandbox` for MCP | Not an egress firewall; coverage of web tools, remote MCP, and provider-hosted search is unverified |
-| Models | `ListModelsAsync` with policy and billing multiplier; `Inference.ReasoningEffort`; Auto tiers | Documented |
+| Models | `ListModelsAsync` with policy and billing multiplier; `Inference.ReasoningEffort`; Auto tiers | Documented; a requested reasoning effort must be in the model's `SupportedReasoningEfforts` and reported by `Model.GetCurrentAsync`, otherwise preflight refuses it |
 | Usage | `AssistantUsageEvent`, `SessionAutoModeResolvedEvent`, `SessionUsageCheckpointEvent` | Documented; fields may be absent |
 | Context controls | `Skills`, `Instructions`, `Agents`, `State.Memory`, `Tools.Search`, `Hooks` | Documented |
 | Lifecycle | `AbortAsync` stops the turn, not processes; `ResumeSessionAsync`, `DeleteSessionAsync` | Documented |

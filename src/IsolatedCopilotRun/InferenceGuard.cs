@@ -19,8 +19,8 @@ internal sealed record InferenceDecision(
 /// never recorded.
 /// </summary>
 internal sealed class InferenceGuard(string apiHost, IReadOnlyCollection<string> toolNames, bool comparison = false,
-    string? model = null)
-    : CopilotRequestHandler(comparison ? ComparisonTransport : null)
+    string? model = null, HttpClient? transport = null)
+    : CopilotRequestHandler(transport ?? (comparison ? ComparisonTransport : null))
 {
     private static readonly HttpClient ComparisonTransport = new(new HttpClientHandler { AllowAutoRedirect = false });
     private volatile bool _inferenceEnabled;
@@ -131,7 +131,7 @@ internal sealed class InferenceGuard(string apiHost, IReadOnlyCollection<string>
             {
                 return (string.Join(",", names), $"tool type '{type ?? "unreadable"}' is not a host function");
             }
-            var name = tool!["name"] ?? tool["function"]?["name"];
+            var name = tool!["name"] ?? (tool["function"] as JsonObject)?["name"];
             string? toolName = name is JsonValue v && v.TryGetValue(out string? n) ? n : null;
             if (toolName is null || !toolNames.Contains(toolName))
             {

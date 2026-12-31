@@ -39,10 +39,21 @@
                 <StackPanel x:Name="ConfigurationForm" Spacing="8">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <ComboBox x:Name="Strategies" Header="Model strategy" PlaceholderText="Discover strategies first" MinWidth="420"
-                                  DisplayMemberPath="Label" AutomationProperties.AutomationId="ModelStrategies" />
+                                  DisplayMemberPath="Label" SelectionChanged="Strategies_SelectionChanged"
+                                  AutomationProperties.AutomationId="ModelStrategies" />
                         <Button x:Name="DiscoverButton" Content="Discover strategies" Click="Discover_Click" VerticalAlignment="Bottom"
                                 AutomationProperties.AutomationId="DiscoverStrategies" />
                     </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <ListView x:Name="VisibleTools" Header="Visible tools (none selected: no editing tools)" SelectionMode="Multiple"
+                                  MinWidth="200" MaxHeight="220" AutomationProperties.AutomationId="VisibleTools" />
+                        <ListView x:Name="DeniedTools" Header="Denied tool permissions (stay visible)" SelectionMode="Multiple"
+                                  MinWidth="200" MaxHeight="220" AutomationProperties.AutomationId="DeniedTools" />
+                        <ComboBox x:Name="ReasoningEfforts" Header="Reasoning effort (model catalog only)" MinWidth="200"
+                                  AutomationProperties.AutomationId="ReasoningEffort" />
+                    </StackPanel>
+                    <TextBlock x:Name="ControlSupportText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                               AutomationProperties.AutomationId="ConfigurationControls" />
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <TextBox x:Name="ConfigurationName" Header="Configuration name" MinWidth="420"
                                  AutomationProperties.AutomationId="ConfigurationName" />

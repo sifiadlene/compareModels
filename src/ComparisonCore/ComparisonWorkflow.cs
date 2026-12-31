@@ -75,11 +75,14 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
 
     private void RefuseCredential(ConfigurationDraft draft)
     {
-        if (preflight is not null && (preflight.ContainsCredential(draft.Name) || preflight.ContainsCredential(draft.Strategy.ModelId)))
+        if (preflight is not null && draft.SettingsText().Any(preflight.ContainsCredential))
         {
             throw new UnsafeDraftException("The Configuration contains the configured Copilot credential, so it was not saved.");
         }
     }
+
+    /// <summary>The most available or denied tool names one Configuration may list; the runtime may support fewer.</summary>
+    public const int MaxConfigurationTools = 32;
 
     private static void ValidateConfiguration(ConfigurationDraft draft)
     {
@@ -92,6 +95,30 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             throw new ArgumentException("A Configuration needs a name of at most 64 characters and a fixed model ID, or Auto or "
                 + "Fusion without one.", nameof(draft));
         }
+        static bool Listed(ImmutableArray<string> tools) => tools.IsDefault || (tools.Length <= MaxConfigurationTools
+            && tools.All(tool => tool is { Length: > 0 and <= 64 } && !tool.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))));
+        if (!Listed(draft.AvailableTools) || !Listed(draft.DeniedTools)
+            || draft.ReasoningEffort is { } effort && (effort.Length is 0 or > 32 || !effort.All(char.IsAsciiLetterOrDigit)))
+        {
+            throw new ArgumentException($"A Configuration may list at most {MaxConfigurationTools} available and denied tools, each "
+                + "named without spaces in at most 64 characters, and a reasoning effort of at most 32 letters or digits.", nameof(draft));
+        }
+    }
+
+    /// <summary>The runtime's Configuration options, each marked verified, experimental, unverified, or unsupported.</summary>
+    public ImmutableArray<ConfigurationControl> GetConfigurationControls()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return preflight?.DescribeControls() ?? [];
+    }
+
+    private static bool KeepsSettings(Configuration prepared, ConfigurationDraft requested)
+    {
+        static bool Same(ImmutableArray<string> actual, ImmutableArray<string> expected) => !actual.IsDefault
+            && actual.Order(StringComparer.Ordinal).SequenceEqual(expected.Order(StringComparer.Ordinal), StringComparer.Ordinal);
+        return (requested.AvailableTools.IsDefault || Same(prepared.Tools, requested.AvailableTools))
+            && (requested.DeniedTools.IsDefault ? prepared.DeniedTools.IsDefaultOrEmpty : Same(prepared.DeniedTools, requested.DeniedTools))
+            && prepared.ReasoningEffort == requested.ReasoningEffort;
     }
 
     /// <summary>
@@ -231,6 +258,8 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             : configurations.Length != draft.Configurations.Length || configurations.Zip(draft.Configurations)
                 .Any(pair => pair.First.Id != pair.Second.Name || pair.First.Strategy != pair.Second.Strategy)
                 ? "Preflight did not keep every requested Model strategy, so none was substituted. Review the Configurations."
+            : configurations.Zip(draft.Configurations).Any(pair => !KeepsSettings(pair.First, pair.Second))
+                ? "Preflight changed a requested tool or reasoning setting, so the Configuration was not substituted. Review the Configurations."
             : draft.Task.Limits.CpuCount is not null || draft.Task.Limits.MemoryMiB is not null
                 || draft.Task.Limits.RunTimeout != prepared.Task.RunTimeout
                 || !TaskLimits.IsSupportedRunTimeout(prepared.Task.RunTimeout)
@@ -410,7 +439,8 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             throw new ComparisonBlockedException("A Task of this Comparison is no longer saved, so it cannot be rerun.");
         }
         var draft = new ComparisonDraft(tasks[0]!.Draft,
-            [.. comparison.Configurations.Select(configuration => new ConfigurationDraft(configuration.Id, configuration.Strategy))],
+            [.. comparison.Configurations.Select(configuration => new ConfigurationDraft(configuration.Id, configuration.Strategy,
+                configuration.Tools, configuration.DeniedTools, configuration.ReasoningEffort))],
             Repetitions: comparison.Repetitions, OtherTasks: [.. tasks.Skip(1).Select(task => task!.Id)]);
         return PrepareComparisonAsync(draft, tasks[0]!.Id, preparing, cancellationToken, useSavedDraft: true);
     }
@@ -788,7 +818,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         public void Report(ExecutionEvent value)
         {
             if (value.Kind is RunEventKind.Stage or RunEventKind.ToolStarted or RunEventKind.ToolCompleted
-                or RunEventKind.ToolFailed or RunEventKind.Session)
+                or RunEventKind.ToolFailed or RunEventKind.Session or RunEventKind.PermissionDenied)
             {
                 Add(value.Kind, value.Name);
             }
