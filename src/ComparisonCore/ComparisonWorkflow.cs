@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 
 namespace ComparisonCore;
 
-public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor executor, IRunEvaluator evaluator,
+public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExecutor executor, IRunEvaluator evaluator,
     IComparisonPreflight? preflight = null) : IDisposable
 {
     private readonly ComparisonHistory _history = Recover(new(historyDirectory), executor);
@@ -117,7 +117,7 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         if (servers.Length > MaxMcpServers
             || servers.Select(server => server.Name).Distinct(StringComparer.Ordinal).Count() != servers.Length
             || servers.Any(server => !Identifier(server.Name, 16, tool: false)
-                || server.Command.IsDefaultOrEmpty || server.Command.Length > 16 || server.Command[0].Length == 0
+                || server.Command.IsDefaultOrEmpty || server.Command.Length > 16 || string.IsNullOrEmpty(server.Command[0])
                 || server.Command.Any(argument => argument is null || argument.Length > 1024 || argument.Any(char.IsControl))
                 || server.AllowedTools.IsDefaultOrEmpty || server.AllowedTools.Length > MaxMcpTools
                 || server.AllowedTools.Any(tool => !Identifier(tool, 40, tool: true))
@@ -129,7 +129,21 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
                 + $"without control characters, and 1 to {MaxMcpTools} distinct tool names of at most 40 letters, digits, '_' or '-'.",
                 nameof(draft));
         }
+        if (servers.Any(server => server.Command.Any(CarriesCredential)))
+        {
+            throw new ArgumentException("A local MCP server command may not carry a credential option such as --token or "
+                + "API_KEY=value: commands are saved and recorded with the Configuration, and separately granted MCP credentials "
+                + "are not supported.", nameof(draft));
+        }
     }
+
+    /// <summary>An option or assignment whose name suggests a credential, such as <c>--api-key</c> or <c>GITHUB_TOKEN=x</c>.</summary>
+    private static bool CarriesCredential(string argument) => (argument.StartsWith('-') || argument.Contains('='))
+        && CredentialName().IsMatch(argument.Split('=', 2)[0]);
+
+    [System.Text.RegularExpressions.GeneratedRegex("token|secret|passw|api.?key|credential|auth|bearer",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    private static partial System.Text.RegularExpressions.Regex CredentialName();
 
     /// <summary>The runtime's Configuration options, each marked verified, experimental, unverified, or unsupported.</summary>
     public ImmutableArray<ConfigurationControl> GetConfigurationControls()
@@ -137,6 +151,12 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
         ObjectDisposedException.ThrowIf(_disposed, this);
         return preflight?.DescribeControls() ?? [];
     }
+
+    /// <summary>Whether two Tasks' admitted Configurations carry the same local MCP contracts, in order.</summary>
+    private static bool SameContracts(ImmutableArray<Configuration> first, ImmutableArray<Configuration> other) =>
+        first.Length == other.Length && first.Zip(other).All(pair =>
+            (pair.First.McpServers.IsDefault ? [] : pair.First.McpServers).Select(server => server.Contract).SequenceEqual(
+                (pair.Second.McpServers.IsDefault ? [] : pair.Second.McpServers).Select(server => server.Contract)));
 
     private static bool KeepsSettings(Configuration prepared, ConfigurationDraft requested)
     {
@@ -233,7 +253,13 @@ public sealed class ComparisonWorkflow(string historyDirectory, IRunExecutor exe
             {
                 try
                 {
-                    tasks.Add((await PrepareTaskAsync(draft with { Task = other.Draft }, other.Id, other, cancellationToken)).Task);
+                    var (task, admitted) = await PrepareTaskAsync(draft with { Task = other.Draft }, other.Id, other, cancellationToken);
+                    if (!SameContracts(configurations, admitted))
+                    {
+                        throw new ComparisonBlockedException("Its local MCP servers admitted different tools than the edited "
+                            + "Task's, so the Configurations cannot be shared. Run it in a separate Comparison.");
+                    }
+                    tasks.Add(task);
                 }
                 catch (ComparisonBlockedException exception) when (exception is not UnsafeDraftException
                     && !cancellationToken.IsCancellationRequested)

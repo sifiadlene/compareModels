@@ -1912,6 +1912,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
             ReadOnly() with { McpServers = [Notes with { Command = default }] },
             ReadOnly() with { McpServers = [Notes with { Command = [] }] },
             ReadOnly() with { McpServers = [Notes with { Command = [""] }] },
+            ReadOnly() with { McpServers = [Notes with { Command = [null!, "tools/notes.py"] }] },
             ReadOnly() with { McpServers = [Notes with { Command = ["python3", "a\0b"] }] },
             ReadOnly() with { McpServers = [Notes with { Command = ["python3", "a\nb"] }] },
             ReadOnly() with { McpServers = [Notes with { Command = [.. Enumerable.Repeat("x", 17)] }] },
@@ -1941,6 +1942,22 @@ public sealed class ComparisonWorkflowTests : IDisposable
             Assert.Throws<UnsafeDraftException>(() => workflow.SaveConfiguration(ReadOnly() with { McpServers = [secret] }));
             await Assert.ThrowsAsync<UnsafeDraftException>(() => workflow.PrepareComparisonAsync(Strategies(ReadOnly() with { McpServers = [secret] })));
         }
+        // Another service's credential would be persisted in saved and effective Configurations, so launch options that carry
+        // one are refused until a separate, unsaved grant exists.
+        foreach (string[] command in new[]
+        {
+            new[] { "python3", "server.py", "--token=other-secret" },
+            ["python3", "server.py", "--api-key", "other-secret"],
+            ["python3", "server.py", "-password=x"],
+            ["env", "GITHUB_TOKEN=other-secret", "python3", "server.py"],
+            ["python3", "server.py", "--Client-Secret=x"],
+            ["python3", "server.py", "--auth-header", "Bearer x"]
+        })
+        {
+            var credential = ReadOnly() with { McpServers = [Notes with { Command = [.. command] }] };
+            Assert.Contains("credential", Assert.Throws<ArgumentException>(() => workflow.SaveConfiguration(credential)).Message);
+            await Assert.ThrowsAsync<ArgumentException>(() => workflow.PrepareComparisonAsync(Strategies(credential)));
+        }
         Assert.Empty(workflow.GetSavedConfigurations());
         Assert.Equal(0, preflights);
         // The largest accepted lists are saved for the runtime to verify.
@@ -1950,6 +1967,26 @@ public sealed class ComparisonWorkflowTests : IDisposable
                 new string('s', 15) + index, [.. Enumerable.Repeat(new string('a', 1024), 16)],
                 [.. Enumerable.Range(0, 16).Select(tool => $"{new string('t', 38)}{tool:D2}")]))]
         });
+    }
+
+    [Fact]
+    public async Task SavedTasksWhoseMcpServersAdmitDifferentToolsCannotShareAComparison()
+    {
+        // Each Task's servers are admitted from its own starting state, so a contract can differ between Tasks.
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation,
+            new Preflight(draft => KeepSettings(draft, contract: draft.Task.Prompt == "Second" ? "second" : "first")));
+        var withMcp = Fixed("With MCP", "model-m") with { McpServers = [Notes] };
+        await workflow.PrepareComparisonAsync(Draft with { Configurations = [withMcp] });
+        var first = Assert.Single(workflow.GetSavedTasks());
+
+        var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareComparisonAsync(
+            new ComparisonDraft(Draft.Task with { Prompt = "Second" }, [withMcp], Repetitions: 1, OtherTasks: [first.Id])));
+
+        Assert.Contains($"Saved Task {first.Id}", refusal.Message);
+        Assert.Contains("MCP", refusal.Message);
+        var same = await workflow.PrepareComparisonAsync(
+            new ComparisonDraft(Draft.Task with { Prompt = "Third" }, [withMcp], Repetitions: 1, OtherTasks: [first.Id]));
+        Assert.Equal(2, same.Tasks.Length);
     }
 
     [Fact]
