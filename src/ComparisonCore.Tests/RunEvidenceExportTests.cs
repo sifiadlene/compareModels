@@ -287,6 +287,10 @@ public sealed class RunEvidenceExportTests : IDisposable
     [InlineData("json_set(payload, '$.Evaluation', json('{\"Commands\":[{}]}'))")]
     [InlineData("json_set(payload, '$.Evaluation', json('{\"Commands\":[{\"Tests\":null}]}'))")]
     [InlineData("json_set(payload, '$.Evaluation', json('{\"Commands\":[{\"Tests\":[null]}]}'))")]
+    [InlineData("json_set(payload, '$.Evaluation', json('{\"Commands\":[{\"Outcome\":999,\"Tests\":[]}]}'))")]
+    [InlineData("json_set(payload, '$.Evaluation', json('{\"Commands\":[{\"Tests\":[{\"Outcome\":999}]}]}'))")]
+    [InlineData("json_set(payload, '$.Usage', json('{\"Attribution\":[null]}'))")]
+    [InlineData("json_set(payload, '$.Models', json('{}'))")]
     public async Task UnreadableRunKeepsItsOriginalSlotAndOwnedEvidence(string expression)
     {
         Guid comparisonId;
@@ -303,6 +307,45 @@ public sealed class RunEvidenceExportTests : IDisposable
         Assert.Equal((runId, 0), (run.Id, run.Sequence));
         Assert.Contains("unreadable", run.Diagnostic);
         Assert.Equal("kept patch", reopened.GetArtifacts(runId).CodePatch);
+    }
+
+    [Fact]
+    public async Task OutOfRangeStoredSlotDoesNotHideTheScheduledSlot()
+    {
+        Guid comparisonId;
+        using (var workflow = Open())
+        {
+            comparisonId = Create(workflow).Id;
+            await workflow.ExecuteAsync(comparisonId, 1);
+        }
+        UpdateHistory("UPDATE runs SET sequence = 500, payload = json_set(payload, '$.Sequence', 500)");
+        using var reopened = Open();
+        Assert.Equal(0, Assert.Single(reopened.GetRuns(comparisonId)).Sequence);
+        Assert.Equal(1, reopened.QuarantinedHistoryRows);
+    }
+
+    [Theory]
+    [InlineData("$.Configurations[0].Tools")]
+    [InlineData("$.Configurations[0].Permissions")]
+    [InlineData("$.Configurations[0].InitialContext")]
+    public void MissingConfigurationArraysAreQuarantined(string missingPath)
+    {
+        using (var workflow = Open())
+        {
+            Create(workflow);
+        }
+        UpdateHistory($"UPDATE comparisons SET payload = json_remove(payload, '{missingPath}')");
+        using var reopened = Open();
+        Assert.Empty(reopened.GetComparisons());
+        Assert.Equal(1, reopened.QuarantinedHistoryRows);
+    }
+
+    [Fact]
+    public void UsageWithoutAggregateCountsDistinguishesUnavailableAndAttributedCounts()
+    {
+        Assert.Equal(UsageCompleteness.Unavailable, new ReportedUsage().Completeness);
+        Assert.Equal(UsageCompleteness.Unavailable, new ReportedUsage(Attribution: []).Completeness);
+        Assert.Equal(UsageCompleteness.Partial, new ReportedUsage(Attribution: [null!, new(InputTokens: 1)]).Completeness);
     }
 
     [Fact]

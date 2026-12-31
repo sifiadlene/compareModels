@@ -799,13 +799,13 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
                 }
                 var recorded = runs.Select(run => run.Sequence).ToHashSet();
                 var plan = Schedule(comparison);
-                var quarantined = recorded.Count < plan.Count ? history.ReadQuarantinedRunSlots(comparison.Id) : null;
+                var quarantined = history.ReadQuarantinedRunSlots(comparison.Id);
                 for (int sequence = 0; sequence < plan.Count; sequence++)
                 {
                     if (!recorded.Contains(sequence))
                     {
                         var (task, repetition, configuration) = plan[sequence];
-                        bool unreadable = quarantined!.TryGetValue(sequence, out string? savedId);
+                        bool unreadable = quarantined.TryGetValue(sequence, out string? savedId);
                         var recovered = NotStarted(comparison.Id, sequence, task, repetition, configuration, RunOutcome.Interrupted,
                             unreadable ? UnreadableRun : "Not started: the app stopped before this Run. Start a fresh Comparison to run it.");
                         if (Guid.TryParseExact(savedId, "N", out Guid runId) && savedId == runId.ToString("N"))

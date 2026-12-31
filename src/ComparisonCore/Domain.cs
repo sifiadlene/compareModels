@@ -200,7 +200,7 @@ public sealed record ReportedUsage(
     public UsageCompleteness Completeness =>
         InputTokens is null && OutputTokens is null && CacheReadTokens is null
             && CacheWriteTokens is null && ReasoningTokens is null
-            && !(Attribution is { IsDefaultOrEmpty: false } entries && entries.Any(entry => entry.HasTokenCounts))
+            && !(Attribution is { IsDefaultOrEmpty: false } entries && entries.Any(entry => entry?.HasTokenCounts == true))
             ? UsageCompleteness.Unavailable
             : IsPartial || TotalTokens is null ? UsageCompleteness.Partial : UsageCompleteness.Complete;
 

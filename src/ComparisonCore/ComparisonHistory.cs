@@ -66,21 +66,40 @@ internal sealed class ComparisonHistory : IDisposable
             {
                 Execute(transaction, "ALTER TABLE quarantined_history ADD COLUMN sequence INTEGER");
             }
+            var plannedCounts = new Dictionary<Guid, int>();
             Quarantine<Comparison>(transaction, "comparisons", (id, _, _, row) =>
-                Key(row.Id) == id && !row.Tasks.IsDefaultOrEmpty && !row.Configurations.IsDefaultOrEmpty &&
-                row.Repetitions > 0 && (long)row.Tasks.Length * row.Configurations.Length * row.Repetitions <= ComparisonWorkflow.MaxPlannedRuns &&
-                row.Tasks.All(task => task is not null && !task.Checks.IsDefault && task.Checks.All(check => check is not null)) &&
-                row.Configurations.All(config => config is not null && config.Strategy is not null && Enum.IsDefined(config.Strategy.Kind)));
+            {
+                if (Key(row.Id) != id || row.Tasks.IsDefaultOrEmpty || row.Configurations.IsDefaultOrEmpty ||
+                    row.Repetitions <= 0 || (long)row.Tasks.Length * row.Configurations.Length * row.Repetitions > ComparisonWorkflow.MaxPlannedRuns ||
+                    !row.Tasks.All(task => task is not null && ValidItems(task.Checks) &&
+                        task.Checks.All(check => ValidItems(check.Arguments, optional: true))) ||
+                    !row.Configurations.All(config => config is not null && config.Strategy is not null &&
+                        Enum.IsDefined(config.Strategy.Kind) && ValidItems(config.Tools) && ValidItems(config.Permissions) &&
+                        ValidItems(config.InitialContext) && ValidItems(config.DeniedTools, optional: true) && ValidServers(config.McpServers)))
+                {
+                    return false;
+                }
+                plannedCounts.Add(row.Id, row.PlannedRunCount);
+                return true;
+            });
             Quarantine<Run>(transaction, "runs", (id, owner, sequence, row) =>
-                Key(row.Id) == id && Key(row.ComparisonId) == owner && row.Sequence == sequence && Enum.IsDefined(row.Outcome) &&
+                Key(row.Id) == id && Key(row.ComparisonId) == owner && row.Sequence == sequence &&
+                plannedCounts.TryGetValue(row.ComparisonId, out int count) && (uint)row.Sequence < (uint)count &&
+                Enum.IsDefined(row.Outcome) &&
                 (row.AgentOutcome is null || Enum.IsDefined(row.AgentOutcome.Value)) &&
                 (row.Cleanup is null || Enum.IsDefined(row.Cleanup.Value)) &&
-                (row.Evaluation is null || (!row.Evaluation.Commands.IsDefault && row.Evaluation.Commands.All(command =>
-                    command is not null && !command.Tests.IsDefault && command.Tests.All(test => test is not null)))));
+                (row.Usage?.Attribution is not { } attribution || ValidItems(attribution)) &&
+                (row.Models is null || ValidItems(row.Models.ModelIds)) &&
+                (row.Evaluation is null || (ValidItems(row.Evaluation.Commands) && row.Evaluation.Commands.All(command =>
+                    Enum.IsDefined(command.Outcome) && ValidItems(command.Tests) &&
+                    command.Tests.All(test => Enum.IsDefined(test.Outcome))))));
             Quarantine<SavedTask>(transaction, "tasks", (id, _, _, row) =>
-                Key(row.Id) == id && row.Draft?.Limits is not null && row.Preparation is not null && Enum.IsDefined(row.Preparation.Status));
+                Key(row.Id) == id && row.Draft?.Limits is not null && ValidItems(row.Draft.AcceptanceArguments) &&
+                row.Preparation is not null && Enum.IsDefined(row.Preparation.Status));
             Quarantine<SavedConfiguration>(transaction, "configurations", (id, _, _, row) =>
-                Key(row.Id) == id && row.Draft?.Strategy is { } strategy && Enum.IsDefined(strategy.Kind));
+                Key(row.Id) == id && row.Draft?.Strategy is { } strategy && Enum.IsDefined(strategy.Kind) &&
+                ValidItems(row.Draft.AvailableTools, optional: true) && ValidItems(row.Draft.DeniedTools, optional: true) &&
+                ValidServers(row.Draft.McpServers));
             Execute(transaction, """
                 UPDATE runs SET payload = json_set(payload, '$.Outcome', $interrupted)
                 WHERE json_extract(payload, '$.Outcome') = $inProgress;
@@ -94,6 +113,13 @@ internal sealed class ComparisonHistory : IDisposable
             throw;
         }
     }
+
+    private static bool ValidItems<T>(ImmutableArray<T> items, bool optional = false) where T : class =>
+        items.IsDefault ? optional : items.All(item => item is not null);
+
+    private static bool ValidServers(ImmutableArray<McpServerSettings> servers) =>
+        ValidItems(servers, optional: true) && (servers.IsDefault ||
+            servers.All(server => ValidItems(server.Command) && ValidItems(server.AllowedTools)));
 
     private static void Quarantine<T>(SqliteTransaction transaction, string table,
         Func<string, string?, long?, T, bool> valid)
