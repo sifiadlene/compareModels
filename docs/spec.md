@@ -297,8 +297,10 @@ unsandboxed fallback.
   embedding retrieval, tool search and session telemetry. The runtime does not
   report these settings back, so they are requested, not guaranteed; the
   effective Configuration records this. Only agent delegation off and tool
-  search off are verified restrictions, through the exact initialized tool-set
-  check. A
+  search off are verified restrictions, and only in the sense the exact
+  initialized tool-set check proves: no delegation, sub-agent, deferred or
+  search tool is exposed. Custom instruction files are requested off, with
+  suppression unverified. A
   Configuration may also request advanced SDK controls explicitly; the
   workflow refuses any request the runtime does not mark Verified before
   preparation, and the adapter checks it again at revalidation. Nothing
@@ -313,7 +315,7 @@ unsandboxed fallback.
 | Memory on | Unsupported | No supported empty or fixed-seed start in the Task workload; the memory store callback is experimental |
 | Skills off | Unverified | Requested off with no skill directories; no skill tool; no readback or independent check of suppression |
 | Skills on | Unsupported | No verified explicit skill selection in the Task workload |
-| Agent delegation off | Verified | Only host-owned tools are visible and the initialized tool set is verified every Run |
+| Agent delegation off | Verified | The exact initialized tool-set check, in preflight and every Run, shows no delegation or sub-agent tool is exposed; custom agents and agent discovery are not claimed disabled |
 | Agent delegation on | Unsupported | Sub-agents would act outside the host-owned tool verification |
 | Retrieval off | Unverified | Embedding retrieval skipped and cross-session store off as requested; fresh workload; no readback or independent check |
 | Retrieval on | Unsupported | Could carry content from earlier attempts |
@@ -327,7 +329,7 @@ unsandboxed fallback.
 | Telemetry on | Unsupported | Not offered |
 | File tracking off | Unverified | Runtime default, not reported; changes come from the workspace patch |
 | File tracking on | Unverified | Runtime default, not reported |
-| Selected instructions | Unverified | Instruction files are never loaded; no check confirms a session applied selected text |
+| Selected instructions | Unverified | Custom instruction files are requested off, suppression unverified; no check confirms a session applied selected text |
 
 ### Credentials and safety
 
@@ -661,7 +663,7 @@ With model `gpt-4.1`, the session was created with the requested allowlist,
 a non-executing stdio `sandbox` MCP server, built-in MCP servers
 `github-mcp-server` and `githubiq` disabled, no included built-in sub-agents,
 and skills, session store, host git operations and custom instructions
-disabled. Before initialization `session.tools.getCurrentMetadata` returned
+requested off (the runtime did not report whether they were suppressed). Before initialization `session.tools.getCurrentMetadata` returned
 an empty list. Calling `session.tools.initializeAndValidate` and then
 `getCurrentMetadata` **without inference** returned exactly `view`, `create`,
 `edit`, `grep`, `glob`, and `sandbox-run_command` (the MCP tool). The requested

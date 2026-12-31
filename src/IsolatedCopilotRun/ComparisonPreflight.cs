@@ -153,8 +153,9 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
             + "confirms that skill context is suppressed."),
         Advanced(AdvancedSdkControl.Skills, true, ControlSupport.Unsupported, "no verified way to select skills explicitly inside "
             + "the Task workload."),
-        Advanced(AdvancedSdkControl.AgentDelegation, false, ControlSupport.Verified, "only host-owned tools are visible, and preflight "
-            + "and every Run verify the initialized tool set, so no sub-agent tool exists."),
+        Advanced(AdvancedSdkControl.AgentDelegation, false, ControlSupport.Verified, "preflight and every Run check the exact "
+            + "initialized tool set, so no delegation or sub-agent tool is exposed; custom agents and agent discovery are not "
+            + "claimed disabled."),
         Advanced(AdvancedSdkControl.AgentDelegation, true, ControlSupport.Unsupported, "sub-agents would act outside the host-owned "
             + "tool verification."),
         Advanced(AdvancedSdkControl.Retrieval, false, ControlSupport.Unverified, "every session requests embedding retrieval "
@@ -180,8 +181,8 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
             + "the Run's changes are captured from the workspace patch."),
         Advanced(AdvancedSdkControl.FileTracking, true, ControlSupport.Unverified, "the runtime default applies and is not reported; "
             + "the Run's changes are captured from the workspace patch."),
-        new(AdvancedSdkSettings.InstructionsControl, ControlSupport.Unverified, $"{Pinned}: custom instruction files are never "
-            + "loaded; selected instruction text would need the session system message, and no check confirms the session applied "
+        new(AdvancedSdkSettings.InstructionsControl, ControlSupport.Unverified, $"{Pinned}: custom instruction files are "
+            + "requested off, suppression unverified; selected instruction text would need the session system message, and no check confirms the session applied "
             + "it, so it is refused.")
     ];
 

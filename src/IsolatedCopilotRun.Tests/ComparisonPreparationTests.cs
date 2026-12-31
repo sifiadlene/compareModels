@@ -560,6 +560,15 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         var instructions = controls.Single(control => control.Name == AdvancedSdkSettings.InstructionsControl);
         Assert.Equal(ControlSupport.Unverified, instructions.Support);
         Assert.Null(instructions.Option);
+        // Instruction files are only requested off; the runtime does not confirm they were skipped.
+        Assert.Contains("requested off", instructions.Note);
+        Assert.Contains("suppression unverified", instructions.Note);
+        Assert.DoesNotContain("never loaded", instructions.Note);
+        // Delegation off claims only what the exact tool-set check proves, not that agents are disabled.
+        string delegation = advanced.Single(row => row.Option == new AdvancedSdkOption(AdvancedSdkControl.AgentDelegation, false)).Note;
+        Assert.Contains("no delegation or sub-agent tool is exposed", delegation);
+        Assert.Contains("not claimed disabled", delegation);
+        Assert.DoesNotContain("only host-owned tools are visible", delegation);
     }
 
     [Fact]
