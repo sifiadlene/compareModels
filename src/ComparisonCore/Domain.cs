@@ -330,6 +330,8 @@ public sealed class RunInfrastructureException(string message, CleanupStatus? cl
 
 public interface IRunExecutor
 {
+    void DeleteRetainedEvidence(Guid runId) { }
+
     // Every request starts an independent workspace and conversation at the declared snapshot.
     Task<ExecutionResult> ExecuteAsync(ExecutionRequest request, CancellationToken cancellationToken);
 

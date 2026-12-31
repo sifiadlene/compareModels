@@ -94,6 +94,7 @@ public sealed class RunEvidenceExportTests : IDisposable
         {
             await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Throws<InvalidOperationException>(() => workflow.ExportRunEvidence(comparison.Id, destination, []));
+            Assert.Throws<InvalidOperationException>(() => workflow.DeleteComparison(comparison.Id));
             Assert.False(File.Exists(destination));
         }
         finally
@@ -103,6 +104,142 @@ public sealed class RunEvidenceExportTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task DeletingOneComparisonRemovesOnlyItsOwnedEvidence()
+    {
+        string source = Path.Combine(_root, "source");
+        Directory.CreateDirectory(source);
+        using var workflow = Open(new(new(RunOutcome.Finished, Artifacts: new("patch", "transcript"))));
+        var task = new TaskDefinition("task", "commit", "prompt", "environment",
+            TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), [], RepositoryPath: source);
+        var removed = Create(workflow, task: task);
+        var kept = Create(workflow, task: task);
+        await workflow.ExecuteAsync(removed.Id, 1);
+        await workflow.ExecuteAsync(kept.Id, 1);
+        Guid removedRun = Assert.Single(workflow.GetRuns(removed.Id)).Id;
+        Guid keptRun = Assert.Single(workflow.GetRuns(kept.Id)).Id;
+        string unrelated = Path.Combine(_root, "history", "artifacts", "unrelated");
+        Directory.CreateDirectory(unrelated);
+
+        workflow.DeleteComparison(removed.Id);
+
+        Assert.Equal(kept.Id, Assert.Single(workflow.GetComparisons()).Id);
+        Assert.Empty(workflow.GetRuns(removed.Id));
+        Assert.False(Directory.Exists(Path.Combine(_root, "history", "artifacts", removedRun.ToString("N"))));
+        Assert.Equal("patch", workflow.GetArtifacts(keptRun).CodePatch);
+        Assert.True(Directory.Exists(unrelated));
+        Assert.True(Directory.Exists(source));
+    }
+
+    [Fact]
+    public async Task InterruptedArtifactDeletionRetriesOnRestartWithoutRestoringTheComparison()
+    {
+        var executor = new Executor(new(RunOutcome.Finished, Artifacts: new("patch")));
+        Guid runId;
+        Guid kept;
+        using (var workflow = Open(executor))
+        {
+            var comparison = Create(workflow);
+            kept = Create(workflow).Id;
+            await workflow.ExecuteAsync(comparison.Id, 1);
+            runId = Assert.Single(workflow.GetRuns(comparison.Id)).Id;
+            executor.OnDelete = _ => throw new IOException("Simulated unavailable evidence location.");
+            Assert.Throws<IOException>(() => workflow.DeleteComparison(comparison.Id));
+            Assert.True(workflow.HasPendingArtifactDeletions);
+        }
+        using (var workflow = Open(executor))
+        {
+            Assert.True(workflow.HasPendingArtifactDeletions);
+            Assert.Equal(kept, Assert.Single(workflow.GetComparisons()).Id);
+        }
+        var deleted = new List<Guid>();
+        executor.OnDelete = deleted.Add;
+        using var reopened = Open(executor);
+        Assert.Equal(runId, Assert.Single(deleted));
+        Assert.False(reopened.HasPendingArtifactDeletions);
+        Assert.Equal(kept, Assert.Single(reopened.GetComparisons()).Id);
+    }
+
+    [Fact]
+    public void ANewerDatabaseVersionIsRefusedWithoutChangingItsRows()
+    {
+        Guid id;
+        using (var workflow = Open())
+        {
+            id = Create(workflow).Id;
+        }
+        using var connection = Connect();
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA user_version = 999";
+        command.ExecuteNonQuery();
+        Assert.Throws<NotSupportedException>(() => Open());
+        command.CommandText = "PRAGMA user_version";
+        Assert.Equal(999L, command.ExecuteScalar());
+        command.CommandText = "SELECT id FROM comparisons";
+        Assert.Equal(id.ToString("N"), command.ExecuteScalar());
+    }
+
+    [Fact]
+    public async Task CorruptPatchIsUnavailableWithoutHidingOtherEvidence()
+    {
+        const string secret = "runtime-only-credential";
+        Guid comparisonId;
+        string runDirectory;
+        using (var workflow = Open(new(new(RunOutcome.Finished, Artifacts: new("patch", "response " + secret)))))
+        {
+            comparisonId = Create(workflow).Id;
+            await workflow.ExecuteAsync(comparisonId, 1);
+            Guid runId = Assert.Single(workflow.GetRuns(comparisonId)).Id;
+            runDirectory = Path.Combine(_root, "history", "artifacts", runId.ToString("N"));
+        }
+        File.WriteAllBytes(Path.Combine(runDirectory, "change.patch"), [0xFF, 0xFF]);
+
+        using var reopened = Open(preflight: new CredentialPreflight(secret));
+        string destination = Path.Combine(_root, "results.zip");
+        Assert.False(reopened.ExportRunEvidence(comparisonId, destination, []));
+        using var archive = ZipFile.OpenRead(destination);
+        using var json = ReadResults(archive);
+        var row = Assert.Single(json.RootElement.GetProperty("runs").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, row.GetProperty("patch").ValueKind);
+        Assert.Equal("[REDACTED]", ReadEntry(archive, row.GetProperty("transcript").GetString()!));
+    }
+
+    [Fact]
+    public async Task CorruptRowsAreQuarantinedWithoutLosingUnrelatedHistory()
+    {
+        Guid valid;
+        Guid invalid;
+        Guid invalidDraft;
+        using (var workflow = Open())
+        {
+            invalid = Create(workflow).Id;
+            invalidDraft = Create(workflow).Id;
+            valid = Create(workflow).Id;
+            await workflow.ExecuteAsync(invalid, 1);
+            await workflow.ExecuteAsync(valid, 1);
+        }
+        using (var connection = Connect())
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = """
+                    UPDATE comparisons SET payload = 'null' WHERE id = $invalid;
+                    UPDATE comparisons SET payload = '{' WHERE id = $draft;
+                    UPDATE runs SET payload = json_set(payload, '$.Outcome', 999) WHERE comparison = $valid;
+                    """;
+            command.Parameters.AddWithValue("$invalid", invalid.ToString("N"));
+            command.Parameters.AddWithValue("$draft", invalidDraft.ToString("N"));
+            command.Parameters.AddWithValue("$valid", valid.ToString("N"));
+            Assert.Equal(3, command.ExecuteNonQuery());
+        }
+
+        for (int reopen = 0; reopen < 2; reopen++)
+        {
+            using var workflow = Open();
+            Assert.Equal(valid, Assert.Single(workflow.GetComparisons()).Id);
+            Assert.Equal(RunOutcome.Interrupted, Assert.Single(workflow.GetRuns(valid)).Outcome);
+            Assert.Equal(4, workflow.QuarantinedHistoryRows);
+        }
+    }
     [Fact]
     public async Task CancellationWhileWritingLeavesNoPublishedOrTemporaryFile()
     {
@@ -220,9 +357,7 @@ public sealed class RunEvidenceExportTests : IDisposable
     private void MarkInterrupted(Guid runId)
     {
         // Set up the database left behind if the app stops before saving the terminal outcome.
-        using var connection = new Microsoft.Data.Sqlite.SqliteConnection(
-            $"Data Source={Path.Combine(_root, "history", "history.sqlite")};Pooling=False");
-        connection.Open();
+        using var connection = Connect();
         using var command = connection.CreateCommand();
         command.CommandText = "UPDATE runs SET payload = json_set(payload, '$.Outcome', $outcome) WHERE id = $id";
         command.Parameters.AddWithValue("$outcome", (int)RunOutcome.InProgress);
@@ -234,8 +369,16 @@ public sealed class RunEvidenceExportTests : IDisposable
         File.AppendAllText(events, "{");
     }
 
-    private ComparisonWorkflow Open(Executor? executor = null) =>
-        new(Path.Combine(_root, "history"), executor ?? new(), new Evaluator());
+    private Microsoft.Data.Sqlite.SqliteConnection Connect()
+    {
+        var connection = new Microsoft.Data.Sqlite.SqliteConnection(
+            $"Data Source={Path.Combine(_root, "history", "history.sqlite")};Pooling=False");
+        connection.Open();
+        return connection;
+    }
+
+    private ComparisonWorkflow Open(Executor? executor = null, IComparisonPreflight? preflight = null) =>
+        new(Path.Combine(_root, "history"), executor ?? new(), new Evaluator(), preflight);
 
     private static Comparison Create(ComparisonWorkflow workflow, int repetitions = 1, TaskDefinition? task = null) =>
         workflow.CreateComparison([task ?? new("task", "commit", "prompt", "environment",
@@ -256,8 +399,24 @@ public sealed class RunEvidenceExportTests : IDisposable
 
     private sealed class Executor(ExecutionResult? result = null) : IRunExecutor
     {
+        public Action<Guid>? OnDelete { get; set; }
+
+        public void DeleteRetainedEvidence(Guid runId) => OnDelete?.Invoke(runId);
+
         public Task<ExecutionResult> ExecuteAsync(ExecutionRequest request, CancellationToken cancellationToken) =>
             Task.FromResult(result ?? new ExecutionResult(RunOutcome.Finished));
+    }
+
+    private sealed class CredentialPreflight(string credential) : IComparisonPreflight
+    {
+        public bool ContainsCredential(string? value) => value?.Contains(credential, StringComparison.Ordinal) == true;
+        public Task<ImmutableArray<StrategyAvailability>> DiscoverStrategiesAsync(CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Expected no discovery.");
+        public Task<PreparedComparison> PrepareAsync(ComparisonDraft draft, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Expected no preparation.");
+        public Task RevalidateAsync(PreparedComparison comparison, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Expected no revalidation.");
+        public ImmutableArray<ConfigurationControl> DescribeControls() => [];
     }
 
     private sealed class BlockingExecutor(TaskCompletionSource started, TaskCompletionSource release) : IRunExecutor

@@ -10,26 +10,23 @@ public static class RunEvidenceExport
     public const string SensitivityWarning = "Prompts, code, diffs, and execution output may still contain sensitive data. "
         + "A redacted patch differs from the original and may not apply.";
 
-    /// <summary>Exports retained evidence for one Comparison to a new local ZIP file.</summary>
-    public static void ExportRunEvidence(this ComparisonWorkflow workflow, Guid comparisonId, string destination,
-        IEnumerable<string> knownSecrets, CancellationToken cancellationToken = default, IProgress<int>? runsWritten = null)
+    internal static bool Write(ComparisonWorkflow workflow, Guid comparisonId, string destination,
+        IEnumerable<string> knownSecrets, Func<string, bool> containsCredential, CancellationToken cancellationToken,
+        IProgress<int>? runsWritten)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var comparison = workflow.GetComparison(comparisonId);
         var runs = workflow.GetRuns(comparisonId);
-        if (runs.Any(run => run.Outcome == RunOutcome.InProgress))
-        {
-            throw new InvalidOperationException("Wait for active Runs in this Comparison to finish before exporting.");
-        }
         string target = Path.GetFullPath(destination);
         string temporary = Path.Combine(Path.GetDirectoryName(target)!, $".run-evidence-{Guid.NewGuid():N}.tmp");
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         options.Converters.Add(new JsonStringEnumConverter());
-        var redactor = new SecretRedactor(knownSecrets);
+        var redactor = new SecretRedactor(knownSecrets, containsCredential);
         options.Converters.Add(redactor);
 
         var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         bool published = false;
+        bool patchesChanged = false;
         try
         {
             using (file)
@@ -42,6 +39,7 @@ public static class RunEvidenceExport
                     cancellationToken.ThrowIfCancellationRequested();
                     var evidence = workflow.GetArtifacts(run.Id);
                     string? patch = WriteArtifact(archive, run.Id, "change.patch", evidence.CodePatch, redactor, out bool changed);
+                    patchesChanged |= changed;
                     string? transcript = WriteArtifact(archive, run.Id, "transcript.txt", evidence.Transcript, redactor, out _);
                     artifacts.Add(new(patch, transcript, changed));
                 }
@@ -105,6 +103,7 @@ public static class RunEvidenceExport
             cancellationToken.ThrowIfCancellationRequested();
             File.Move(temporary, target);
             published = true;
+            return patchesChanged;
         }
         finally
         {
@@ -146,7 +145,7 @@ public static class RunEvidenceExport
 
     private sealed record ArtifactEntries(string? Patch, string? Transcript, bool PatchRedacted);
 
-    private sealed class SecretRedactor(IEnumerable<string> knownSecrets) : JsonConverter<string>
+    private sealed class SecretRedactor(IEnumerable<string> knownSecrets, Func<string, bool> containsCredential) : JsonConverter<string>
     {
         private readonly string[] _secrets = knownSecrets.Where(secret => !string.IsNullOrEmpty(secret))
             .Distinct(StringComparer.Ordinal).OrderByDescending(secret => secret.Length).ToArray();
@@ -157,7 +156,7 @@ public static class RunEvidenceExport
             {
                 value = value.Replace(secret, "[REDACTED]", StringComparison.Ordinal);
             }
-            return value;
+            return containsCredential(value) ? "[REDACTED]" : value;
         }
 
         public override string Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>

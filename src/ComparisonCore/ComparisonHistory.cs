@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
@@ -6,6 +7,8 @@ namespace ComparisonCore;
 
 internal sealed class ComparisonHistory : IDisposable
 {
+    private const int SchemaVersion = 1;
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
     private readonly string _connectionString;
     private readonly string _artifacts;
     private readonly FileStream _owner;
@@ -25,7 +28,16 @@ internal sealed class ComparisonHistory : IDisposable
         _owner = new FileStream(Path.Combine(directory, "history.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         try
         {
-            Write("""
+            using var connection = new SqliteConnection(_connectionString);
+            connection.Open();
+            using var transaction = connection.BeginTransaction();
+            using var version = Command(connection, "PRAGMA user_version", []);
+            version.Transaction = transaction;
+            if ((long)version.ExecuteScalar()! > SchemaVersion)
+            {
+                throw new NotSupportedException("Local history was written by a newer version of the app.");
+            }
+            Execute(transaction, """
                 CREATE TABLE IF NOT EXISTS comparisons (
                     id TEXT PRIMARY KEY, started INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL
                 );
@@ -39,9 +51,33 @@ internal sealed class ComparisonHistory : IDisposable
                 CREATE TABLE IF NOT EXISTS configurations (
                     id TEXT PRIMARY KEY, payload TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS quarantined_history (
+                    source TEXT NOT NULL, id TEXT NOT NULL, comparison TEXT, payload TEXT NOT NULL,
+                    PRIMARY KEY(source, id)
+                );
+                CREATE TABLE IF NOT EXISTS pending_artifact_deletions (
+                    id TEXT PRIMARY KEY
+                );
+                """);
+            Quarantine<Comparison>(transaction, "comparisons", "NULL", (id, _, row) =>
+                Key(row.Id) == id && !row.Tasks.IsDefaultOrEmpty && !row.Configurations.IsDefaultOrEmpty &&
+                row.Repetitions > 0 && (long)row.Tasks.Length * row.Configurations.Length * row.Repetitions <= ComparisonWorkflow.MaxPlannedRuns &&
+                row.Tasks.All(task => task is not null && !task.Checks.IsDefault) &&
+                row.Configurations.All(config => config is not null && config.Strategy is not null && Enum.IsDefined(config.Strategy.Kind)));
+            Quarantine<Run>(transaction, "runs", "comparison", (id, owner, row) =>
+                Key(row.Id) == id && Key(row.ComparisonId) == owner && Enum.IsDefined(row.Outcome) &&
+                (row.AgentOutcome is null || Enum.IsDefined(row.AgentOutcome.Value)) &&
+                (row.Cleanup is null || Enum.IsDefined(row.Cleanup.Value)));
+            Quarantine<SavedTask>(transaction, "tasks", "NULL", (id, _, row) =>
+                Key(row.Id) == id && row.Draft is not null && row.Preparation is not null && Enum.IsDefined(row.Preparation.Status));
+            Quarantine<SavedConfiguration>(transaction, "configurations", "NULL", (id, _, row) =>
+                Key(row.Id) == id && row.Draft?.Strategy is { } strategy && Enum.IsDefined(strategy.Kind));
+            Execute(transaction, """
                 UPDATE runs SET payload = json_set(payload, '$.Outcome', $interrupted)
                 WHERE json_extract(payload, '$.Outcome') = $inProgress;
                 """, ("$interrupted", (int)RunOutcome.Interrupted), ("$inProgress", (int)RunOutcome.InProgress));
+            Execute(transaction, $"PRAGMA user_version = {SchemaVersion}");
+            transaction.Commit();
         }
         catch
         {
@@ -50,6 +86,123 @@ internal sealed class ComparisonHistory : IDisposable
         }
     }
 
+    private static void Quarantine<T>(SqliteTransaction transaction, string table, string ownerColumn,
+        Func<string, string?, T, bool> valid)
+    {
+        var corrupt = new List<string>();
+        using (var command = Command(transaction.Connection!, $"SELECT id, {ownerColumn}, payload FROM {table}", []))
+        {
+            command.Transaction = transaction;
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                string id = reader.GetString(0);
+                try
+                {
+                    if (JsonSerializer.Deserialize<T>(reader.GetString(2)) is { } row &&
+                        valid(id, reader.IsDBNull(1) ? null : reader.GetString(1), row))
+                    {
+                        continue;
+                    }
+                }
+                catch (Exception exception) when (exception is JsonException or ArgumentException)
+                {
+                    // Retain the invalid payload separately rather than failing the entire history.
+                }
+                corrupt.Add(id);
+            }
+        }
+        foreach (string id in corrupt)
+        {
+            if (table == "comparisons")
+            {
+                Execute(transaction, """
+                        INSERT OR REPLACE INTO quarantined_history
+                        SELECT 'runs', id, comparison, payload FROM runs WHERE comparison = $id;
+                        DELETE FROM runs WHERE comparison = $id;
+                        """, ("$id", id));
+            }
+            Execute(transaction, $"""
+                    INSERT OR REPLACE INTO quarantined_history
+                    SELECT $source, id, {ownerColumn}, payload FROM {table} WHERE id = $id;
+                    DELETE FROM {table} WHERE id = $id;
+                    """, ("$source", table), ("$id", id));
+        }
+    }
+
+    public int QuarantinedRows => ReadScalar<int>("SELECT count(*) FROM quarantined_history");
+
+    public bool HasPendingArtifactDeletions => ReadScalar<int>("SELECT count(*) FROM pending_artifact_deletions") != 0;
+
+    public void DeleteComparison(Guid comparisonId)
+    {
+        using var connection = new SqliteConnection(_connectionString);
+        connection.Open();
+        using var transaction = connection.BeginTransaction();
+        var id = ("$id", (object)Key(comparisonId));
+        Execute(transaction, """
+                INSERT OR IGNORE INTO pending_artifact_deletions
+                    SELECT id FROM runs WHERE comparison = $id
+                    UNION SELECT id FROM quarantined_history WHERE source = 'runs' AND comparison = $id;
+                DELETE FROM runs WHERE comparison = $id;
+                DELETE FROM quarantined_history WHERE source = 'runs' AND comparison = $id;
+                """, id);
+        if (Execute(transaction, "DELETE FROM comparisons WHERE id = $id", id) != 1)
+        {
+            throw new KeyNotFoundException($"No Comparison with ID {comparisonId}.");
+        }
+        transaction.Commit();
+    }
+
+    public void FinishArtifactDeletions(Action<Guid> deleteExternalEvidence)
+    {
+        using var connection = new SqliteConnection(_connectionString);
+        connection.Open();
+        var ids = new List<string>();
+        using (var command = Command(connection, "SELECT id FROM pending_artifact_deletions", []))
+        using (var reader = command.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                ids.Add(reader.GetString(0));
+            }
+        }
+        foreach (string id in ids)
+        {
+            if (!Guid.TryParseExact(id, "N", out Guid runId))
+            {
+                throw new InvalidDataException("An invalid Run ID prevents safe artifact deletion.");
+            }
+            if (Directory.Exists(_artifacts))
+            {
+                RequireRegularDirectory(_artifacts);
+                string directory = Path.Combine(_artifacts, Key(runId));
+                if (Directory.Exists(directory))
+                {
+                    RequireRegularDirectory(directory);
+                    foreach (string name in new[] { "change.patch", "change.patch.tmp", "transcript.txt", "transcript.txt.tmp", "events.jsonl" })
+                    {
+                        File.Delete(Path.Combine(directory, name));
+                    }
+                    if (!Directory.EnumerateFileSystemEntries(directory).Any())
+                    {
+                        Directory.Delete(directory);
+                    }
+                }
+            }
+            deleteExternalEvidence(runId);
+            using var command = Command(connection, "DELETE FROM pending_artifact_deletions WHERE id = $id", [("$id", id)]);
+            command.ExecuteNonQuery();
+        }
+    }
+
+    private static void RequireRegularDirectory(string path)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new IOException("Local evidence deletion refused a redirected artifact directory.");
+        }
+    }
     public void Add(Comparison comparison) =>
         Write("INSERT INTO comparisons(id, payload) VALUES($id, $payload)",
             ("$id", Key(comparison.Id)), ("$payload", JsonSerializer.Serialize(comparison)));
@@ -124,7 +277,8 @@ internal sealed class ComparisonHistory : IDisposable
     {
         RequireRun(runId);
         string directory = Path.Combine(_artifacts, Key(runId));
-        return new(ReadArtifact(Path.Combine(directory, "change.patch")), ReadArtifact(Path.Combine(directory, "transcript.txt")));
+        return new(ReadArtifact(Path.Combine(directory, "change.patch"), StrictUtf8),
+            ReadArtifact(Path.Combine(directory, "transcript.txt"), StrictUtf8));
     }
 
     /// <summary>Appends one event line; a crash can leave only the last line incomplete.</summary>
@@ -178,6 +332,21 @@ internal sealed class ComparisonHistory : IDisposable
         return command.ExecuteNonQuery();
     }
 
+    private static int Execute(SqliteTransaction transaction, string sql, params (string Name, object Value)[] parameters)
+    {
+        using var command = Command(transaction.Connection!, sql, parameters);
+        command.Transaction = transaction;
+        return command.ExecuteNonQuery();
+    }
+
+    private T ReadScalar<T>(string sql)
+    {
+        using var connection = new SqliteConnection(_connectionString);
+        using var command = Command(connection, sql, []);
+        connection.Open();
+        return (T)Convert.ChangeType(command.ExecuteScalar()!, typeof(T));
+    }
+
     private ImmutableArray<T> Read<T>(string sql, params (string Name, object Value)[] parameters)
     {
         using var connection = new SqliteConnection(_connectionString);
@@ -205,13 +374,13 @@ internal sealed class ComparisonHistory : IDisposable
 
     private static string Key(Guid id) => id.ToString("N");
 
-    private static string? ReadArtifact(string path)
+    private static string? ReadArtifact(string path, Encoding? encoding = null)
     {
         try
         {
             // Events are appended while a Run is active; reading must not block or be blocked by that writer.
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(stream);
+            using var reader = new StreamReader(stream, encoding ?? Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
             return reader.ReadToEnd();
         }
         catch (FileNotFoundException)
@@ -220,6 +389,11 @@ internal sealed class ComparisonHistory : IDisposable
         }
         catch (DirectoryNotFoundException)
         {
+            return null;
+        }
+        catch (DecoderFallbackException)
+        {
+            // A damaged text artifact is unavailable; never present replacement bytes as a usable patch.
             return null;
         }
     }
@@ -233,6 +407,6 @@ internal sealed class ComparisonHistory : IDisposable
         string path = Path.Combine(directory, name);
         string temporary = path + ".tmp";
         File.WriteAllText(temporary, content);
-        File.Move(temporary, path);
+        File.Move(temporary, path, overwrite: true);
     }
 }

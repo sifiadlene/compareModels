@@ -409,6 +409,13 @@ unsandboxed fallback.
 * Support explicit JSON and CSV result exports and patch export. Omit
   credentials, redact known secrets, and warn that retained code and execution
   output can still contain sensitive information.
+  Export one selected Comparison as a new local ZIP with versioned results,
+  nullable measurements, and per-Run files named by Run ID. Flag redacted
+  patches as changed. Cancelled or failed writes do not publish an archive.
+* Quarantine unreadable history rows; reopen valid Comparisons and account
+  for missing slots of started Comparisons without dispatching work. Deleting
+  local history removes only the selected Comparison and its owned Run
+  evidence. Persist unfinished artifact deletion for retry on restart.
 
 ## Testing Decisions
 

@@ -93,12 +93,24 @@
                           AutomationProperties.AutomationId="ComparisonHistory" />
                 <Button x:Name="RerunButton" Content="Rerun this Comparison" Click="Rerun_Click"
                         AutomationProperties.AutomationId="ComparisonRerun" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button Content="Export evidence" Click="ExportEvidence_Click"
+                            AutomationProperties.AutomationId="ComparisonExport" />
+                    <Button x:Name="CancelExportButton" Content="Cancel export" Click="Cancel_Click"
+                            IsEnabled="False" AutomationProperties.AutomationId="ComparisonExportCancel" />
+                    <Button Content="Delete local history" Click="DeleteHistory_Click"
+                            AutomationProperties.AutomationId="ComparisonDelete" />
+                </StackPanel>
+                <TextBlock x:Name="HistoryStatus" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                           AutomationProperties.LiveSetting="Polite" />
                 <TextBlock x:Name="SummaryText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                            AutomationProperties.AutomationId="ComparisonSummary" />
                 <TextBlock x:Name="ResultText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                            AutomationProperties.AutomationId="ComparisonResult" />
                 <ComboBox x:Name="EventRun" Header="Inspect Run" SelectionChanged="EventRun_SelectionChanged"
                           AutomationProperties.AutomationId="ComparisonEventRun" />
+                <TextBlock x:Name="RunDetails" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                           AutomationProperties.AutomationId="ComparisonRunDetails" />
                 <TextBox x:Name="ReviewNote" Header="Human review (optional; blank clears the saved review)" AcceptsReturn="True"
                          TextWrapping="Wrap" IsEnabled="False" AutomationProperties.AutomationId="ComparisonHumanReview" />
                 <Button x:Name="SaveReviewButton" Content="Save human review" Click="SaveReview_Click" IsEnabled="False"

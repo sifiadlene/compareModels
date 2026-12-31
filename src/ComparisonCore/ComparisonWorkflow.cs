@@ -439,6 +439,70 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
         return _history.ReadComparisons();
     }
 
+    public int QuarantinedHistoryRows
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return _history.QuarantinedRows;
+        }
+    }
+
+    public bool HasPendingArtifactDeletions
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return _history.HasPendingArtifactDeletions;
+        }
+    }
+
+    public bool ExportRunEvidence(Guid comparisonId, string destination, IEnumerable<string> knownSecrets,
+        CancellationToken cancellationToken = default, IProgress<int>? runsWritten = null)
+    {
+        EnterHistoryOperation();
+        try
+        {
+            return RunEvidenceExport.Write(this, comparisonId, destination, knownSecrets, IsCredential, cancellationToken, runsWritten);
+        }
+        finally
+        {
+            _execution.Release();
+        }
+    }
+
+    public void DeleteComparison(Guid comparisonId)
+    {
+        EnterHistoryOperation();
+        try
+        {
+            _history.DeleteComparison(comparisonId);
+            if (Volatile.Read(ref _pendingReview) is { } pending && pending.ComparisonId == comparisonId)
+            {
+                Interlocked.CompareExchange(ref _pendingReview, null, pending);
+            }
+            _history.FinishArtifactDeletions(executor.DeleteRetainedEvidence);
+        }
+        finally
+        {
+            _execution.Release();
+        }
+    }
+
+    private void EnterHistoryOperation()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!_execution.Wait(0))
+        {
+            throw new InvalidOperationException("Wait for the current Comparison operation to finish.");
+        }
+        if (_disposed)
+        {
+            _execution.Release();
+            throw new ObjectDisposedException(nameof(ComparisonWorkflow));
+        }
+    }
+
     public ImmutableArray<Run> GetRuns(Guid comparisonId)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -693,6 +757,14 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
     {
         try
         {
+            try
+            {
+                history.FinishArtifactDeletions(executor.DeleteRetainedEvidence);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Retain the deletion queue and expose pending cleanup without hiding unaffected Comparisons.
+            }
             foreach (var comparison in history.ReadStartedComparisons())
             {
                 var runs = history.ReadRuns(comparison.Id);
