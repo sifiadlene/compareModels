@@ -288,14 +288,17 @@ unsandboxed fallback.
   token-free, network-denied workload with read-only Task files, and only its
   allowlisted tools are offered. Remote MCP servers are unsupported.
 * Use explicit contextual inputs rather than ambient host configuration.
-  Each Run receives fresh conversation and session state. Memory starts empty
-  or from a fixed Task seed through a supported mechanism, never from a
-  previous Run. Every protected session explicitly asks the runtime to turn off host config
-  discovery, custom instruction files, skills, repository and host hooks,
-  memory, the cross-session store, embedding retrieval and tool search, and
-  requests session telemetry off (unverified, since the runtime does not report
-  it); the effective Configuration records this. Only agent delegation off and
-  tool search off are verified restrictions. A
+  Each Run uses a fresh agent workload and a new session. Memory cannot be
+  enabled: every protected session requests it off, and runtime memory
+  suppression is unverified, so the app records only what it observes rather
+  than claiming memory cannot carry over. Every protected session explicitly
+  requests that the runtime turn off host config discovery, custom instruction
+  files, skills, repository and host hooks, memory, the cross-session store,
+  embedding retrieval, tool search and session telemetry. The runtime does not
+  report these settings back, so they are requested, not guaranteed; the
+  effective Configuration records this. Only agent delegation off and tool
+  search off are verified restrictions, through the exact initialized tool-set
+  check. A
   Configuration may also request advanced SDK controls explicitly; the
   workflow refuses any request the runtime does not mark Verified before
   preparation, and the adapter checks it again at revalidation. Nothing
@@ -314,7 +317,7 @@ unsandboxed fallback.
 | Agent delegation on | Unsupported | Sub-agents would act outside the host-owned tool verification |
 | Retrieval off | Unverified | Embedding retrieval skipped and cross-session store off as requested; fresh workload; no readback or independent check |
 | Retrieval on | Unsupported | Could carry content from earlier attempts |
-| Tool search off | Verified | Set off; the exact tool-set check refuses deferred or search tools |
+| Tool search off | Verified | Requested off; the exact tool-set check refuses deferred or search tools |
 | Tool search on | Unsupported | Deferred tools defeat the exact tool-set verification |
 | Context management off | Unverified | Runtime default; compaction is not reported |
 | Context management on | Unverified | Runtime default; compaction is not reported |
@@ -626,7 +629,7 @@ the MXC WSLc agent workload with `RuntimeConnection.ForTcp(host, port)`.
 | Network | Experimental `Network` proxy callbacks; `allowedUrls` and `sandbox` settings; `Permissions.Sandbox` for MCP | Not an egress firewall; coverage of web tools, remote MCP, and provider-hosted search is unverified |
 | Models | `ListModelsAsync` with policy and billing multiplier; `Inference.ReasoningEffort`; Auto tiers | Documented; a requested reasoning effort must be in the model's `SupportedReasoningEfforts` and reported by `Model.GetCurrentAsync`, otherwise preflight refuses it |
 | Usage | `AssistantUsageEvent`, `SessionAutoModeResolvedEvent`, `SessionUsageCheckpointEvent` | Documented; fields may be absent |
-| Context controls | `Skills`, `Instructions`, `Agents`, `State.Memory`, `Tools.Search`, `Hooks` | Set off explicitly in every protected session; see the advanced SDK matrix |
+| Context controls | `Skills`, `Instructions`, `Agents`, `State.Memory`, `Tools.Search`, `Hooks` | Requested off explicitly in every protected session; not reported back, so unverified except through the exact tool-set check; see the advanced SDK matrix |
 | Lifecycle | `AbortAsync` stops the turn, not processes; `ResumeSessionAsync`, `DeleteSessionAsync` | Documented |
 
 Network enforcement belongs to the MXC WSLc workload boundary.

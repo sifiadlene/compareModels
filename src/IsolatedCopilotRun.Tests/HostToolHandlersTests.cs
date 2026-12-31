@@ -178,7 +178,7 @@ public sealed class HostToolHandlersTests : IDisposable
     }
 
     [Fact]
-    public void SessionOptions_TurnAmbientContextAndStateOffExplicitlyForEverySession()
+    public void SessionOptions_RequestAmbientContextAndStateOffExplicitlyForEverySession()
     {
         var configuration = ComparisonPreflight.Effective(new ComparisonCore.ConfigurationDraft("explicit",
             new(ComparisonCore.ModelStrategyKind.Fixed, "test-model")));

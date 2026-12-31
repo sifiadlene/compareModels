@@ -928,7 +928,8 @@ internal static class SdkRuntimeGate
             {
                 OnEvent = usage.Record
             },
-            // Ambient context and cross-session state are set off explicitly rather than left to defaults (issue #12).
+            // Ambient context and cross-session state are requested off explicitly rather than left to defaults; the runtime does
+            // not report these back, so only the exact initialized tool set is verified (issue #12).
             EnableConfigDiscovery = false,
             Instructions = new() { SkipCustomInstructions = true },
             Skills = new() { Enabled = false },

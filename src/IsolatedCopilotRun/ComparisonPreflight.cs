@@ -105,9 +105,10 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
 
     public ImmutableArray<ConfigurationControl> DescribeControls() => Controls;
 
-    /// <summary>Recorded in every effective Configuration: what each session turns off instead of inheriting.</summary>
-    internal const string AmbientIsolation = "No host config discovery, custom instruction files, skills, hooks, memory, "
-        + "cross-session store, embedding retrieval or tool search requested; session telemetry requested off (unverified)";
+    /// <summary>Recorded in every effective Configuration: what each session asks the runtime to turn off instead of inheriting.</summary>
+    internal const string AmbientIsolation = "Requested off (runtime suppression unverified): host config discovery, custom "
+        + "instruction files, skills, hooks, memory, cross-session store, embedding retrieval, tool search and session telemetry; "
+        + "only the exact initialized tool set is verified";
 
     private static readonly string Pinned = $"Pinned SDK {SdkRuntimeGate.SdkVersion}, runtime {SdkRuntimeGate.RuntimeVersion}";
 
@@ -143,8 +144,8 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
         new("Remote MCP servers", ControlSupport.Unsupported, "Not available: no verified way to grant a remote endpoint its own "
             + "credential without exposing the agent's."),
         Advanced(AdvancedSdkControl.Memory, false, ControlSupport.Unverified, "every session requests memory off, the verified "
-            + $"initialized tool set has no memory tool, and {FreshState}, so nothing carries into another attempt; but no "
-            + "runtime readback or independent check confirms that memory context is suppressed."),
+            + $"initialized tool set has no memory tool, and {FreshState}, but no runtime readback or "
+            + "independent check confirms that memory context is suppressed, so carryover inside the runtime is not ruled out."),
         Advanced(AdvancedSdkControl.Memory, true, ControlSupport.Unsupported, "no supported way to start memory empty or from a "
             + "fixed Task seed inside the Task workload; the SDK memory store callback is experimental."),
         Advanced(AdvancedSdkControl.Skills, false, ControlSupport.Unverified, "every session requests skills off with no skill "
@@ -172,9 +173,9 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
         Advanced(AdvancedSdkControl.Citations, false, ControlSupport.Unverified, "not set; the runtime does not report it."),
         Advanced(AdvancedSdkControl.Citations, true, ControlSupport.Experimental, "the SDK marks EnableCitations experimental; "
             + "never enabled."),
-        Advanced(AdvancedSdkControl.Telemetry, false, ControlSupport.Unverified, "every session sets session telemetry off, but the "
-            + "runtime does not report it back."),
-        Advanced(AdvancedSdkControl.Telemetry, true, ControlSupport.Unsupported, "not offered; session telemetry is always set off."),
+        Advanced(AdvancedSdkControl.Telemetry, false, ControlSupport.Unverified, "every session requests session telemetry off, but "
+            + "the runtime does not report it back."),
+        Advanced(AdvancedSdkControl.Telemetry, true, ControlSupport.Unsupported, "not offered; every session requests session telemetry off."),
         Advanced(AdvancedSdkControl.FileTracking, false, ControlSupport.Unverified, "the runtime default applies and is not reported; "
             + "the Run's changes are captured from the workspace patch."),
         Advanced(AdvancedSdkControl.FileTracking, true, ControlSupport.Unverified, "the runtime default applies and is not reported; "

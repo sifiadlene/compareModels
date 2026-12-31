@@ -545,6 +545,18 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         // Nothing beyond the off restrictions is offered as verified, so nothing experimental or unverified is enabled.
         Assert.DoesNotContain(advanced, control => control.Option!.Value.Enabled && control.Support == ControlSupport.Verified);
         Assert.Equal(advanced.Length, advanced.Select(control => control.Name).Distinct().Count());
+        // Off values the runtime cannot confirm are described as requested, never as guaranteed or as preventing carryover.
+        foreach (var control in new[] { AdvancedSdkControl.Memory, AdvancedSdkControl.Skills, AdvancedSdkControl.Retrieval,
+            AdvancedSdkControl.Telemetry })
+        {
+            Assert.Contains("requests", advanced.Single(row => row.Option == new AdvancedSdkOption(control, false)).Note);
+        }
+        Assert.All(advanced, control =>
+        {
+            Assert.DoesNotContain("nothing carries", control.Note);
+            Assert.DoesNotContain("sets session telemetry off", control.Note);
+            Assert.DoesNotContain("always set off", control.Note);
+        });
         var instructions = controls.Single(control => control.Name == AdvancedSdkSettings.InstructionsControl);
         Assert.Equal(ControlSupport.Unverified, instructions.Support);
         Assert.Null(instructions.Option);
@@ -593,8 +605,9 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         Assert.Contains(ComparisonPreflight.AmbientIsolation, config.Permissions);
         Assert.Contains(ComparisonPreflight.AmbientIsolation, ComparisonPreflight.Effective(VerifiedModel[0]).Permissions);
         // The recorded line states every always-off session option, and claims nothing the runtime does not report back.
+        Assert.StartsWith("Requested off (runtime suppression unverified): ", ComparisonPreflight.AmbientIsolation);
         Assert.Contains("tool search", ComparisonPreflight.AmbientIsolation);
-        Assert.Contains("session telemetry requested off (unverified)", ComparisonPreflight.AmbientIsolation);
+        Assert.Contains("session telemetry", ComparisonPreflight.AmbientIsolation);
         Assert.Null(ComparisonPreflight.Effective(VerifiedModel[0]).Advanced);
         Assert.Null(ComparisonPreflight.Effective(VerifiedModel[0] with { Advanced = new(Options: []) }).Advanced);
 
