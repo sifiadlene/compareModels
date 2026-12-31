@@ -28,6 +28,8 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
         string? captureFailure = null;
         bool executorLost = false;
         string? response = null;
+        // Until the session's evidence store is known, every response is treated as secret-bearing and withheld.
+        Func<string?, bool> containsSecret = _ => true;
         // Cancelled with the Run or at its deadline, so no further host tool call reaches the executor.
         using var toolStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         try
@@ -48,6 +50,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
                 },
                 cancellationToken, async (executor, evidence, token) =>
                 {
+                    containsSecret = value => value is not null && evidence.ContainsSecret(value);
                     if (token.IsCancellationRequested || agent is null or { Outcome: RunOutcome.Cancelled })
                     {
                         return;
@@ -86,7 +89,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
             return WithTelemetry(agent) with
             {
                 Cleanup = CleanupStatus.Verified,
-                Artifacts = RetainResponse(artifacts, response, preflight.ContainsCredential),
+                Artifacts = RetainResponse(artifacts, response, containsSecret),
                 CandidateIdentity = candidateIdentity,
                 CandidateArchive = archive,
                 Diagnostic = Join(agent.Diagnostic, captureFailure is not null && agent.Outcome == RunOutcome.TimedOut && executorLost
@@ -139,15 +142,15 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
 
     /// <summary>
     /// Keeps the agent's final response as the Run transcript beside the captured patch. The text is evidence only and is
-    /// never applied to the project; a response that contains the credential is withheld, and a long one is truncated.
+    /// never applied to the project; a response containing a registered secret is withheld, and a long one is truncated.
     /// </summary>
-    internal static RunArtifacts? RetainResponse(RunArtifacts? artifacts, string? response, Func<string?, bool> containsCredential)
+    internal static RunArtifacts? RetainResponse(RunArtifacts? artifacts, string? response, Func<string?, bool> containsSecret)
     {
         if (response is null)
         {
             return artifacts;
         }
-        string transcript = containsCredential(response) ? "[Agent response withheld: it contained a credential.]"
+        string transcript = containsSecret(response) ? "[Agent response withheld: it contained a secret.]"
             : response.Length > MaxTranscriptCharacters ? response[..MaxTranscriptCharacters] + "[truncated]" : response;
         return (artifacts ?? new()) with { Transcript = transcript };
     }

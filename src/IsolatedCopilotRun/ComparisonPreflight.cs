@@ -106,9 +106,11 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
     public ImmutableArray<ConfigurationControl> DescribeControls() =>
     [
         .. SdkRuntimeGate.ToolNames.Select(tool => new ConfigurationControl($"Tool: {tool}", ControlSupport.Verified,
-            "Host-owned tool run in the executor. Preflight and each Run verify the session initializes exactly the visible tools.")),
-        new("Tool permission denial", ControlSupport.Verified, "A denied tool stays visible; each of its permission requests is "
-            + "rejected without prompting and recorded. Denial is separate from tool visibility and from the Task network policy."),
+            "Host-owned tool run in the executor. Preflight and each Run verify the session initializes exactly the visible tools.",
+            tool)),
+        new("Tool permission denial", ControlSupport.Verified, "Enforced by the host for every model: a denied tool stays "
+            + "visible, the executor refuses to dispatch it, and each runtime permission request for it is rejected without "
+            + "prompting and recorded. Denial is separate from tool visibility and from the Task network policy."),
         new("Reasoning effort", ControlSupport.Experimental, "Offered only from the model's catalog list. Set through the SDK "
             + "session options and refused unless the session reports the requested effort; never substituted."),
         new("Reasoning summary", ControlSupport.Unsupported, "Not configurable here; disabling summaries would not disable reasoning."),

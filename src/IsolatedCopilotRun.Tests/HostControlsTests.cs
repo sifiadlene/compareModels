@@ -521,6 +521,7 @@ public sealed class HostControlsTests : IDisposable
     public async Task ConfiguredPermissions_DenyVisibleToolsAndLateRequestsWithoutPrompting()
     {
         var evidence = new EvidenceStore(_root);
+        evidence.AddSecret("conn_registered_session_secret");
         using var stop = new CancellationTokenSource();
         var configuration = ComparisonPreflight.Effective(new("read-only", new(ComparisonCore.ModelStrategyKind.Fixed, "test-model"),
             ["edit", "view"], ["edit"]));
@@ -540,6 +541,8 @@ public sealed class HostControlsTests : IDisposable
         Assert.Equal("reject", (await handler(CustomTool(""), invocation)).Kind);
         Assert.Equal("reject", (await handler(CustomTool(null!), invocation)).Kind);
         Assert.Equal("reject", (await handler(CustomTool("view", skipPermission: true), invocation)).Kind);
+        // A tool name carrying a registered secret is never reported as the event name.
+        Assert.Equal("reject", (await handler(CustomTool("x-conn_registered_session_secret"), invocation)).Kind);
         Assert.Equal("reject", (await handler(CustomTool("view"), new Sdk2PermissionInvocation())).Kind);
         stop.Cancel();
         Assert.Equal("reject", (await handler(CustomTool("view"), invocation)).Kind);
@@ -549,8 +552,8 @@ public sealed class HostControlsTests : IDisposable
         Assert.Equal(["tool permission denied by the Configuration", "request is not for a configured host-owned tool",
             "request is not for a configured host-owned tool", "request is not for a configured host-owned tool",
             "request is not for a configured host-owned tool", "request is not for a configured host-owned tool",
-            "human approval required", "Run has ended"], outcomes);
-        Assert.Equal(["edit", "bash", "read", "custom-tool", "custom-tool", "view", "view", "view"],
+            "request is not for a configured host-owned tool", "human approval required", "Run has ended"], outcomes);
+        Assert.Equal(["edit", "bash", "read", "custom-tool", "custom-tool", "view", "custom-tool", "view", "view"],
             events.Select(item => Assert.IsType<string>(item.Name)));
         Assert.All(events, item => Assert.Equal(ComparisonCore.RunEventKind.PermissionDenied, item.Kind));
     }

@@ -947,7 +947,8 @@ internal static class SdkRuntimeGate
             if (!decision.Approved)
             {
                 events?.Report(new(RunEventKind.PermissionDenied,
-                    request is PermissionRequestCustomTool { ToolName: { Length: > 0 } tool } ? tool : decision.Kind));
+                    request is PermissionRequestCustomTool { ToolName: { Length: > 0 } tool } && !evidence.ContainsSecret(tool)
+                        ? tool : decision.Kind));
                 evidence.AppendLine("permissions.jsonl", new JsonObject
                 {
                     ["time"] = DateTimeOffset.UtcNow,

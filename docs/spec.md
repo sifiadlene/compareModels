@@ -343,7 +343,7 @@ unsandboxed fallback.
 * For a Configuration with no editing mechanism, warn before execution, retain
   the response, and evaluate the unchanged project. Do not apply a generated
   patch on the competitor's behalf. The protected backend keeps the final
-  agent response as the Run transcript (credential-bearing text withheld,
+  agent response as the Run transcript (text containing a registered secret withheld,
   long text truncated after 65,536 characters).
 * Never retry automatically. On restart, mark unfinished Runs interrupted,
   preserve available evidence, and clean up only app-owned containers.

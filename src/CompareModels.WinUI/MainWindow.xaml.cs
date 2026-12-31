@@ -101,8 +101,7 @@ public sealed partial class MainWindow : Window
     private void RefreshControls()
     {
         var controls = _workflow!.GetConfigurationControls();
-        string[] tools = [.. controls.Where(control => control.Name.StartsWith("Tool: ", StringComparison.Ordinal))
-            .Select(control => control.Name["Tool: ".Length..])];
+        string[] tools = [.. controls.Select(control => control.Tool).OfType<string>()];
         VisibleTools.ItemsSource = tools;
         VisibleTools.SelectAll();
         DeniedTools.ItemsSource = tools;
@@ -622,7 +621,8 @@ public sealed partial class MainWindow : Window
                     null => "Not available.",
                     "" => "No code changes.",
                     string patch => patch
-                }).Append("\n\n");
+                }).Append(workflow.GetArtifacts(run.Id).Transcript is { } transcript ? $"\n--- Agent response ---\n{transcript}" : "")
+                .Append("\n\n");
             }
             if (runs.Length == 0)
             {

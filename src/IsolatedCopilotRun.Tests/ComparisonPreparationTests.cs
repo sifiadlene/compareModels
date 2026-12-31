@@ -484,10 +484,10 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
     {
         var controls = ((IComparisonPreflight)new ComparisonPreflight(null)).DescribeControls();
 
-        Assert.Equal(SdkRuntimeGate.ToolNames.Select(tool => $"Tool: {tool}"),
-            controls.Where(control => control.Name.StartsWith("Tool: ", StringComparison.Ordinal)).Select(control => control.Name));
-        Assert.All(controls.Where(control => control.Name.StartsWith("Tool: ", StringComparison.Ordinal)),
-            control => Assert.Equal(ControlSupport.Verified, control.Support));
+        // Tool controls carry a structured identifier; the name is only a display label.
+        Assert.Equal(SdkRuntimeGate.ToolNames, controls.Where(control => control.Tool is not null).Select(control => control.Tool));
+        Assert.All(controls.Where(control => control.Tool is not null),
+            control => Assert.Equal((ControlSupport.Verified, $"Tool: {control.Tool}"), (control.Support, control.Name)));
         Assert.Equal(ControlSupport.Verified, controls.Single(control => control.Name == "Tool permission denial").Support);
         Assert.Equal(ControlSupport.Experimental, controls.Single(control => control.Name == "Reasoning effort").Support);
         foreach (string unsupported in new[] { "Web tools", "MCP servers", "Memory", "Reasoning summary" })
@@ -612,8 +612,8 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
 
             // bash stays visible but its permission is denied; edit and view are allowed.
             var task = new TaskDraft(fixture.Root, commit,
-                "Use the bash tool to run `python3 sample.py`. If the bash tool is refused, do not stop: use the edit tool to "
-                + "replace old with expected in sample.py. Finish with one sentence describing what you did.",
+                "First use the edit tool to replace old with expected in sample.py. Then use the bash tool to run "
+                + "`python3 sample.py`. Finish with one sentence describing what you did.",
                 "python3", "true", "python-line", ["sample.py", "expected"], new(TimeSpan.FromMinutes(5)));
             var comparison = await workflow.PrepareComparisonAsync(new(task,
                 [new ConfigurationDraft("deny-bash", chosen.Strategy, ["bash", "edit", "view"], ["bash"], effort)], Repetitions: 1),
@@ -633,7 +633,8 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
             }
             output.WriteLine($"Outcome {run.Outcome}; evaluation {run.Evaluation?.Status}; diagnostic {run.Diagnostic}");
             Assert.Equal(RunOutcome.Finished, run.Outcome);
-            // The denied tool never reached the executor; any attempt was refused and recorded.
+            // The runtime's request for the denied tool was refused and recorded, and the tool never reached the executor.
+            Assert.Contains(events, item => item.Name == "bash" && item.Kind == RunEventKind.PermissionDenied);
             Assert.DoesNotContain(events, item => item.Name == "bash" && item.Kind is RunEventKind.ToolStarted or RunEventKind.ToolCompleted);
             Assert.Contains(events, item => item.Name == "edit" && item.Kind == RunEventKind.ToolCompleted);
             Assert.False(string.IsNullOrWhiteSpace(workflow.GetArtifacts(run.Id).Transcript));

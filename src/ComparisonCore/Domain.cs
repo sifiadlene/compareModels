@@ -23,7 +23,8 @@ public sealed record Configuration(
 /// <summary>How the runtime adapter supports one Configuration option; anything not Verified is marked as such.</summary>
 public enum ControlSupport { Verified, Experimental, Unverified, Unsupported }
 
-public sealed record ConfigurationControl(string Name, ControlSupport Support, string Note);
+/// <summary>A Configuration option and its support; <paramref name="Tool"/> identifies a tool control, Name is display text.</summary>
+public sealed record ConfigurationControl(string Name, ControlSupport Support, string Note, string? Tool = null);
 
 /// <summary>A warning shown with the Run review before launch.</summary>
 public sealed record LaunchWarning(string ConfigurationId, string Message);
