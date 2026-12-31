@@ -112,6 +112,7 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
         {
             throw new ArgumentException("Choose a defined Task network policy.", nameof(draft));
         }
+        draft.Advanced?.Validate();
         var servers = draft.McpServers.IsDefault ? [] : draft.McpServers;
         static bool Identifier(string? value, int length, bool tool) => value is { Length: > 0 } && value.Length <= length
             && value.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || tool && (char.IsAsciiLetterUpper(c) || c is '_' or '-'));
@@ -167,7 +168,8 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
             && (requested.DeniedTools.IsDefault ? prepared.DeniedTools.IsDefaultOrEmpty : Same(prepared.DeniedTools, requested.DeniedTools))
             && prepared.ReasoningEffort == requested.ReasoningEffort
             && prepared.TaskNetwork == requested.TaskNetwork && prepared.WebTools == requested.WebTools
-            && SameServers(prepared.McpServers, requested.McpServers);
+            && SameServers(prepared.McpServers, requested.McpServers)
+            && (requested.Advanced ?? new()).HasSameInputs(prepared.Advanced);
 
         static bool SameServers(ImmutableArray<McpServerSettings> actual, ImmutableArray<McpServerSettings> expected)
         {
@@ -212,10 +214,19 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
         {
             throw new ComparisonBlockedException("Select at least one Configuration.");
         }
+        var controls = preflight.DescribeControls();
         foreach (var configuration in draft.Configurations)
         {
             RefuseCredential(configuration);
             ValidateConfiguration(configuration);
+            try
+            {
+                configuration.Advanced?.EnsureSupported(controls);
+            }
+            catch (ComparisonBlockedException exception)
+            {
+                throw new ComparisonBlockedException($"Configuration '{configuration.Name.Trim()}': {exception.Message}");
+            }
         }
         if (draft.Configurations.Select(configuration => configuration.Name.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count()
             != draft.Configurations.Length)
@@ -323,7 +334,7 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
                 .Any(pair => pair.First.Id != pair.Second.Name || pair.First.Strategy != pair.Second.Strategy)
                 ? "Preflight did not keep every requested Model strategy, so none was substituted. Review the Configurations."
             : configurations.Zip(draft.Configurations).Any(pair => !KeepsSettings(pair.First, pair.Second))
-                ? "Preflight changed a requested tool or reasoning setting, so the Configuration was not substituted. Review the Configurations."
+                ? "Preflight changed a requested Configuration setting, so the Configuration was not substituted. Review the Configurations."
             : draft.Task.Limits.CpuCount is not null || draft.Task.Limits.MemoryMiB is not null
                 || draft.Task.Limits.RunTimeout != prepared.Task.RunTimeout
                 || !TaskLimits.IsSupportedRunTimeout(prepared.Task.RunTimeout)
@@ -570,7 +581,7 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
             [.. comparison.Configurations.Select(configuration => new ConfigurationDraft(configuration.Id, configuration.Strategy,
                 configuration.Tools, configuration.DeniedTools, configuration.ReasoningEffort, configuration.TaskNetwork,
                 configuration.WebTools, configuration.McpServers.IsDefault ? default
-                    : [.. configuration.McpServers.Select(server => server with { Contract = null })]))],
+                    : [.. configuration.McpServers.Select(server => server with { Contract = null })], configuration.Advanced))],
             Repetitions: comparison.Repetitions, OtherTasks: [.. tasks.Skip(1).Select(task => task!.Id)]);
         return PrepareComparisonAsync(draft, tasks[0]!.Id, preparing, cancellationToken, useSavedDraft: true);
     }

@@ -2025,6 +2025,171 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Assert.Empty(unconfigured.GetConfigurationControls());
     }
 
+    // Mirrors the real matrix: only restrictions the exact tool-set check confirms are Verified; requested-off context is not.
+    private static readonly ImmutableArray<ConfigurationControl> AdvancedControls =
+    [
+        new("Memory: off", ControlSupport.Unverified, "Requested off; suppression unverified.", Option: new(AdvancedSdkControl.Memory, false)),
+        new("Memory: on", ControlSupport.Unsupported, "Not offered.", Option: new(AdvancedSdkControl.Memory, true)),
+        new("Skills: off", ControlSupport.Unverified, "Requested off; suppression unverified.", Option: new(AdvancedSdkControl.Skills, false)),
+        new("Tool search: off", ControlSupport.Verified, "Tool set checked.", Option: new(AdvancedSdkControl.ToolSearch, false)),
+        new("Agent delegation: off", ControlSupport.Verified, "Tool set checked.", Option: new(AdvancedSdkControl.AgentDelegation, false)),
+        new("Citations: on", ControlSupport.Experimental, "SDK experimental.", Option: new(AdvancedSdkControl.Citations, true))
+    ];
+
+    [Fact]
+    public async Task TwoConfigurationsRepeatedRunsKeepTheirOwnAdvancedSnapshotsFromIdenticalSeeds()
+    {
+        var first = new AdvancedSdkSettings([new(AdvancedSdkControl.AgentDelegation, false)]);
+        var second = new AdvancedSdkSettings([new(AdvancedSdkControl.ToolSearch, false), new(AdvancedSdkControl.AgentDelegation, false)]);
+        var requests = new List<ExecutionRequest>();
+        Guid comparisonId;
+        using (var workflow = new ComparisonWorkflow(_history, new Executor((request, _) =>
+        {
+            requests.Add(request);
+            // Each attempt "learns" something; no later attempt may receive it as input.
+            return Task.FromResult(new ExecutionResult(RunOutcome.Finished, Artifacts: new($"remembered-{requests.Count}"),
+                Cleanup: CleanupStatus.Verified));
+        }), NoEvaluation, new Preflight(KeepSettings, Controls: AdvancedControls)))
+        {
+            var comparison = await workflow.PrepareComparisonAsync(Strategies(
+                Fixed("Delegation off", "model-a") with { Advanced = first },
+                Fixed("Search and delegation off", "model-b") with { Advanced = second }) with { Repetitions = 2 });
+            comparisonId = comparison.Id;
+            Assert.True(first.HasSameInputs(comparison.Configurations[0].Advanced));
+            Assert.True(second.HasSameInputs(comparison.Configurations[1].Advanced));
+            await workflow.ExecuteAsync(comparison.Id, comparison.PlannedRunCount);
+        }
+
+        Assert.Equal(4, requests.Count);
+        Assert.Single(requests.Select(request => (request.StartingCommit, request.PreparedState, request.PreparedEnvironment,
+            request.Prompt, request.Timeout, request.BaselineIdentity)).Distinct());
+        foreach (var group in requests.GroupBy(request => request.Configuration.Id))
+        {
+            var expected = group.Key == "Delegation off" ? first : second;
+            Assert.Equal(2, group.Count());
+            Assert.All(group, request => Assert.True(expected.HasSameInputs(request.Configuration.Advanced)));
+        }
+        Assert.All(requests, request =>
+            Assert.DoesNotContain("remembered-", System.Text.Json.JsonSerializer.Serialize(request with { Events = null })));
+
+        using var restarted = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(KeepSettings, Controls: AdvancedControls));
+        var reopened = restarted.GetComparison(comparisonId);
+        Assert.True(first.HasSameInputs(reopened.Configurations[0].Advanced));
+        Assert.True(second.HasSameInputs(reopened.Configurations[1].Advanced));
+        var rerun = await restarted.PrepareRerunAsync(comparisonId);
+        Assert.True(first.HasSameInputs(rerun.Configurations[0].Advanced));
+        Assert.True(second.HasSameInputs(rerun.Configurations[1].Advanced));
+    }
+
+    [Theory]
+    [InlineData(AdvancedSdkControl.Memory, true, "Unsupported")]
+    [InlineData(AdvancedSdkControl.Memory, false, "Unverified")]
+    [InlineData(AdvancedSdkControl.Skills, false, "Unverified")]
+    [InlineData(AdvancedSdkControl.Citations, true, "Experimental")]
+    [InlineData(AdvancedSdkControl.Retrieval, false, "Unverified")]
+    public async Task UnverifiedAdvancedRequestBlocksBeforePreparationWithoutFallback(AdvancedSdkControl control, bool enabled,
+        string support)
+    {
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation,
+            new Preflight(_ => throw new InvalidOperationException("Preparation must not start."), Controls: AdvancedControls));
+        var failure = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareComparisonAsync(Strategies(
+            Fixed("Defaults", "model-d"), Fixed("Requested", "model-r") with { Advanced = new([new(control, enabled)]) })));
+
+        Assert.Contains(support, failure.Message);
+        Assert.Contains("Requested", failure.Message);
+        Assert.Empty(workflow.GetSavedTasks());
+        Assert.Empty(workflow.GetComparisons());
+    }
+
+    [Fact]
+    public async Task SelectedInstructionsNeedAVerifiedRuntimeControl()
+    {
+        var draft = Strategies(Fixed("Instructed", "model-i") with { Advanced = new(Instructions: "Prefer small diffs.") });
+        using (var refused = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(KeepSettings, Controls: AdvancedControls)))
+        {
+            Assert.Contains("instructions", (await Assert.ThrowsAsync<ComparisonBlockedException>(() =>
+                refused.PrepareComparisonAsync(draft))).Message);
+        }
+        using var admitted = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(KeepSettings,
+            Controls: [.. AdvancedControls, new(AdvancedSdkSettings.InstructionsControl, ControlSupport.Verified, "Admitted.")]));
+        var comparison = await admitted.PrepareComparisonAsync(draft);
+        Assert.Equal("Prefer small diffs.", comparison.Configurations[0].Advanced?.Instructions);
+        Assert.Equal("Prefer small diffs.", admitted.GetComparison(comparison.Id).Configurations[0].Advanced?.Instructions);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AdapterThatDropsOrChangesAdvancedRequestsIsRefused(bool change)
+    {
+        var requested = new AdvancedSdkSettings([new(AdvancedSdkControl.AgentDelegation, false)]);
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(draft => KeepSettings(draft) with
+        {
+            Configurations = [.. KeepSettings(draft).Configurations.Select(configuration => configuration with
+            {
+                Advanced = change ? new([new(AdvancedSdkControl.ToolSearch, false)]) : null
+            })]
+        }, Controls: AdvancedControls));
+
+        var failure = await Assert.ThrowsAsync<ComparisonBlockedException>(() =>
+            workflow.PrepareComparisonAsync(Strategies(Fixed("Delegation off", "model-m") with { Advanced = requested })));
+        Assert.Contains("changed a requested Configuration setting", failure.Message);
+        Assert.Contains("not substituted", failure.Message);
+        Assert.Empty(workflow.GetComparisons());
+    }
+
+    [Fact]
+    public async Task EmptyAdvancedRequestsAreTheSameAsNoneAndAdaptersMayReportEitherForm()
+    {
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(draft => KeepSettings(draft) with
+        {
+            Configurations = [.. KeepSettings(draft).Configurations.Select(configuration => configuration with { Advanced = new(Options: []) })]
+        }));
+        var comparison = await workflow.PrepareComparisonAsync(Strategies(Fixed("Defaults", "model-d") with { Advanced = new() }));
+        Assert.True(new AdvancedSdkSettings().HasSameInputs(comparison.Configurations[0].Advanced));
+    }
+
+    [Fact]
+    public async Task CredentialInSelectedInstructionsIsNeverSavedOrPrepared()
+    {
+        const string secret = "synthetic-registered-secret";
+        var preflight = new Preflight(_ => throw new InvalidOperationException("Preparation must not start."), Secret: secret,
+            Controls: [new(AdvancedSdkSettings.InstructionsControl, ControlSupport.Verified, "Admitted.")]);
+        using (var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, preflight))
+        {
+            var unsafeDraft = Fixed("Instructed", "model-i") with { Advanced = new(Instructions: $"Use {secret} for access.") };
+            var saved = Assert.Throws<UnsafeDraftException>(() => workflow.SaveConfiguration(unsafeDraft));
+            Assert.DoesNotContain(secret, saved.Message);
+            var prepared = await Assert.ThrowsAsync<UnsafeDraftException>(() => workflow.PrepareComparisonAsync(Strategies(unsafeDraft)));
+            Assert.DoesNotContain(secret, prepared.Message);
+            Assert.Empty(workflow.GetSavedConfigurations());
+        }
+        Assert.All(Directory.EnumerateFiles(_history, "*", SearchOption.AllDirectories),
+            file => Assert.DoesNotContain(secret, System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(file))));
+    }
+
+    [Fact]
+    public void SavedConfigurationKeepsValidAdvancedRequestsAndRefusesInvalidOnes()
+    {
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(KeepSettings));
+        var requested = new AdvancedSdkSettings([new(AdvancedSdkControl.Memory, false)], "Line one\r\n\tLine two");
+        var saved = workflow.SaveConfiguration(Fixed("Explicit", "model-e") with { Advanced = requested });
+        Assert.True(requested.HasSameInputs(Assert.Single(workflow.GetSavedConfigurations()).Draft.Advanced));
+        Assert.Equal(saved.Id, workflow.GetSavedConfigurations()[0].Id);
+
+        foreach (var invalid in new AdvancedSdkSettings[]
+        {
+            new([new(AdvancedSdkControl.Unspecified, true)]),
+            new([new((AdvancedSdkControl)99, false)]),
+            new([new(AdvancedSdkControl.Memory, false), new(AdvancedSdkControl.Memory, true)]),
+            new(Instructions: " "),
+            new(Instructions: new string('x', AdvancedSdkSettings.MaxInstructionLength + 1))
+        })
+        {
+            Assert.Throws<ArgumentException>(() => workflow.SaveConfiguration(Fixed("Invalid", "model-x") with { Advanced = invalid }));
+        }
+        Assert.Single(workflow.GetSavedConfigurations());
+    }
     private static PreparedComparison KeepSettings(ComparisonDraft draft) => KeepSettings(draft, contract: null);
 
     private static PreparedComparison KeepSettings(ComparisonDraft draft, string? contract) => Prepare(draft) with
@@ -2034,7 +2199,8 @@ public sealed class ComparisonWorkflowTests : IDisposable
                 : [.. configuration.AvailableTools.Order(StringComparer.Ordinal)],
             ["blocked"], [], configuration.DeniedTools.IsDefault ? [] : [.. configuration.DeniedTools], configuration.ReasoningEffort,
             configuration.TaskNetwork, configuration.WebTools,
-            configuration.McpServers.IsDefault ? default : [.. configuration.McpServers.Select(server => server with { Contract = contract })]))]
+            configuration.McpServers.IsDefault ? default : [.. configuration.McpServers.Select(server => server with { Contract = contract })],
+            configuration.Advanced))]
     };
 
     private const string PinnedImage = "sha256:1111111111111111111111111111111111111111111111111111111111111111"

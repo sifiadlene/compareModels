@@ -52,6 +52,8 @@
                         <ComboBox x:Name="ReasoningEfforts" Header="Reasoning effort (model catalog only)" MinWidth="200"
                                   AutomationProperties.AutomationId="ReasoningEffort" />
                     </StackPanel>
+                    <ListView x:Name="AdvancedOptions" Header="Required SDK restrictions (verified only)" SelectionMode="Multiple"
+                              HorizontalAlignment="Left" MinWidth="200" MaxHeight="220" AutomationProperties.AutomationId="AdvancedOptions" />
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <ComboBox x:Name="TaskNetworkModes" Header="Task network (agent tools; model inference is separate)" MinWidth="200"
                                   AutomationProperties.AutomationId="TaskNetwork" />

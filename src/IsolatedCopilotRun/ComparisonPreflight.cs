@@ -103,7 +103,22 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
     public bool ContainsCredential(string? value) =>
         SdkRuntimeGate.IsConfiguredCredential(_credential) && value?.Contains(_credential!, StringComparison.Ordinal) == true;
 
-    public ImmutableArray<ConfigurationControl> DescribeControls() =>
+    public ImmutableArray<ConfigurationControl> DescribeControls() => Controls;
+
+    /// <summary>Recorded in every effective Configuration: what each session asks the runtime to turn off instead of inheriting.</summary>
+    internal const string AmbientIsolation = "Requested off (runtime suppression unverified): host config discovery, custom "
+        + "instruction files, skills, hooks, memory, cross-session store, embedding retrieval, tool search and session telemetry; "
+        + "only the exact initialized tool set is verified";
+
+    private static readonly string Pinned = $"Pinned SDK {SdkRuntimeGate.SdkVersion}, runtime {SdkRuntimeGate.RuntimeVersion}";
+
+    private static ConfigurationControl Advanced(AdvancedSdkControl control, bool enabled, ControlSupport support, string note) =>
+        new(ConfigurationText.Describe(new(control, enabled)), support, $"{Pinned}: {note}", Option: new(control, enabled));
+
+    private const string FreshState = "each Run's agent workload starts with empty state and is deleted afterwards";
+
+    /// <summary>The capability matrix for the pinned SDK and runtime with this strategy (fixed model, protected MXC Run).</summary>
+    internal static readonly ImmutableArray<ConfigurationControl> Controls =
     [
         .. SdkRuntimeGate.ToolNames.Select(tool => new ConfigurationControl($"Tool: {tool}", ControlSupport.Verified,
             "Host-owned tool run in the executor. Preflight and each Run verify the session initializes exactly the visible tools.",
@@ -128,7 +143,47 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
             + "completes."),
         new("Remote MCP servers", ControlSupport.Unsupported, "Not available: no verified way to grant a remote endpoint its own "
             + "credential without exposing the agent's."),
-        new("Memory", ControlSupport.Unsupported, "Not available: each Run starts a fresh session without memory.")
+        Advanced(AdvancedSdkControl.Memory, false, ControlSupport.Unverified, "every session requests memory off, the verified "
+            + $"initialized tool set has no memory tool, and {FreshState}, but no runtime readback or "
+            + "independent check confirms that memory context is suppressed, so carryover inside the runtime is not ruled out."),
+        Advanced(AdvancedSdkControl.Memory, true, ControlSupport.Unsupported, "no supported way to start memory empty or from a "
+            + "fixed Task seed inside the Task workload; the SDK memory store callback is experimental."),
+        Advanced(AdvancedSdkControl.Skills, false, ControlSupport.Unverified, "every session requests skills off with no skill "
+            + "directories, and the verified initialized tool set has no skill tool; but no runtime readback or independent check "
+            + "confirms that skill context is suppressed."),
+        Advanced(AdvancedSdkControl.Skills, true, ControlSupport.Unsupported, "no verified way to select skills explicitly inside "
+            + "the Task workload."),
+        Advanced(AdvancedSdkControl.AgentDelegation, false, ControlSupport.Verified, "preflight and every Run check the exact "
+            + "initialized tool set, so no delegation or sub-agent tool is exposed; custom agents and agent discovery are not "
+            + "claimed disabled."),
+        Advanced(AdvancedSdkControl.AgentDelegation, true, ControlSupport.Unsupported, "sub-agents would act outside the host-owned "
+            + "tool verification."),
+        Advanced(AdvancedSdkControl.Retrieval, false, ControlSupport.Unverified, "every session requests embedding retrieval "
+            + $"skipped and the cross-session store off, and {FreshState}; but no runtime readback or independent check confirms "
+            + "that retrieved context is suppressed."),
+        Advanced(AdvancedSdkControl.Retrieval, true, ControlSupport.Unsupported, "cross-session retrieval could carry content from "
+            + "earlier attempts."),
+        Advanced(AdvancedSdkControl.ToolSearch, false, ControlSupport.Verified, "tool search is off, and the verified initialized "
+            + "tool set would refuse a deferred or search tool."),
+        Advanced(AdvancedSdkControl.ToolSearch, true, ControlSupport.Unsupported, "deferred tools would defeat the exact tool-set "
+            + "verification."),
+        Advanced(AdvancedSdkControl.ContextManagement, false, ControlSupport.Unverified, "the runtime default applies and the "
+            + "session does not report whether it compacted context."),
+        Advanced(AdvancedSdkControl.ContextManagement, true, ControlSupport.Unverified, "the runtime default applies and the "
+            + "session does not report whether it compacted context."),
+        Advanced(AdvancedSdkControl.Citations, false, ControlSupport.Unverified, "not set; the runtime does not report it."),
+        Advanced(AdvancedSdkControl.Citations, true, ControlSupport.Experimental, "the SDK marks EnableCitations experimental; "
+            + "never enabled."),
+        Advanced(AdvancedSdkControl.Telemetry, false, ControlSupport.Unverified, "every session requests session telemetry off, but "
+            + "the runtime does not report it back."),
+        Advanced(AdvancedSdkControl.Telemetry, true, ControlSupport.Unsupported, "not offered; every session requests session telemetry off."),
+        Advanced(AdvancedSdkControl.FileTracking, false, ControlSupport.Unverified, "the runtime default applies and is not reported; "
+            + "the Run's changes are captured from the workspace patch."),
+        Advanced(AdvancedSdkControl.FileTracking, true, ControlSupport.Unverified, "the runtime default applies and is not reported; "
+            + "the Run's changes are captured from the workspace patch."),
+        new(AdvancedSdkSettings.InstructionsControl, ControlSupport.Unverified, $"{Pinned}: custom instruction files are "
+            + "requested off, suppression unverified; selected instruction text would need the session system message, and no check confirms the session applied "
+            + "it, so it is refused.")
     ];
 
     public async Task<PreparedComparison> PrepareAsync(ComparisonDraft draft, CancellationToken cancellationToken)
@@ -287,6 +342,15 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
                 + "the MXC 1.3.0 WSLc executor offers only a network-denied Task workload, and the host inference guard refuses "
                 + "provider-hosted tools. It was not substituted. No model request was sent.");
         }
+        try
+        {
+            draft.Advanced?.Validate();
+            draft.Advanced?.EnsureSupported(Controls);
+        }
+        catch (Exception exception) when (exception is ArgumentException or ComparisonBlockedException)
+        {
+            throw new ComparisonBlockedException($"Configuration '{draft.Name}': {exception.Message}");
+        }
         var servers = draft.McpServers.IsDefault ? [] : draft.McpServers;
         return new(draft.Name, draft.Strategy, visible,
             ["Task networking blocked", "Agent GitHub sign-in only; guarded Enterprise inference, not Task network access",
@@ -294,8 +358,9 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
              .. servers.Length == 0 ? ["No MCP servers"] : servers.Select(server => $"Local MCP server {server.Name}: "
                  + $"{string.Join(", ", server.AllowedTools.Order(StringComparer.Ordinal))}; token-free, network-denied workload "
                  + "with read-only Task files"),
-             "No auto-continuation", "No host mounts, host tools, or publication"], [], denied, draft.ReasoningEffort,
-            McpServers: draft.McpServers.IsDefaultOrEmpty ? default : draft.McpServers);
+             "No auto-continuation", "No host mounts, host tools, or publication", AmbientIsolation], [], denied,
+            draft.ReasoningEffort, McpServers: draft.McpServers.IsDefaultOrEmpty ? default : draft.McpServers,
+            Advanced: draft.Advanced is { IsEmpty: false } advanced ? advanced : null);
 
         ImmutableArray<string> Normalize(ImmutableArray<string> names, string kind)
         {
@@ -566,7 +631,7 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
     {
         var expected = Effective(new(configuration.Id, configuration.Strategy, configuration.Tools,
             configuration.DeniedTools, configuration.ReasoningEffort, configuration.TaskNetwork, configuration.WebTools,
-            configuration.McpServers));
+            configuration.McpServers, configuration.Advanced));
         if (configuration.Strategy.Kind != ModelStrategyKind.Fixed || !SdkRuntimeGate.IsModelId(configuration.Strategy.ModelId)
             || configuration.Tools.IsDefault || !configuration.Tools.SequenceEqual(expected.Tools)
             || (!configuration.DeniedTools.IsDefault && !configuration.DeniedTools.SequenceEqual(expected.DeniedTools))

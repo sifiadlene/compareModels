@@ -1,4 +1,4 @@
-﻿using System.Collections.Immutable;
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -504,6 +504,134 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         }
     }
 
+    private static readonly Dictionary<(AdvancedSdkControl, bool), ControlSupport> ExpectedAdvancedSupport = new()
+    {
+        [(AdvancedSdkControl.Memory, false)] = ControlSupport.Unverified,
+        [(AdvancedSdkControl.Memory, true)] = ControlSupport.Unsupported,
+        [(AdvancedSdkControl.Skills, false)] = ControlSupport.Unverified,
+        [(AdvancedSdkControl.Skills, true)] = ControlSupport.Unsupported,
+        [(AdvancedSdkControl.AgentDelegation, false)] = ControlSupport.Verified,
+        [(AdvancedSdkControl.AgentDelegation, true)] = ControlSupport.Unsupported,
+        [(AdvancedSdkControl.Retrieval, false)] = ControlSupport.Unverified,
+        [(AdvancedSdkControl.Retrieval, true)] = ControlSupport.Unsupported,
+        [(AdvancedSdkControl.ToolSearch, false)] = ControlSupport.Verified,
+        [(AdvancedSdkControl.ToolSearch, true)] = ControlSupport.Unsupported,
+        [(AdvancedSdkControl.ContextManagement, false)] = ControlSupport.Unverified,
+        [(AdvancedSdkControl.ContextManagement, true)] = ControlSupport.Unverified,
+        [(AdvancedSdkControl.Citations, false)] = ControlSupport.Unverified,
+        [(AdvancedSdkControl.Citations, true)] = ControlSupport.Experimental,
+        [(AdvancedSdkControl.Telemetry, false)] = ControlSupport.Unverified,
+        [(AdvancedSdkControl.Telemetry, true)] = ControlSupport.Unsupported,
+        [(AdvancedSdkControl.FileTracking, false)] = ControlSupport.Unverified,
+        [(AdvancedSdkControl.FileTracking, true)] = ControlSupport.Unverified
+    };
+
+    [Fact]
+    public void AdvancedSdkMatrix_RecordsEveryControlAndValueForThePinnedRuntime()
+    {
+        var controls = ((IComparisonPreflight)new ComparisonPreflight(null)).DescribeControls();
+        var advanced = controls.Where(control => control.Option is not null).ToArray();
+
+        Assert.Equal(ExpectedAdvancedSupport.Count, advanced.Length);
+        Assert.Equal(ExpectedAdvancedSupport.OrderBy(pair => pair.Key),
+            advanced.Select(control => KeyValuePair.Create((control.Option!.Value.Control, control.Option.Value.Enabled), control.Support))
+                .OrderBy(pair => pair.Key));
+        Assert.All(advanced, control =>
+        {
+            Assert.Contains("SDK 2.0.16", control.Note);
+            Assert.Contains("runtime 1.0.129", control.Note);
+            Assert.Null(control.Tool);
+        });
+        // Nothing beyond the off restrictions is offered as verified, so nothing experimental or unverified is enabled.
+        Assert.DoesNotContain(advanced, control => control.Option!.Value.Enabled && control.Support == ControlSupport.Verified);
+        Assert.Equal(advanced.Length, advanced.Select(control => control.Name).Distinct().Count());
+        // Off values the runtime cannot confirm are described as requested, never as guaranteed or as preventing carryover.
+        foreach (var control in new[] { AdvancedSdkControl.Memory, AdvancedSdkControl.Skills, AdvancedSdkControl.Retrieval,
+            AdvancedSdkControl.Telemetry })
+        {
+            Assert.Contains("requests", advanced.Single(row => row.Option == new AdvancedSdkOption(control, false)).Note);
+        }
+        Assert.All(advanced, control =>
+        {
+            Assert.DoesNotContain("nothing carries", control.Note);
+            Assert.DoesNotContain("sets session telemetry off", control.Note);
+            Assert.DoesNotContain("always set off", control.Note);
+        });
+        var instructions = controls.Single(control => control.Name == AdvancedSdkSettings.InstructionsControl);
+        Assert.Equal(ControlSupport.Unverified, instructions.Support);
+        Assert.Null(instructions.Option);
+        // Instruction files are only requested off; the runtime does not confirm they were skipped.
+        Assert.Contains("requested off", instructions.Note);
+        Assert.Contains("suppression unverified", instructions.Note);
+        Assert.DoesNotContain("never loaded", instructions.Note);
+        // Delegation off claims only what the exact tool-set check proves, not that agents are disabled.
+        string delegation = advanced.Single(row => row.Option == new AdvancedSdkOption(AdvancedSdkControl.AgentDelegation, false)).Note;
+        Assert.Contains("no delegation or sub-agent tool is exposed", delegation);
+        Assert.Contains("not claimed disabled", delegation);
+        Assert.DoesNotContain("only host-owned tools are visible", delegation);
+    }
+
+    [Fact]
+    public void AdvancedSdkMatrix_MatchesTheSpecificationTable()
+    {
+        string spec = File.ReadAllText(FindRepositoryFile("docs", "spec.md"));
+        var rows = spec.ReplaceLineEndings("\n").Split('\n')
+            .SkipWhile(line => line != "<!-- advanced-sdk-matrix -->").Skip(3)
+            .TakeWhile(line => line.StartsWith('|'))
+            .Select(line => line.Split('|', StringSplitOptions.TrimEntries)[1..^1])
+            .Select(cells => (cells[0], cells[1]))
+            .ToArray();
+        var controls = ((IComparisonPreflight)new ComparisonPreflight(null)).DescribeControls()
+            .Where(control => control.Option is not null || control.Name == AdvancedSdkSettings.InstructionsControl)
+            .Select(control => (control.Name, control.Support.ToString()))
+            .ToArray();
+
+        Assert.NotEmpty(rows);
+        Assert.Equal(controls, rows);
+    }
+
+    // Anchored on this source file, so it works wherever the test binaries are built (for example --artifacts-path).
+    private static string FindRepositoryFile(string first, string second, [System.Runtime.CompilerServices.CallerFilePath] string source = "")
+    {
+        string[] parts = [first, second];
+        for (var directory = new DirectoryInfo(Path.GetDirectoryName(source)!); directory is not null; directory = directory.Parent)
+        {
+            string candidate = Path.Combine([directory.FullName, .. parts]);
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+        throw new FileNotFoundException(string.Join('/', parts));
+    }
+
+    [Fact]
+    public void EffectiveConfiguration_CapturesVerifiedAdvancedRequestsAndRefusesOthersWithoutFallback()
+    {
+        var requested = new AdvancedSdkSettings([new(AdvancedSdkControl.AgentDelegation, false), new(AdvancedSdkControl.ToolSearch, false)]);
+        var config = ComparisonPreflight.Effective(VerifiedModel[0] with { Advanced = requested });
+        Assert.True(requested.HasSameInputs(config.Advanced));
+        Assert.Contains(ComparisonPreflight.AmbientIsolation, config.Permissions);
+        Assert.Contains(ComparisonPreflight.AmbientIsolation, ComparisonPreflight.Effective(VerifiedModel[0]).Permissions);
+        // The recorded line states every always-off session option, and claims nothing the runtime does not report back.
+        Assert.StartsWith("Requested off (runtime suppression unverified): ", ComparisonPreflight.AmbientIsolation);
+        Assert.Contains("tool search", ComparisonPreflight.AmbientIsolation);
+        Assert.Contains("session telemetry", ComparisonPreflight.AmbientIsolation);
+        Assert.Null(ComparisonPreflight.Effective(VerifiedModel[0]).Advanced);
+        Assert.Null(ComparisonPreflight.Effective(VerifiedModel[0] with { Advanced = new(Options: []) }).Advanced);
+
+        foreach (var ((control, enabled), support) in ExpectedAdvancedSupport.Where(pair => pair.Value != ControlSupport.Verified))
+        {
+            var failure = Assert.Throws<ComparisonBlockedException>(() =>
+                ComparisonPreflight.Effective(VerifiedModel[0] with { Advanced = new([new(control, enabled)]) }));
+            Assert.Contains(support.ToString(), failure.Message);
+            Assert.Contains("No fallback", failure.Message);
+        }
+        Assert.Throws<ComparisonBlockedException>(() =>
+            ComparisonPreflight.Effective(VerifiedModel[0] with { Advanced = new(Instructions: "Be brief.") }));
+        Assert.StartsWith("Configuration 'terra'", Assert.Throws<ComparisonBlockedException>(() => ComparisonPreflight.Effective(
+            VerifiedModel[0] with { Advanced = new([new(AdvancedSdkControl.Memory, false), new(AdvancedSdkControl.Memory, false)]) })).Message);
+    }
     [Fact]
     public void EffectiveConfiguration_SeparatesToolVisibilityFromPermissionDenial()
     {
@@ -573,7 +701,7 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
             Assert.Equal(ControlSupport.Verified, controls.Single(control => control.Name == verified).Support);
         }
         foreach (string unsupported in new[] { "Task network: allowlisted", "Task network: unrestricted", "Web tools",
-            "Remote MCP servers", "Memory", "Reasoning summary" })
+            "Remote MCP servers", "Reasoning summary" })
         {
             Assert.Equal(ControlSupport.Unsupported, controls.Single(control => control.Name == unsupported).Support);
         }
@@ -607,7 +735,9 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
             withMcp,
             withMcp with { McpServers = [withMcp.McpServers[0] with { Contract = "not-a-contract" }] },
             second with { TaskNetwork = TaskNetworkMode.Unrestricted },
-            second with { WebTools = true }
+            second with { WebTools = true },
+            second with { Advanced = new([new(AdvancedSdkControl.Memory, true)]) },
+            second with { Advanced = new(Instructions: "Unverified instructions") }
         })
         {
             var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => new ComparisonPreflight("fixture-secret-not-a-credential")

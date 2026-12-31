@@ -16,8 +16,8 @@ namespace IsolatedCopilotRun;
 
 internal static class SdkRuntimeGate
 {
-    private const string SdkVersion = "2.0.16";
-    private const string RuntimeVersion = "1.0.129";
+    internal const string SdkVersion = "2.0.16";
+    internal const string RuntimeVersion = "1.0.129";
     private const int Protocol = 4;
     private const string ArchiveName = $"github-copilot-{RuntimeVersion}-linux-x64.tgz";
     private const string ArchiveSha256 = "1024a7b2e52576173bb07773a19078d38500110f46d72ec6b167de18020f9e03";
@@ -927,8 +927,22 @@ internal static class SdkRuntimeGate
             Events = new SessionEventOptions
             {
                 OnEvent = usage.Record
-            }
+            },
+            // Ambient context and cross-session state are requested off explicitly rather than left to defaults; the runtime does
+            // not report these back, so only the exact initialized tool set is verified (issue #12).
+            EnableConfigDiscovery = false,
+            Instructions = new() { SkipCustomInstructions = true },
+            Skills = new() { Enabled = false },
+            State = new()
+            {
+                Memory = new() { Enabled = false },
+                EnableCrossSessionStore = false,
+                SkipEmbeddingRetrieval = true
+            },
+            Hooks = new() { EnableRepositoryHooks = false, EnableHostHooks = false },
+            GitHub = new() { TelemetryEnabled = false }
         };
+        options.Tools.Search = new() { Enabled = false };
         if (configuration?.ReasoningEffort is { } effort)
         {
             options.Inference = new SessionInferenceOptions { ReasoningEffort = effort };

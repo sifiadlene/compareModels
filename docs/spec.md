@@ -272,8 +272,8 @@ unsandboxed fallback.
   `create`, `edit`, `glob`, `grep`) as a verified visibility setting, tool
   permission denial as a separate verified setting (a denied tool stays
   visible; denial wins), and reasoning effort as experimental, offered only
-  from the model's catalog list. Memory and reasoning summaries are marked
-  unsupported. Preflight and every Run verify the session
+  from the model's catalog list. Reasoning summaries are marked unsupported,
+  and memory follows the advanced SDK matrix below. Preflight and every Run verify the session
   initializes exactly the visible tools and reports the requested reasoning
   effort; otherwise the Configuration is refused, never substituted.
 * Provide blocked, allowlisted, and unrestricted task network policies.
@@ -288,9 +288,48 @@ unsandboxed fallback.
   token-free, network-denied workload with read-only Task files, and only its
   allowlisted tools are offered. Remote MCP servers are unsupported.
 * Use explicit contextual inputs rather than ambient host configuration.
-  Each Run receives fresh conversation and session state. Memory starts empty
-  or from a fixed Task seed through a supported mechanism, never from a
-  previous Run.
+  Each Run uses a fresh agent workload and a new session. Memory cannot be
+  enabled: every protected session requests it off, and runtime memory
+  suppression is unverified, so the app records only what it observes rather
+  than claiming memory cannot carry over. Every protected session explicitly
+  requests that the runtime turn off host config discovery, custom instruction
+  files, skills, repository and host hooks, memory, the cross-session store,
+  embedding retrieval, tool search and session telemetry. The runtime does not
+  report these settings back, so they are requested, not guaranteed; the
+  effective Configuration records this. Only agent delegation off and tool
+  search off are verified restrictions, and only in the sense the exact
+  initialized tool-set check proves: no delegation, sub-agent, deferred or
+  search tool is exposed. Custom instruction files are requested off, with
+  suppression unverified. A
+  Configuration may also request advanced SDK controls explicitly; the
+  workflow refuses any request the runtime does not mark Verified before
+  preparation, and the adapter checks it again at revalidation. Nothing
+  experimental or unverified is enabled. The capability matrix for SDK
+  2.0.16, runtime 1.0.129 and the fixed-model protected strategy (issue #12;
+  a test keeps it equal to `ComparisonPreflight.DescribeControls`):
+
+<!-- advanced-sdk-matrix -->
+| Control | Support | Basis |
+| --- | --- | --- |
+| Memory off | Unverified | Requested off; no memory tool; fresh workload per Run; no readback or independent check of suppression |
+| Memory on | Unsupported | No supported empty or fixed-seed start in the Task workload; the memory store callback is experimental |
+| Skills off | Unverified | Requested off with no skill directories; no skill tool; no readback or independent check of suppression |
+| Skills on | Unsupported | No verified explicit skill selection in the Task workload |
+| Agent delegation off | Verified | The exact initialized tool-set check, in preflight and every Run, shows no delegation or sub-agent tool is exposed; custom agents and agent discovery are not claimed disabled |
+| Agent delegation on | Unsupported | Sub-agents would act outside the host-owned tool verification |
+| Retrieval off | Unverified | Embedding retrieval skipped and cross-session store off as requested; fresh workload; no readback or independent check |
+| Retrieval on | Unsupported | Could carry content from earlier attempts |
+| Tool search off | Verified | Requested off; the exact tool-set check refuses deferred or search tools |
+| Tool search on | Unsupported | Deferred tools defeat the exact tool-set verification |
+| Context management off | Unverified | Runtime default; compaction is not reported |
+| Context management on | Unverified | Runtime default; compaction is not reported |
+| Citations off | Unverified | Not set or reported |
+| Citations on | Experimental | `EnableCitations` is experimental in the SDK; never enabled |
+| Telemetry off | Unverified | Always requested off, but not reported back |
+| Telemetry on | Unsupported | Not offered |
+| File tracking off | Unverified | Runtime default, not reported; changes come from the workspace patch |
+| File tracking on | Unverified | Runtime default, not reported |
+| Selected instructions | Unverified | Custom instruction files are requested off, suppression unverified; no check confirms a session applied selected text |
 
 ### Credentials and safety
 
@@ -592,7 +631,7 @@ the MXC WSLc agent workload with `RuntimeConnection.ForTcp(host, port)`.
 | Network | Experimental `Network` proxy callbacks; `allowedUrls` and `sandbox` settings; `Permissions.Sandbox` for MCP | Not an egress firewall; coverage of web tools, remote MCP, and provider-hosted search is unverified |
 | Models | `ListModelsAsync` with policy and billing multiplier; `Inference.ReasoningEffort`; Auto tiers | Documented; a requested reasoning effort must be in the model's `SupportedReasoningEfforts` and reported by `Model.GetCurrentAsync`, otherwise preflight refuses it |
 | Usage | `AssistantUsageEvent`, `SessionAutoModeResolvedEvent`, `SessionUsageCheckpointEvent` | Documented; fields may be absent |
-| Context controls | `Skills`, `Instructions`, `Agents`, `State.Memory`, `Tools.Search`, `Hooks` | Documented |
+| Context controls | `Skills`, `Instructions`, `Agents`, `State.Memory`, `Tools.Search`, `Hooks` | Requested off explicitly in every protected session; not reported back, so unverified except through the exact tool-set check; see the advanced SDK matrix |
 | Lifecycle | `AbortAsync` stops the turn, not processes; `ResumeSessionAsync`, `DeleteSessionAsync` | Documented |
 
 Network enforcement belongs to the MXC WSLc workload boundary.
@@ -624,7 +663,7 @@ With model `gpt-4.1`, the session was created with the requested allowlist,
 a non-executing stdio `sandbox` MCP server, built-in MCP servers
 `github-mcp-server` and `githubiq` disabled, no included built-in sub-agents,
 and skills, session store, host git operations and custom instructions
-disabled. Before initialization `session.tools.getCurrentMetadata` returned
+requested off (the runtime did not report whether they were suppressed). Before initialization `session.tools.getCurrentMetadata` returned
 an empty list. Calling `session.tools.initializeAndValidate` and then
 `getCurrentMetadata` **without inference** returned exactly `view`, `create`,
 `edit`, `grep`, `glob`, and `sandbox-run_command` (the MCP tool). The requested

@@ -107,6 +107,7 @@ public sealed partial class MainWindow : Window
         DeniedTools.ItemsSource = tools;
         ReasoningEfforts.ItemsSource = new[] { ModelDefaultEffort };
         ReasoningEfforts.SelectedIndex = 0;
+        AdvancedOptions.ItemsSource = ConfigurationText.AdvancedOptions(controls).Select(option => new AdvancedItem(option)).ToArray();
         ControlSupportText.Text = string.Join("\n", controls.Select(control => $"{control.Name}: {control.Support}. {control.Note}"));
         TaskNetworkModes.ItemsSource = ConfigurationText.NetworkModes(controls).Select(item => new ComboBoxItem
         {
@@ -152,9 +153,10 @@ public sealed partial class MainWindow : Window
             var denied = DeniedTools.SelectedItems.OfType<string>().ToImmutableArray();
             string? effort = ReasoningEfforts.SelectedItem is string selected && selected != ModelDefaultEffort ? selected : null;
             var network = TaskNetworkModes.SelectedItem is ComboBoxItem { Tag: TaskNetworkMode mode } ? mode : TaskNetworkMode.Blocked;
+            var advanced = AdvancedOptions.SelectedItems.OfType<AdvancedItem>().Select(item => item.Option).ToImmutableArray();
             var saved = workflow.SaveConfiguration(new(ConfigurationName.Text.Trim(), choice.Availability.Strategy, visible,
                 denied.IsEmpty ? default : denied, effort, network, WebToolsOption.IsChecked == true,
-                ConfigurationText.ParseMcpServers(McpServers.Text)));
+                ConfigurationText.ParseMcpServers(McpServers.Text), advanced.IsEmpty ? null : new(advanced)));
             RefreshConfigurations(saved.Id);
             StatusText.Text = $"Saved Configuration {saved.Draft.Name}.";
         }
@@ -525,6 +527,7 @@ public sealed partial class MainWindow : Window
         VisibleTools.IsEnabled = enabled;
         DeniedTools.IsEnabled = enabled;
         ReasoningEfforts.IsEnabled = enabled;
+        AdvancedOptions.IsEnabled = enabled;
         TaskNetworkModes.IsEnabled = enabled;
         WebToolsOption.IsEnabled = enabled && _webToolsAvailable;
         McpServers.IsEnabled = enabled && _mcpAvailable;
@@ -793,7 +796,8 @@ public sealed partial class MainWindow : Window
         $"Configuration {config.Id}: {Strategy(config.Strategy)}; tools {ToolList(config.Tools, ", ")}; " +
         $"permissions {string.Join(", ", config.Permissions)}; denied tools {Denied(config)}; reasoning effort {Effort(config)}; " +
         $"Task network {ConfigurationText.Network(config)}; web tools {ConfigurationText.Web(config)}; " +
-        $"MCP servers {ConfigurationText.Mcp(config).ReplaceLineEndings("; ")}"));
+        $"MCP servers {ConfigurationText.Mcp(config).ReplaceLineEndings("; ")}; " +
+        $"advanced SDK controls {ConfigurationText.Advanced(config)}"));
 
     private static string ToolList(ImmutableArray<string> tools, string separator) =>
         tools.IsDefaultOrEmpty ? "none" : string.Join(separator, tools);
@@ -817,7 +821,8 @@ public sealed partial class MainWindow : Window
             ("Reasoning effort", Effort),
             ("Task network", ConfigurationText.Network),
             ("Web tools", ConfigurationText.Web),
-            ("MCP servers", ConfigurationText.Mcp)
+            ("MCP servers", ConfigurationText.Mcp),
+            ("Advanced SDK controls", ConfigurationText.Advanced)
         ];
         foreach (var _ in configurations)
         {
@@ -878,7 +883,14 @@ public sealed partial class MainWindow : Window
             + (Saved.Draft.ReasoningEffort is { } effort ? $" | effort {effort}" : "")
             + (Saved.Draft.TaskNetwork != TaskNetworkMode.Blocked ? $" | network {Saved.Draft.TaskNetwork}" : "")
             + (Saved.Draft.WebTools ? " | web tools" : "")
-            + (Saved.Draft.McpServers.IsDefaultOrEmpty ? "" : $" | MCP {string.Join(", ", Saved.Draft.McpServers.Select(server => server.Name))}");
+            + (Saved.Draft.McpServers.IsDefaultOrEmpty ? "" : $" | MCP {string.Join(", ", Saved.Draft.McpServers.Select(server => server.Name))}")
+            + (Saved.Draft.Advanced?.Options is { IsDefaultOrEmpty: false } options
+                ? $" | {string.Join(", ", options.Select(ConfigurationText.Describe))}" : "");
+    }
+
+    private sealed record AdvancedItem(AdvancedSdkOption Option)
+    {
+        public override string ToString() => ConfigurationText.Describe(Option);
     }
 
     private sealed record HistoryItem(Comparison Comparison)
