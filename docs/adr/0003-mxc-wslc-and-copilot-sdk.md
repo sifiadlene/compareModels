@@ -105,6 +105,58 @@ The proxy records method, destination, decision, and reason only. Wiring the
 allowlisted policy into Runs is part of issue #11; until then the Run path
 continues to reject `allowlisted`.
 
+## Task networking and local MCP evidence (issue #11)
+
+On 2026-12-31, Windows 10.0.26300 with WSL 3.0.5.0 (kernel 6.18.58.1-1), MXC
+native 1.3.0, Copilot SDK 2.0.16 and runtime 1.0.129 ran
+`HostToolsNetworkTests` with `COMPAREMODELS_WSL_TESTS=1`:
+
+* Allowlisted and unrestricted Task networking can't be enforced for the
+  Task workload. The lifecycle executor that runs host-owned tools refused
+  the allowlisted policy (`MxcException`: unknown field `runtimeConfig`), and
+  an egress-allowed executor had no default route and reached neither a host
+  listener nor a public address. Both policies are therefore offered only as
+  Unsupported controls: a Configuration requesting one is refused before
+  preparation with "not substituted", and nothing runs with the blocked
+  policy instead. The allowlist proxy from issue #49 stays in use only for the
+  agent's pinned service hosts.
+* Web tools are a separate setting and are Unsupported, because the inference
+  guard refuses provider-hosted tools. Remote MCP servers are Unsupported:
+  there's no verified way to give a remote endpoint its own credential.
+* Local MCP servers are offered. Each server runs in its own lifecycle
+  workload from the Task image, network-denied and token-free, as the
+  unprivileged workload user, with the prepared starting state seeded
+  root-owned and read-only. The server never connects to the agent. The host
+  runs a fixed Python driver (`python3 -I`, so Task modules can't shadow its
+  imports) in that workload for every listing and call: initialize, one
+  request or a paged tool list followed by cursor, then stop. Survivors are
+  checked after every call. `python3` must be in the Task packages. Files the
+  server writes under `/tmp` can persist for the Run. A server command that
+  carries a credential option (such as `--token` or `API_KEY=value`) is
+  refused, because commands are saved with the Configuration.
+* Only allowlisted tools are exposed, as session functions named
+  `mcp_<server>_<tool>`. A tool's input schema must be an object of at most
+  32 string, integer, number or boolean properties. Arguments are checked
+  against it before dispatch, and replies are parsed without trust: text
+  content only, bounded, and scanned for registered secrets. MCP calls get the
+  same Configuration check, stop signal, serialization and `tools.jsonl`
+  record as host tools. Preparation records a SHA-256 contract of the admitted
+  tools in the effective Configuration. Revalidation and every Run list the
+  tools again and refuse a changed contract. Saved Tasks whose servers admit a
+  different contract can't share a Comparison.
+* Observed through the production bridge: uid 1000, no capabilities, no host
+  shares, and an environment without token, proxy or canary variables. Task
+  files weren't writable, and a marker in the agent executor wasn't visible.
+  Connections to a host listener, a public IPv4 address and a public IPv6
+  address failed, DNS failed, and there was no default route. An allowlisted
+  proxy control reached the same listener before and after. The bridge refused
+  malformed, crashing, oversize, missing-command and slow (60-second) servers,
+  a missing allowlisted tool, and a changed contract. It answered the server's
+  own sampling request with JSON-RPC error -32601. A cancelled call lost its
+  role, and release was still verified.
+* The SDK's own MCP configuration stays empty and is verified empty in every
+  session. Ambient MCP definitions and credentials are never inherited.
+
 ## Enforcement evidence (issue #5)
 
 On 2026-12-28, Windows 10.0.26300 with WSL 3.0.5.0 (kernel 6.18.58.1-1), MXC

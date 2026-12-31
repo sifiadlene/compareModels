@@ -272,16 +272,21 @@ unsandboxed fallback.
   `create`, `edit`, `glob`, `grep`) as a verified visibility setting, tool
   permission denial as a separate verified setting (a denied tool stays
   visible; denial wins), and reasoning effort as experimental, offered only
-  from the model's catalog list. Web tools, MCP servers, memory, and reasoning
-  summaries are marked unsupported. Preflight and every Run verify the session
+  from the model's catalog list. Memory and reasoning summaries are marked
+  unsupported. Preflight and every Run verify the session
   initializes exactly the visible tools and reports the requested reasoning
   effort; otherwise the Configuration is refused, never substituted.
 * Provide blocked, allowlisted, and unrestricted task network policies.
   Necessary inference-service connectivity is distinct from task internet
-  access. Unsupported combinations fail preflight.
+  access. Unsupported combinations fail preflight. On MXC 1.3.0 only blocked
+  is verified for the Task workload; allowlisted, unrestricted and web tools
+  are shown as unsupported and refused, never run as blocked (ADR 0003,
+  issue #11).
 * Start local MCP processes inside the sandbox. Require explicit permission
   for remote MCP endpoints and warn about their external information access
-  and side effects.
+  and side effects. Local MCP servers are off by default. Each runs in its own
+  token-free, network-denied workload with read-only Task files, and only its
+  allowlisted tools are offered. Remote MCP servers are unsupported.
 * Use explicit contextual inputs rather than ambient host configuration.
   Each Run receives fresh conversation and session state. Memory starts empty
   or from a fixed Task seed through a supported mechanism, never from a

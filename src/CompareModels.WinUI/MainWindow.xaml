@@ -52,6 +52,15 @@
                         <ComboBox x:Name="ReasoningEfforts" Header="Reasoning effort (model catalog only)" MinWidth="200"
                                   AutomationProperties.AutomationId="ReasoningEffort" />
                     </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <ComboBox x:Name="TaskNetworkModes" Header="Task network (agent tools; model inference is separate)" MinWidth="200"
+                                  AutomationProperties.AutomationId="TaskNetwork" />
+                        <CheckBox x:Name="WebToolsOption" Content="Web tools (not available on this runtime)" VerticalAlignment="Bottom"
+                                  IsEnabled="False" AutomationProperties.AutomationId="WebTools" />
+                    </StackPanel>
+                    <TextBox x:Name="McpServers" AcceptsReturn="True" MinHeight="60"
+                             Header="Local MCP servers, one per line: name | allowed tools, comma-separated | command. Off when blank. Preflight starts each command in a token-free, network-denied sandbox; its tools can return external information to the model."
+                             TextWrapping="Wrap" AutomationProperties.AutomationId="McpServers" />
                     <TextBlock x:Name="ControlSupportText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                                AutomationProperties.AutomationId="ConfigurationControls" />
                     <StackPanel Orientation="Horizontal" Spacing="8">

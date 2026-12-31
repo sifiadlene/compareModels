@@ -13,6 +13,45 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
     private static readonly ImmutableArray<ConfigurationDraft> VerifiedModel = [new("terra", new(ModelStrategyKind.Fixed, "gpt-6.1-terra"))];
 
     [Fact]
+    public void ReleasingRolesContinuesPastAnyCleanupFailureAndReportsTheFirstOnlyWhenNothingElseFailed()
+    {
+        var disposed = new List<string>();
+        IDisposable[] Roles() =>
+        [
+            new Role("executor", disposed, new IOException("ledger marker busy")),
+            new Role("mcp-notes", disposed, null),
+            new Role("mcp-other", disposed, new InvalidOperationException("Workload processes survived termination: 1"))
+        ];
+
+        var report = new JsonObject();
+        var first = ComparisonPreflight.ReleaseRoles(Roles(), report);
+
+        Assert.Equal(["executor", "mcp-notes", "mcp-other"], disposed);
+        Assert.IsType<IOException>(first);
+        Assert.Equal(["Role release failed (IOException).", "Workload processes survived termination: 1"],
+            report["release"]!.AsArray().Select(item => item!.GetValue<string>()));
+        Assert.DoesNotContain("ledger marker busy", report.ToJsonString());
+
+        disposed.Clear();
+        var failed = new JsonObject { ["failure"] = new JsonObject { ["stage"] = "McpSetup" } };
+        Assert.Null(ComparisonPreflight.ReleaseRoles(Roles(), failed));
+        Assert.Equal(3, disposed.Count);
+        Assert.Equal(2, failed["release"]!.AsArray().Count);
+    }
+
+    private sealed class Role(string name, List<string> disposed, Exception? failure) : IDisposable
+    {
+        public void Dispose()
+        {
+            disposed.Add(name);
+            if (failure is not null)
+            {
+                throw failure;
+            }
+        }
+    }
+
+    [Fact]
     public async Task GitSnapshotUsesCommittedObjectsRatherThanWorkingFilesOrExportRules()
     {
         using var fixture = new GitFixture();
@@ -480,6 +519,45 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task Preflight_RefusesUnenforceableNetworkAndWebSettingsBeforeReadingTheRepository()
+    {
+        var task = new TaskDraft("missing-repository", "", "Work on the sample.", "", "", "python-line",
+            ["sample.py", "expected"], new(TaskLimits.DefaultRunTimeout));
+        foreach (var (config, expected) in new (ConfigurationDraft, string)[]
+        {
+            (VerifiedModel[0] with { TaskNetwork = TaskNetworkMode.Allowlisted }, "Allowlisted Task networking"),
+            (VerifiedModel[0] with { TaskNetwork = TaskNetworkMode.Unrestricted }, "Unrestricted Task networking"),
+            (VerifiedModel[0] with { WebTools = true }, "web tools")
+        })
+        {
+            var failure = await Assert.ThrowsAsync<ComparisonBlockedException>(() =>
+                new ComparisonPreflight(null).PrepareAsync(new(task, [config]), CancellationToken.None));
+            Assert.Contains(expected, failure.Message);
+            Assert.Contains("not substituted", failure.Message);
+            Assert.Contains("No model request was sent", failure.Message);
+        }
+    }
+
+    [Fact]
+    public void EffectiveConfiguration_RecordsItsPolicyAndKeepsMcpToolsOutOfTheHostToolSelection()
+    {
+        var server = new McpServerSettings("notes", ["python3", "tools/notes.py"], ["read_note", "list_notes"]);
+        var config = ComparisonPreflight.Effective(VerifiedModel[0] with { AvailableTools = ["view"], McpServers = [server] });
+
+        Assert.Equal<string>(["view"], config.Tools);
+        Assert.Equal(server, Assert.Single(config.McpServers));
+        Assert.Equal(["mcp_notes_list_notes", "mcp_notes_read_note", "view"], SdkRuntimeGate.SessionTools(config).Order(StringComparer.Ordinal));
+        Assert.Equal(SdkRuntimeGate.ToolNames, SdkRuntimeGate.SessionTools(null));
+        Assert.Contains("Task networking blocked", config.Permissions);
+        Assert.Contains("No web tools", config.Permissions);
+        Assert.Contains("Local MCP server notes: list_notes, read_note; token-free, network-denied workload with read-only Task files",
+            config.Permissions);
+        Assert.Contains(config.Permissions, permission => permission.Contains("not Task network access", StringComparison.Ordinal));
+        Assert.Contains("No MCP servers", ComparisonPreflight.Effective(VerifiedModel[0]).Permissions);
+        Assert.Equal((TaskNetworkMode.Blocked, false), (config.TaskNetwork, config.WebTools));
+    }
+
+    [Fact]
     public void ConfigurationControls_MarkWhatTheProtectedRunEnforces()
     {
         var controls = ((IComparisonPreflight)new ComparisonPreflight(null)).DescribeControls();
@@ -490,10 +568,18 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
             control => Assert.Equal((ControlSupport.Verified, $"Tool: {control.Tool}"), (control.Support, control.Name)));
         Assert.Equal(ControlSupport.Verified, controls.Single(control => control.Name == "Tool permission denial").Support);
         Assert.Equal(ControlSupport.Experimental, controls.Single(control => control.Name == "Reasoning effort").Support);
-        foreach (string unsupported in new[] { "Web tools", "MCP servers", "Memory", "Reasoning summary" })
+        foreach (string verified in new[] { "Task network: blocked", "Local MCP servers" })
+        {
+            Assert.Equal(ControlSupport.Verified, controls.Single(control => control.Name == verified).Support);
+        }
+        foreach (string unsupported in new[] { "Task network: allowlisted", "Task network: unrestricted", "Web tools",
+            "Remote MCP servers", "Memory", "Reasoning summary" })
         {
             Assert.Equal(ControlSupport.Unsupported, controls.Single(control => control.Name == unsupported).Support);
         }
+        // Web tool availability is a separate control from the Task network policy, and neither describes inference.
+        Assert.Contains("separate from the Task network", controls.Single(control => control.Name == "Web tools").Note);
+        Assert.Contains("before preparation", controls.Single(control => control.Name == "Local MCP servers").Note);
         Assert.All(controls, control => Assert.False(string.IsNullOrWhiteSpace(control.Note)));
     }
 
@@ -502,6 +588,9 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
     {
         var valid = ComparisonPreflight.Effective("first", new(ModelStrategyKind.Fixed, "gpt-6-luna"));
         var second = ComparisonPreflight.Effective("second", new(ModelStrategyKind.Fixed, "gpt-6.1-terra"));
+        // Matches its own effective permissions, so only the missing or malformed admission contract is wrong.
+        var withMcp = ComparisonPreflight.Effective(new ConfigurationDraft("second", new(ModelStrategyKind.Fixed, "gpt-6.1-terra"),
+            McpServers: [new("notes", ["python3", "notes.py"], ["read_note"])]));
         var task = new ComparisonCore.TaskDefinition("task", "pinned-commit", "Change the sample output", "missing-image", TaskLimits.DefaultRunTimeout,
             TimeSpan.FromMinutes(2), [new("acceptance", "python-line", Arguments: ["sample.py", "expected"])],
             "missing-repository", "missing-baseline", PreparedState: "missing-state");
@@ -513,7 +602,12 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
             second with { Tools = [.. second.Tools, "web_fetch"] },
             second with { Tools = ["view"], DeniedTools = ["edit"] },
             second with { Permissions = [.. second.Permissions.Skip(1)] },
-            second with { InitialContext = ["Extra instructions"] }
+            second with { InitialContext = ["Extra instructions"] },
+            second with { McpServers = [new("notes", ["python3", "notes.py"], ["read_note"])] },
+            withMcp,
+            withMcp with { McpServers = [withMcp.McpServers[0] with { Contract = "not-a-contract" }] },
+            second with { TaskNetwork = TaskNetworkMode.Unrestricted },
+            second with { WebTools = true }
         })
         {
             var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => new ComparisonPreflight("fixture-secret-not-a-credential")
@@ -646,6 +740,111 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
             Directory.Delete(history, recursive: true);
         }
     }
+
+    [SignedInFact]
+    public async Task SignedInPreflightAdmitsOnlyAllowlistedLocalMcpToolsWithoutAModelRequest()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(20));
+        using var fixture = McpTaskFixture();
+        string commit = fixture.Commit();
+        string history = Directory.CreateTempSubdirectory("signed-in-mcp-history-").FullName;
+        var preflight = SignedIn();
+        var runtime = new ComparisonRunAdapter(preflight);
+        try
+        {
+            using var workflow = new ComparisonWorkflow(history, runtime, runtime, preflight);
+            var strategies = await workflow.DiscoverStrategiesAsync(deadline.Token);
+            var chosen = Chosen(strategies);
+            var task = McpTask(fixture.Root, commit, "Explain sample.py.");
+            var notes = new McpServerSettings("notes", ["python3", McpFixture.Path], ["read_note"]);
+            var comparison = await workflow.PrepareComparisonAsync(new(task,
+                [new ConfigurationDraft("mcp", chosen.Strategy, ["view"], McpServers: [notes])], Repetitions: 1),
+                cancellationToken: deadline.Token);
+
+            var configuration = Assert.Single(comparison.Configurations);
+            var admitted = Assert.Single(configuration.McpServers);
+            output.WriteLine($"Admitted {admitted.Name}: {string.Join(", ", admitted.AllowedTools)}; contract {admitted.Contract}");
+            Assert.Equal<string>(["read_note"], admitted.AllowedTools);
+            Assert.Matches("^[0-9a-f]{64}$", admitted.Contract);
+            Assert.Contains("Local MCP server notes: read_note; token-free, network-denied workload with read-only Task files",
+                configuration.Permissions);
+            Assert.Contains(comparison.LaunchWarnings, warning => warning.Message.Contains("MCP server notes", StringComparison.Ordinal));
+            // Preparation sends no prompt, so no Run exists and nothing was billed.
+            Assert.Empty(workflow.GetRuns(comparison.Id));
+
+            var refused = await Assert.ThrowsAnyAsync<ComparisonBlockedException>(() => workflow.PrepareComparisonAsync(new(task,
+                [new ConfigurationDraft("mcp", chosen.Strategy, ["view"], McpServers: [notes with { AllowedTools = ["delete_all"] }])],
+                Repetitions: 1), cancellationToken: deadline.Token));
+            output.WriteLine(refused.Message);
+            Assert.Contains("does not offer allowlisted tool 'delete_all'", refused.Message);
+            Assert.Contains("not substituted", refused.Message);
+        }
+        finally
+        {
+            Directory.Delete(history, recursive: true);
+        }
+    }
+
+    [BillableFact]
+    public async Task SignedInRun_CallsAnAllowlistedLocalMcpTool()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(45));
+        using var fixture = McpTaskFixture();
+        string commit = fixture.Commit();
+        string history = Directory.CreateTempSubdirectory("signed-in-mcp-run-").FullName;
+        var preflight = SignedIn();
+        var runtime = new ComparisonRunAdapter(preflight);
+        try
+        {
+            using var workflow = new ComparisonWorkflow(history, runtime, runtime, preflight);
+            var chosen = Chosen(await workflow.DiscoverStrategiesAsync(deadline.Token));
+            var task = McpTask(fixture.Root, commit,
+                "Call the mcp_notes_read_note tool with key \"greeting\". Then use the edit tool to replace old in sample.py "
+                + "with exactly the text that tool returned. Finish with one sentence describing what you did.");
+            var comparison = await workflow.PrepareComparisonAsync(new(task,
+                [new ConfigurationDraft("mcp", chosen.Strategy, ["edit", "view"],
+                    McpServers: [new("notes", ["python3", McpFixture.Path], ["read_note"])])], Repetitions: 1),
+                cancellationToken: deadline.Token);
+
+            await workflow.ExecuteAsync(comparison.Id, comparison.PlannedRunCount, deadline.Token);
+
+            var run = Assert.Single(workflow.GetRuns(comparison.Id));
+            var events = workflow.GetEvents(run.Id);
+            foreach (var item in events)
+            {
+                output.WriteLine($"{item.Kind} {item.Name}");
+            }
+            output.WriteLine($"Model {chosen.Strategy.ModelId}; outcome {run.Outcome}; evaluation {run.Evaluation?.Status}; "
+                + $"diagnostic {run.Diagnostic}");
+            Assert.Equal(RunOutcome.Finished, run.Outcome);
+            Assert.Contains(events, item => item.Name == "mcp_notes_read_note" && item.Kind == RunEventKind.ToolCompleted);
+            Assert.Contains("expected", workflow.GetArtifacts(run.Id).CodePatch);
+            Assert.Matches("^[0-9a-f]{64}$", Assert.Single(workflow.GetComparison(comparison.Id).Configurations
+                .Single(item => item.Id == run.ConfigurationId).McpServers).Contract);
+        }
+        finally
+        {
+            Directory.Delete(history, recursive: true);
+        }
+    }
+
+    private static StrategyAvailability Chosen(ImmutableArray<StrategyAvailability> strategies) =>
+        strategies.FirstOrDefault(strategy => strategy.Available && strategy.Strategy.ModelId == "gpt-6.1-terra")
+            ?? strategies.First(strategy => strategy.Available);
+
+    private static GitFixture McpTaskFixture()
+    {
+        var fixture = new GitFixture();
+        File.WriteAllText(Path.Combine(fixture.Root, "sample.py"), "print('old')\n");
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "tools"));
+        File.WriteAllText(Path.Combine(fixture.Root, McpFixture.Path), McpFixture.Server.ReplaceLineEndings("\n"));
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "notes"));
+        File.WriteAllText(Path.Combine(fixture.Root, "notes", "greeting.txt"), "expected");
+        return fixture;
+    }
+
+    private static TaskDraft McpTask(string root, string commit, string prompt) =>
+        new(root, commit, prompt, "python3", "true", "python-line", ["sample.py", "expected"], new(TimeSpan.FromMinutes(5)));
 
     // Signed-in tests use the token captured at discovery, and clear the variable as FromEnvironment does, so WSL
     // subprocesses started during preflight never inherit it.

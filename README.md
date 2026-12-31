@@ -78,6 +78,19 @@ its retained state) before review. Set the repetition count per Task and
 Configuration (default three). Runs are sequential, Configuration order
 rotates across repetitions, and every Run gets a new executor, agent
 session, and workspace seeded from its Task's prepared starting state.
+
+Task networking is always blocked for the agent's commands and tools. The
+form lists allowlisted and unrestricted networking and web tools, but MXC
+1.3.0 can't enforce them, so they can't be selected and preflight refuses
+them rather than running blocked. Model inference goes only through the
+app's guard and isn't Task network access. Local MCP servers are off unless
+listed, one per line as `name | allowed tools, comma-separated | command`
+(for example `notes | read_note | python3 tools/notes.py`). The command
+runs from the prepared starting state in its own token-free, network-denied
+workload, and `python3` must be among the Task packages. Commands may not
+carry credential options such as `--token`. Preflight starts the server to
+admit only the listed tools, and review warns that their information can
+reach the model provider.
 Failed Runs are never retried; every scheduled Run, including ones that
 were never started after a cancellation or failure, keeps its own outcome.
 

@@ -13,12 +13,29 @@ public sealed record Configuration(
     string Id, ModelStrategy Strategy, ImmutableArray<string> Tools,
     ImmutableArray<string> Permissions, ImmutableArray<string> InitialContext,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<string> DeniedTools = default,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReasoningEffort = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReasoningEffort = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] TaskNetworkMode TaskNetwork = TaskNetworkMode.Blocked,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool WebTools = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<McpServerSettings> McpServers = default)
 {
     [JsonIgnore]
     public bool CanEdit => !Tools.IsDefault && Tools.Any(tool => tool is "bash" or "create" or "edit"
         && (DeniedTools.IsDefault || !DeniedTools.Contains(tool)));
 }
+
+/// <summary>
+/// Task network policy for the workload that runs the agent's tools. Blocked is the default; the others are offered only
+/// when the runtime adapter can enforce them. Model inference is not Task network access.
+/// </summary>
+public enum TaskNetworkMode { Blocked, Allowlisted, Unrestricted }
+
+/// <summary>
+/// A local MCP server started from <paramref name="Command"/> in the Task's environment. Only <paramref name="AllowedTools"/>
+/// are offered to the model. <paramref name="Contract"/> is set by the runtime adapter to identify the tool contract it
+/// admitted; drafts leave it unset. There is no credential field: MCP settings never carry secrets.
+/// </summary>
+public sealed record McpServerSettings(string Name, ImmutableArray<string> Command, ImmutableArray<string> AllowedTools,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Contract = null);
 
 /// <summary>How the runtime adapter supports one Configuration option; anything not Verified is marked as such.</summary>
 public enum ControlSupport { Verified, Experimental, Unverified, Unsupported }
@@ -45,11 +62,26 @@ public sealed record Comparison(
     [JsonIgnore]
     public int PlannedRunCount => checked(Tasks.Length * Configurations.Length * Repetitions);
 
-    /// <summary>Configurations that cannot change the project: their Runs evaluate it unchanged.</summary>
+    /// <summary>
+    /// Configurations that cannot change the project (their Runs evaluate it unchanged), and Configurations that permit an
+    /// optional external path.
+    /// </summary>
     [JsonIgnore]
     public ImmutableArray<LaunchWarning> LaunchWarnings => [.. Configurations.Where(configuration => !configuration.CanEdit)
         .Select(configuration => new LaunchWarning(configuration.Id, $"Configuration '{configuration.Id}' has no editing "
-            + "mechanism. Its response is retained and the unchanged project is evaluated; generated text is never applied as a patch."))];
+            + "mechanism. Its response is retained and the unchanged project is evaluated; generated text is never applied as a patch."))
+        .Concat(Configurations.Select(configuration => (configuration.Id, Paths: ExternalPaths(configuration)))
+            .Where(item => item.Paths.Length > 0)
+            .Select(item => new LaunchWarning(item.Id, $"Configuration '{item.Id}' permits {string.Join(", ", item.Paths)}. "
+                + "Permitted services can provide external information, which may be sent to the model provider, or cause "
+                + "external side effects. The agent's model inference goes only through the app's guard and is not Task network access.")))];
+
+    private static string[] ExternalPaths(Configuration configuration) =>
+    [
+        .. (configuration.McpServers.IsDefault ? [] : configuration.McpServers).Select(server => $"MCP server {server.Name}"),
+        .. configuration.WebTools ? new[] { "web tools" } : [],
+        .. configuration.TaskNetwork != TaskNetworkMode.Blocked ? new[] { $"{configuration.TaskNetwork} Task networking" } : []
+    ];
 }
 
 /// <summary>CPU and memory are recorded as requested; a backend that cannot enforce them must refuse launch.</summary>
@@ -80,11 +112,17 @@ public sealed record StrategyAvailability(ModelStrategy Strategy, string Name, b
 public sealed record ConfigurationDraft(string Name, ModelStrategy Strategy,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<string> AvailableTools = default,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<string> DeniedTools = default,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReasoningEffort = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReasoningEffort = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] TaskNetworkMode TaskNetwork = TaskNetworkMode.Blocked,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool WebTools = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<McpServerSettings> McpServers = default)
 {
     public IEnumerable<string?> SettingsText() => new[] { Name, Strategy.ModelId, ReasoningEffort }
         .Concat(AvailableTools.IsDefault ? [] : AvailableTools)
-        .Concat(DeniedTools.IsDefault ? [] : DeniedTools);
+        .Concat(DeniedTools.IsDefault ? [] : DeniedTools)
+        .Concat(McpServers.IsDefault ? [] : McpServers.OfType<McpServerSettings>().SelectMany(server => new[] { server.Name, server.Contract }
+            .Concat(server.Command.IsDefault ? [] : server.Command)
+            .Concat(server.AllowedTools.IsDefault ? [] : server.AllowedTools)));
 }
 
 public sealed record SavedConfiguration(Guid Id, ConfigurationDraft Draft, DateTimeOffset SavedAt);

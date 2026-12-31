@@ -22,7 +22,7 @@ internal static class SdkPermissionPolicy
         if (configuration is not null)
         {
             if (request is not PermissionRequestCustomTool { ToolName: { } tool, SkipPermission: not true }
-                || !configuration.Tools.Contains(tool))
+                || !SdkRuntimeGate.SessionTools(configuration).Contains(tool))
             {
                 return (false, kind, "request is not for a configured host-owned tool");
             }
@@ -36,7 +36,8 @@ internal static class SdkPermissionPolicy
         {
             PermissionRequestCustomTool { SkipPermission: true } =>
                 (false, kind, "custom tool skip permission is forbidden"),
-            PermissionRequestCustomTool custom when SdkRuntimeGate.IsHostOwnedToolName(custom.ToolName) =>
+            PermissionRequestCustomTool custom when SdkRuntimeGate.IsHostOwnedToolName(custom.ToolName)
+                || configuration is not null && SdkRuntimeGate.SessionTools(configuration).Contains(custom.ToolName) =>
                 (true, kind, "host-owned custom tool allowlisted"),
             PermissionRequestCustomTool =>
                 (false, kind, "custom tool not allowlisted"),

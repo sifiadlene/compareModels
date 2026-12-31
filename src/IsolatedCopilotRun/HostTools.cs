@@ -126,8 +126,20 @@ public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWork
 
     private static HostToolResult Reject(string reason) => new("rejected", "", null, reason);
 
-    private async Task<HostToolResult> InvokeAsync(
-        string tool, string?[] arguments, Func<Dispatch> prepare, CancellationToken cancellationToken)
+    /// <summary>
+    /// Runs one MCP tool call with the same gating as a host tool: the Configuration check, the stop signal, serialisation,
+    /// <c>tools.jsonl</c> and events. <paramref name="execute"/> owns its workload's cleanup.
+    /// </summary>
+    public Task<HostToolResult> InvokeMcpAsync(string tool, string argumentsJson,
+        Func<CancellationToken, Task<HostToolResult>> execute, CancellationToken cancellationToken) =>
+        InvokeAsync(tool, [argumentsJson], execute, () => Task.FromResult(true), cancellationToken);
+
+    private Task<HostToolResult> InvokeAsync(
+        string tool, string?[] arguments, Func<Dispatch> prepare, CancellationToken cancellationToken) =>
+        InvokeAsync(tool, arguments, token => ExecuteAsync(prepare, token), CleanupAsync, cancellationToken);
+
+    private async Task<HostToolResult> InvokeAsync(string tool, string?[] arguments,
+        Func<CancellationToken, Task<HostToolResult>> execute, Func<Task<bool>> cleanup, CancellationToken cancellationToken)
     {
         var started = DateTimeOffset.UtcNow;
         string argumentsSha256 = Convert.ToHexStringLower(SHA256.HashData(
@@ -148,7 +160,7 @@ public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWork
             {
                 return Ended(tool, argumentsSha256, started);
             }
-            if (configuration is not null && (!configuration.Tools.Contains(tool)
+            if (configuration is not null && (!SdkRuntimeGate.SessionTools(configuration).Contains(tool)
                 || (!configuration.DeniedTools.IsDefault && configuration.DeniedTools.Contains(tool))))
             {
                 var denied = Reject("tool not permitted by the Configuration");
@@ -157,16 +169,16 @@ public sealed class HostToolHandlers(ExecutorToolRunner run, Func<Task> killWork
                 return denied;
             }
             events?.Report(new(RunEventKind.ToolStarted, tool));
-            result = await ExecuteAsync(prepare, call.Token);
+            result = await execute(call.Token);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && stop.IsCancellationRequested)
         {
-            await CleanupAsync();
+            await cleanup();
             return Ended(tool, argumentsSha256, started);
         }
         catch (OperationCanceledException)
         {
-            await CleanupAsync();
+            await cleanup();
             Record(tool, argumentsSha256, Reject("cancelled"), started);
             events?.Report(new(RunEventKind.ToolFailed, tool));
             throw;

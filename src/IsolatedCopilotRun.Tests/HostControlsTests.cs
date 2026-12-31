@@ -546,6 +546,23 @@ public sealed class HostControlsTests : IDisposable
     }
 
     [Fact]
+    public void ConfiguredPermissions_ApproveOnlyTheExactAllowlistedMcpToolNames()
+    {
+        var configuration = ComparisonPreflight.Effective(new("mcp", new(ComparisonCore.ModelStrategyKind.Fixed, "test-model"),
+            ["view"], McpServers: [new("notes", ["python3", "notes.py"], ["read_note"])]));
+
+        Assert.True(SdkPermissionPolicy.Decide(CustomTool("mcp_notes_read_note"), false, configuration).Approved);
+        foreach (string tool in new[] { "mcp_notes_write_note", "mcp_notes_", "mcp_other_read_note", "MCP_NOTES_READ_NOTE" })
+        {
+            Assert.Equal((false, "request is not for a configured host-owned tool"),
+                SdkPermissionPolicy.Decide(CustomTool(tool), false, configuration) is var decision ? (decision.Approved, decision.Reason) : default);
+        }
+        // Without a Configuration nothing beyond the six host tools is approved.
+        Assert.False(SdkPermissionPolicy.Decide(CustomTool("mcp_notes_read_note"), false).Approved);
+        Assert.False(SdkPermissionPolicy.Decide(CustomTool("mcp_notes_read_note", skipPermission: true), false, configuration).Approved);
+    }
+
+    [Fact]
     public async Task ConfiguredPermissions_DenyVisibleToolsAndLateRequestsWithoutPrompting()
     {
         var evidence = new EvidenceStore(_root);

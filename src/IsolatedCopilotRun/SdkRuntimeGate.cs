@@ -249,7 +249,8 @@ internal static class SdkRuntimeGate
         string credential, string model, EvidenceStore evidence, JsonObject report, RunLedger ledger,
         CancellationToken cancellationToken, Func<CopilotSession, SdkUsageEvidence, InferenceGuard, Task>? submit = null,
         Func<ImmutableArray<StrategyAvailability>, Task>? catalog = null, TimeSpan? runTimeout = null,
-        IProgress<ExecutionEvent>? events = null, CancellationToken toolStop = default, Configuration? configuration = null)
+        IProgress<ExecutionEvent>? events = null, CancellationToken toolStop = default, Configuration? configuration = null,
+        IReadOnlyList<McpBridge>? mcp = null)
     {
         string sdk = typeof(CopilotClient).Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "";
@@ -258,13 +259,14 @@ internal static class SdkRuntimeGate
         evidence.AddSecret(connectionToken);
         report["executorPrivilege"] = await IsolationChecks.VerifyExecutorAsync(executor, cancellationToken);
         report["taskNetwork"] = await VerifyTaskNetworkAsync(executor, cancellationToken);
-        var definitions = CreateToolDefinitions(HostToolHandlers.ForExecutor(executor, evidence, events, toolStop, configuration));
+        var handlers = HostToolHandlers.ForExecutor(executor, evidence, events, toolStop, configuration);
+        AIFunction[] definitions = [.. CreateToolDefinitions(handlers), .. (mcp ?? []).SelectMany(bridge => bridge.CreateFunctions(handlers))];
         await VerifyInAgentAsync(paths, agentImage, executor, sdk, connectionToken, evidence, report, definitions,
             cancellationToken, model, credential, null, ledger, comparison: true, submit: submit, catalog: catalog,
             runTimeout: runTimeout, controls: new(configuration, events, toolStop));
     }
 
-    private static async Task<JsonObject> VerifyTaskNetworkAsync(MxcExecutor executor, CancellationToken token)
+    internal static async Task<JsonObject> VerifyTaskNetworkAsync(MxcExecutor executor, CancellationToken token)
     {
         var probe = await executor.WorkloadProbeAsync(TaskNetworkProbe(await ResolveServiceAddressAsync(token)), token);
         if (probe.ExitCode != 0)
@@ -513,7 +515,7 @@ internal static class SdkRuntimeGate
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
         var token = timeout.Token;
-        var guard = new InferenceGuard(InferenceHost, controls.Configuration?.Tools ?? (IReadOnlyCollection<string>)ToolNames, comparison, string.IsNullOrEmpty(model) ? null : model);
+        var guard = new InferenceGuard(InferenceHost, SessionTools(controls.Configuration), comparison, string.IsNullOrEmpty(model) ? null : model);
         try
         {
             await VerifyClientAsync(port, sdk, connectionToken, evidence, report, definitions, token, model, run, guard, submit, catalog,
@@ -639,11 +641,11 @@ internal static class SdkRuntimeGate
             report["mcpBeforeInitialization"] = await VerifyMcpAsync(session, token);
             report["toolsBeforeInitialization"] =
                 VerifyPreInitializationTools(ReadTools(await session.Rpc.Tools.GetCurrentMetadataAsync(token), descriptions,
-                    initialized: false), configuration?.Tools);
+                    initialized: false), SessionTools(configuration));
             await session.Rpc.Tools.InitializeAndValidateAsync(token);
             var tools = ReadTools(await session.Rpc.Tools.GetCurrentMetadataAsync(token), descriptions, initialized: true);
             report["tools"] = new JsonArray(tools?.Select(tool => (JsonNode?)tool.Name).ToArray() ?? []);
-            VerifyTools(tools, configuration?.Tools);
+            VerifyTools(tools, SessionTools(configuration));
             report["mcpAfterInitialization"] = await VerifyMcpAsync(session, token);
             // Confirmation only: listing materialized servers may start servers on a cache miss, so it runs after the
             // configuration reads have shown none exist.
@@ -903,7 +905,7 @@ internal static class SdkRuntimeGate
         EvidenceStore evidence, SdkUsageEvidence usage, AIFunction[] definitions, string? model = null,
         Configuration? configuration = null, CancellationToken toolStop = default, IProgress<ExecutionEvent>? events = null)
     {
-        IReadOnlyCollection<string> visible = configuration is null ? ToolNames : configuration.Tools;
+        IReadOnlyCollection<string> visible = SessionTools(configuration);
         var available = new ToolSet();
         foreach (string name in visible)
         {
@@ -1064,6 +1066,13 @@ internal static class SdkRuntimeGate
 
     internal static bool IsHostOwnedToolName(string? name) =>
         name is not null && ToolNames.Contains(name, StringComparer.Ordinal);
+
+    /// <summary>
+    /// Every tool a session offers for <paramref name="configuration"/>: its visible host tools and its allowlisted local MCP
+    /// tools. MCP tools are host-mediated functions, never runtime MCP servers.
+    /// </summary>
+    internal static IReadOnlyList<string> SessionTools(Configuration? configuration) => configuration is null ? ToolNames
+        : [.. configuration.Tools, .. McpBridge.ToolNames(configuration)];
 
     /// <summary>The reasoning efforts the pinned SDK documents for a session; a model's catalog may list fewer.</summary>
     internal static bool IsSessionReasoningEffort(string? effort) => effort is "low" or "medium" or "high" or "xhigh" or "max";

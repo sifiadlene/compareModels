@@ -108,7 +108,21 @@ public sealed partial class MainWindow : Window
         ReasoningEfforts.ItemsSource = new[] { ModelDefaultEffort };
         ReasoningEfforts.SelectedIndex = 0;
         ControlSupportText.Text = string.Join("\n", controls.Select(control => $"{control.Name}: {control.Support}. {control.Note}"));
+        TaskNetworkModes.ItemsSource = ConfigurationText.NetworkModes(controls).Select(item => new ComboBoxItem
+        {
+            Content = item.Available ? item.Mode.ToString() : $"{item.Mode} (not enforceable here)",
+            Tag = item.Mode,
+            IsEnabled = item.Available
+        }).ToArray();
+        TaskNetworkModes.SelectedIndex = 0;
+        _webToolsAvailable = ConfigurationText.IsVerified(controls, "Web tools");
+        _mcpAvailable = ConfigurationText.IsVerified(controls, "Local MCP servers");
+        WebToolsOption.IsEnabled = _webToolsAvailable;
+        McpServers.IsEnabled = _mcpAvailable;
     }
+
+    private bool _webToolsAvailable;
+    private bool _mcpAvailable;
 
     private void Strategies_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
@@ -137,8 +151,10 @@ public sealed partial class MainWindow : Window
             var visible = VisibleTools.Items.Count == 0 ? default : VisibleTools.SelectedItems.OfType<string>().ToImmutableArray();
             var denied = DeniedTools.SelectedItems.OfType<string>().ToImmutableArray();
             string? effort = ReasoningEfforts.SelectedItem is string selected && selected != ModelDefaultEffort ? selected : null;
+            var network = TaskNetworkModes.SelectedItem is ComboBoxItem { Tag: TaskNetworkMode mode } ? mode : TaskNetworkMode.Blocked;
             var saved = workflow.SaveConfiguration(new(ConfigurationName.Text.Trim(), choice.Availability.Strategy, visible,
-                denied.IsEmpty ? default : denied, effort));
+                denied.IsEmpty ? default : denied, effort, network, WebToolsOption.IsChecked == true,
+                ConfigurationText.ParseMcpServers(McpServers.Text)));
             RefreshConfigurations(saved.Id);
             StatusText.Text = $"Saved Configuration {saved.Draft.Name}.";
         }
@@ -491,6 +507,9 @@ public sealed partial class MainWindow : Window
         VisibleTools.IsEnabled = enabled;
         DeniedTools.IsEnabled = enabled;
         ReasoningEfforts.IsEnabled = enabled;
+        TaskNetworkModes.IsEnabled = enabled;
+        WebToolsOption.IsEnabled = enabled && _webToolsAvailable;
+        McpServers.IsEnabled = enabled && _mcpAvailable;
         SavedConfigurations.IsEnabled = enabled;
         SavedTasks.IsEnabled = enabled;
         OtherTasks.IsEnabled = enabled;
@@ -670,7 +689,9 @@ public sealed partial class MainWindow : Window
 
     private static string Settings(IEnumerable<Configuration> configurations) => string.Join("\n", configurations.Select(config =>
         $"Configuration {config.Id}: {Strategy(config.Strategy)}; tools {ToolList(config.Tools, ", ")}; " +
-        $"permissions {string.Join(", ", config.Permissions)}; denied tools {Denied(config)}; reasoning effort {Effort(config)}"));
+        $"permissions {string.Join(", ", config.Permissions)}; denied tools {Denied(config)}; reasoning effort {Effort(config)}; " +
+        $"Task network {ConfigurationText.Network(config)}; web tools {ConfigurationText.Web(config)}; " +
+        $"MCP servers {ConfigurationText.Mcp(config).ReplaceLineEndings("; ")}"));
 
     private static string ToolList(ImmutableArray<string> tools, string separator) =>
         tools.IsDefaultOrEmpty ? "none" : string.Join(separator, tools);
@@ -691,7 +712,10 @@ public sealed partial class MainWindow : Window
             ("Visible tools", config => ToolList(config.Tools, "\n")),
             ("Permissions", config => string.Join("\n", config.Permissions)),
             ("Denied tools", Denied),
-            ("Reasoning effort", Effort)
+            ("Reasoning effort", Effort),
+            ("Task network", ConfigurationText.Network),
+            ("Web tools", ConfigurationText.Web),
+            ("MCP servers", ConfigurationText.Mcp)
         ];
         foreach (var _ in configurations)
         {
@@ -749,7 +773,10 @@ public sealed partial class MainWindow : Window
         public string Label => $"{Saved.Draft.Name} | {Strategy(Saved.Draft.Strategy)}"
             + (Saved.Draft.AvailableTools.IsDefault ? "" : $" | tools {(Saved.Draft.AvailableTools.IsEmpty ? "none" : string.Join(", ", Saved.Draft.AvailableTools))}")
             + (Saved.Draft.DeniedTools.IsDefaultOrEmpty ? "" : $" | denied {string.Join(", ", Saved.Draft.DeniedTools)}")
-            + (Saved.Draft.ReasoningEffort is { } effort ? $" | effort {effort}" : "");
+            + (Saved.Draft.ReasoningEffort is { } effort ? $" | effort {effort}" : "")
+            + (Saved.Draft.TaskNetwork != TaskNetworkMode.Blocked ? $" | network {Saved.Draft.TaskNetwork}" : "")
+            + (Saved.Draft.WebTools ? " | web tools" : "")
+            + (Saved.Draft.McpServers.IsDefaultOrEmpty ? "" : $" | MCP {string.Join(", ", Saved.Draft.McpServers.Select(server => server.Name))}");
     }
 
     private sealed record HistoryItem(Comparison Comparison)

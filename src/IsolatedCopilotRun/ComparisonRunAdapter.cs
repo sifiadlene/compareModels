@@ -196,7 +196,7 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
         try
         {
             var events = await session.GetEventsAsync(audit.Token);
-            var tools = request.Configuration.Tools;
+            var tools = SdkRuntimeGate.SessionTools(request.Configuration).ToArray();
             if (guard.AdmittedInference && reply is not null
                 && SdkSlugifyRun.ObserveTurn(events, reply, request.Prompt, request.Configuration.Strategy.ModelId!, tools, [])
                     is { Terminal: true, ModelMismatch: false }

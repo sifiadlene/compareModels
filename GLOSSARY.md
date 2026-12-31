@@ -24,6 +24,17 @@ A model strategy together with its declared capabilities, permissions, and
 initial contextual inputs.
 _Avoid_: Model when capability settings also differ, profile
 
+**Task network policy**:
+The network access a Configuration grants to the agent's Task commands, tools,
+and MCP servers: blocked, allowlisted, or unrestricted. Model inference through
+the app's guard isn't Task network access.
+_Avoid_: Internet access when inference is meant, web tools
+
+**Local MCP server**:
+An MCP server command run from the Task's environment in its own sandboxed
+workload. The Configuration lists the server's tools that the agent may call.
+_Avoid_: Remote MCP, ambient MCP configuration
+
 **Run**:
 One independent attempt by one Configuration to complete one Task from its
 declared starting state.

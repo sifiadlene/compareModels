@@ -1813,6 +1813,205 @@ public sealed class ComparisonWorkflowTests : IDisposable
             events.Where(item => item.Kind == RunEventKind.PermissionDenied).Select(item => (item.Kind, item.Name)));
     }
 
+    private static McpServerSettings Notes => new("notes", ["python3", "tools/notes.py"], ["read_note"]);
+
+    [Fact]
+    public async Task NetworkWebAndMcpSettingsAreOffByDefaultAndSurviveSavingPreparationRestartAndRerun()
+    {
+        string defaults = System.Text.Json.JsonSerializer.Serialize(Fixed("Defaults", "model-d"));
+        Assert.DoesNotContain("TaskNetwork", defaults);
+        Assert.DoesNotContain("WebTools", defaults);
+        Assert.DoesNotContain("McpServers", defaults);
+        Assert.Equal((TaskNetworkMode.Blocked, false, true),
+            (Fixed("x", "m").TaskNetwork, Fixed("x", "m").WebTools, Fixed("x", "m").McpServers.IsDefault));
+
+        var drafts = new List<ComparisonDraft>();
+        var requests = new List<ExecutionRequest>();
+        var withMcp = Fixed("With MCP", "model-m") with { McpServers = [Notes] };
+        Guid id;
+        using (var workflow = new ComparisonWorkflow(_history, new Executor((request, _) =>
+        {
+            requests.Add(request);
+            return Task.FromResult(new ExecutionResult(RunOutcome.Error, Cleanup: CleanupStatus.Verified));
+        }), NoEvaluation, new Preflight(draft => { drafts.Add(draft); return KeepSettings(draft, contract: "admitted"); })))
+        {
+            workflow.SaveConfiguration(withMcp);
+            var comparison = await workflow.PrepareComparisonAsync(Strategies(withMcp));
+            id = comparison.Id;
+            await workflow.ExecuteAsync(id, comparison.PlannedRunCount);
+        }
+
+        var sent = Assert.Single(requests).Configuration;
+        Assert.Equal("notes|python3 tools/notes.py|read_note|admitted", Mcp(Assert.Single(sent.McpServers)));
+        Assert.Equal((TaskNetworkMode.Blocked, false), (sent.TaskNetwork, sent.WebTools));
+        using var restarted = new ComparisonWorkflow(_history, NoExecution, NoEvaluation,
+            new Preflight(draft => { drafts.Add(draft); return KeepSettings(draft); }));
+        Assert.Equal("notes|python3 tools/notes.py|read_note|", Mcp(Assert.Single(Assert.Single(restarted.GetSavedConfigurations()).Draft.McpServers)));
+        Assert.Equal("notes|python3 tools/notes.py|read_note|admitted",
+            Mcp(Assert.Single(restarted.GetComparison(id).Configurations[0].McpServers)));
+
+        await restarted.PrepareRerunAsync(id);
+        // A rerun asks the runtime to admit the server again rather than trusting the earlier contract.
+        Assert.Equal("notes|python3 tools/notes.py|read_note|", Mcp(Assert.Single(drafts[^1].Configurations[0].McpServers)));
+
+        static string Mcp(McpServerSettings server) =>
+            $"{server.Name}|{string.Join(" ", server.Command)}|{string.Join(",", server.AllowedTools)}|{server.Contract}";
+    }
+
+    [Theory]
+    [InlineData("network")]
+    [InlineData("web")]
+    [InlineData("mcp-dropped")]
+    [InlineData("mcp-command")]
+    [InlineData("mcp-tools")]
+    public async Task PreflightThatChangesNetworkWebOrMcpSettingsCannotCreateARun(string changed)
+    {
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(draft =>
+        {
+            var prepared = KeepSettings(draft);
+            var configuration = prepared.Configurations[0];
+            return prepared with
+            {
+                Configurations = [changed switch
+                {
+                    "network" => configuration with { TaskNetwork = TaskNetworkMode.Unrestricted },
+                    "web" => configuration with { WebTools = true },
+                    "mcp-dropped" => configuration with { McpServers = [] },
+                    "mcp-command" => configuration with { McpServers = [Notes with { Command = ["python3", "other.py"] }] },
+                    _ => configuration with { McpServers = [Notes with { AllowedTools = ["read_note", "write_note"] }] }
+                }]
+            };
+        }));
+
+        var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() =>
+            workflow.PrepareComparisonAsync(Strategies(ReadOnly() with { McpServers = [Notes] })));
+        Assert.Contains("not substituted", refusal.Message);
+        Assert.Empty(workflow.GetComparisons());
+    }
+
+    [Fact]
+    public async Task MalformedNetworkAndMcpSettingsAreRefusedBeforeSavingOrPreflight()
+    {
+        int preflights = 0;
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation,
+            new Preflight(draft => { preflights++; return KeepSettings(draft); }, Secret: "secret-token"));
+        McpServerSettings Server(string name) => Notes with { Name = name };
+        foreach (var malformed in new[]
+        {
+            ReadOnly() with { TaskNetwork = (TaskNetworkMode)7 },
+            ReadOnly() with { McpServers = [Server("")] },
+            ReadOnly() with { McpServers = [Server(" ")] },
+            ReadOnly() with { McpServers = [Server("Notes")] },
+            ReadOnly() with { McpServers = [Server("no_tes")] },
+            ReadOnly() with { McpServers = [Server("no-tes")] },
+            ReadOnly() with { McpServers = [Server("nötes")] },
+            ReadOnly() with { McpServers = [Server("ｎotes")] },
+            ReadOnly() with { McpServers = [Server(new string('n', 17))] },
+            ReadOnly() with { McpServers = [Notes, Notes with { AllowedTools = ["other"] }] },
+            ReadOnly() with { McpServers = [.. Enumerable.Range(0, ComparisonWorkflow.MaxMcpServers + 1).Select(index => Server($"s{index}"))] },
+            ReadOnly() with { McpServers = [Notes with { Command = default }] },
+            ReadOnly() with { McpServers = [Notes with { Command = [] }] },
+            ReadOnly() with { McpServers = [Notes with { Command = [""] }] },
+            ReadOnly() with { McpServers = [Notes with { Command = [null!, "tools/notes.py"] }] },
+            ReadOnly() with { McpServers = [null!] },
+            ReadOnly() with { McpServers = [Notes with { Command = ["python3", "a\0b"] }] },
+            ReadOnly() with { McpServers = [Notes with { Command = ["python3", "a\nb"] }] },
+            ReadOnly() with { McpServers = [Notes with { Command = [.. Enumerable.Repeat("x", 17)] }] },
+            ReadOnly() with { McpServers = [Notes with { Command = ["python3", new string('a', 1025)] }] },
+            ReadOnly() with { McpServers = [Notes with { AllowedTools = default }] },
+            ReadOnly() with { McpServers = [Notes with { AllowedTools = [] }] },
+            ReadOnly() with { McpServers = [Notes with { AllowedTools = [""] }] },
+            ReadOnly() with { McpServers = [Notes with { AllowedTools = ["read note"] }] },
+            ReadOnly() with { McpServers = [Notes with { AllowedTools = ["read.note"] }] },
+            ReadOnly() with { McpServers = [Notes with { AllowedTools = ["*"] }] },
+            ReadOnly() with { McpServers = [Notes with { AllowedTools = [new string('t', 41)] }] },
+            ReadOnly() with { McpServers = [Notes with { AllowedTools = ["read_note", "read_note"] }] },
+            ReadOnly() with { McpServers = [Notes with { AllowedTools = [.. Enumerable.Range(0, 17).Select(index => $"t{index}")] }] },
+            ReadOnly() with { McpServers = [Notes with { Contract = "x\n" }] }
+        })
+        {
+            Assert.Throws<ArgumentException>(() => workflow.SaveConfiguration(malformed));
+            await Assert.ThrowsAsync<ArgumentException>(() => workflow.PrepareComparisonAsync(Strategies(malformed)));
+        }
+        foreach (var secret in new[]
+        {
+            Notes with { Command = ["python3", "--token=secret-token"] },
+            Notes with { AllowedTools = ["secret-token"] },
+            Server("secret-token"[..6]) with { Command = ["secret-token"] }
+        })
+        {
+            Assert.Throws<UnsafeDraftException>(() => workflow.SaveConfiguration(ReadOnly() with { McpServers = [secret] }));
+            await Assert.ThrowsAsync<UnsafeDraftException>(() => workflow.PrepareComparisonAsync(Strategies(ReadOnly() with { McpServers = [secret] })));
+        }
+        // Another service's credential would be persisted in saved and effective Configurations, so launch options that carry
+        // one are refused until a separate, unsaved grant exists.
+        foreach (string[] command in new[]
+        {
+            new[] { "python3", "server.py", "--token=other-secret" },
+            ["python3", "server.py", "--api-key", "other-secret"],
+            ["python3", "server.py", "-password=x"],
+            ["env", "GITHUB_TOKEN=other-secret", "python3", "server.py"],
+            ["python3", "server.py", "--Client-Secret=x"],
+            ["python3", "server.py", "--auth-header", "Bearer x"]
+        })
+        {
+            var credential = ReadOnly() with { McpServers = [Notes with { Command = [.. command] }] };
+            Assert.Contains("credential", Assert.Throws<ArgumentException>(() => workflow.SaveConfiguration(credential)).Message);
+            await Assert.ThrowsAsync<ArgumentException>(() => workflow.PrepareComparisonAsync(Strategies(credential)));
+        }
+        Assert.Empty(workflow.GetSavedConfigurations());
+        Assert.Equal(0, preflights);
+        // The largest accepted lists are saved for the runtime to verify.
+        workflow.SaveConfiguration(ReadOnly() with
+        {
+            McpServers = [.. Enumerable.Range(0, ComparisonWorkflow.MaxMcpServers).Select(index => new McpServerSettings(
+                new string('s', 15) + index, [.. Enumerable.Repeat(new string('a', 1024), 16)],
+                [.. Enumerable.Range(0, 16).Select(tool => $"{new string('t', 38)}{tool:D2}")]))]
+        });
+    }
+
+    [Fact]
+    public async Task SavedTasksWhoseMcpServersAdmitDifferentToolsCannotShareAComparison()
+    {
+        // Each Task's servers are admitted from its own starting state, so a contract can differ between Tasks.
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation,
+            new Preflight(draft => KeepSettings(draft, contract: draft.Task.Prompt == "Second" ? "second" : "first")));
+        var withMcp = Fixed("With MCP", "model-m") with { McpServers = [Notes] };
+        await workflow.PrepareComparisonAsync(Draft with { Configurations = [withMcp] });
+        var first = Assert.Single(workflow.GetSavedTasks());
+
+        var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => workflow.PrepareComparisonAsync(
+            new ComparisonDraft(Draft.Task with { Prompt = "Second" }, [withMcp], Repetitions: 1, OtherTasks: [first.Id])));
+
+        Assert.Contains($"Saved Task {first.Id}", refusal.Message);
+        Assert.Contains("MCP", refusal.Message);
+        var same = await workflow.PrepareComparisonAsync(
+            new ComparisonDraft(Draft.Task with { Prompt = "Third" }, [withMcp], Repetitions: 1, OtherTasks: [first.Id]));
+        Assert.Equal(2, same.Tasks.Length);
+    }
+
+    [Fact]
+    public async Task OptionalExternalPathsWarnBeforeLaunchWithoutPresentingInferenceAsTaskAccess()
+    {
+        using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(draft => KeepSettings(draft)));
+        var comparison = await workflow.PrepareComparisonAsync(Strategies(Fixed("Defaults", "model-d"),
+            Fixed("Local MCP", "model-m") with { McpServers = [Notes] },
+            Fixed("Web", "model-w") with { WebTools = true },
+            Fixed("Allowlisted", "model-a") with { TaskNetwork = TaskNetworkMode.Allowlisted }));
+
+        Assert.Equal(["Local MCP", "Web", "Allowlisted"], comparison.LaunchWarnings.Select(warning => warning.ConfigurationId));
+        Assert.All(comparison.LaunchWarnings, warning =>
+        {
+            Assert.Contains("external information", warning.Message);
+            Assert.Contains("external side effects", warning.Message);
+            Assert.Contains("model provider", warning.Message);
+            Assert.Contains("not Task network access", warning.Message);
+        });
+        Assert.Contains("MCP server notes", comparison.LaunchWarnings[0].Message);
+        Assert.Contains("web tools", comparison.LaunchWarnings[1].Message);
+        Assert.Contains("Allowlisted Task networking", comparison.LaunchWarnings[2].Message);
+    }
+
     [Fact]
     public void ConfigurationControlsComeFromTheRuntimeAdapter()
     {
@@ -1825,12 +2024,16 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Assert.Empty(unconfigured.GetConfigurationControls());
     }
 
-    private static PreparedComparison KeepSettings(ComparisonDraft draft) => Prepare(draft) with
+    private static PreparedComparison KeepSettings(ComparisonDraft draft) => KeepSettings(draft, contract: null);
+
+    private static PreparedComparison KeepSettings(ComparisonDraft draft, string? contract) => Prepare(draft) with
     {
         Configurations = [.. draft.Configurations.Select(configuration => new Configuration(configuration.Name, configuration.Strategy,
             configuration.AvailableTools.IsDefault ? ["bash", "create", "edit", "glob", "grep", "view"]
                 : [.. configuration.AvailableTools.Order(StringComparer.Ordinal)],
-            ["blocked"], [], configuration.DeniedTools.IsDefault ? [] : [.. configuration.DeniedTools], configuration.ReasoningEffort))]
+            ["blocked"], [], configuration.DeniedTools.IsDefault ? [] : [.. configuration.DeniedTools], configuration.ReasoningEffort,
+            configuration.TaskNetwork, configuration.WebTools,
+            configuration.McpServers.IsDefault ? default : [.. configuration.McpServers.Select(server => server with { Contract = contract })]))]
     };
 
     private const string PinnedImage = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
