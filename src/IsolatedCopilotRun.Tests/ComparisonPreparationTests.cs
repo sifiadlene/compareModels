@@ -591,7 +591,7 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         Assert.Equal(strategies.Length, strategies.Select(strategy => strategy.Strategy).Distinct().Count());
     }
 
-    [SignedInFact]
+    [BillableFact]
     public async Task SignedInRun_UsesAllowedToolsAndNeverDispatchesADeniedOne()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(45));
@@ -646,9 +646,8 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         }
     }
 
-    // FromEnvironment clears the variable for the app process; signed-in tests share it, so they read it without clearing.
-    private static ComparisonPreflight SignedIn() =>
-        new(Environment.GetEnvironmentVariable(SdkRuntimeGate.GitHubTokenVariable));
+    // FromEnvironment and the gate clear the variable for the process, so signed-in tests use the token captured at discovery.
+    private static ComparisonPreflight SignedIn() => new(SignedInCredential.Token);
 
     private static ComparisonSnapshot Candidate(string source)
     {

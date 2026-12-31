@@ -18,15 +18,38 @@ public sealed class WslFactAttribute : FactAttribute
     }
 }
 
+/// <summary>
+/// The credential captured at test discovery: credential-free gate tests clear the variable for the whole test process, so
+/// signed-in tests must not read it again when they run.
+/// </summary>
+internal static class SignedInCredential
+{
+    public static readonly string? Token = Environment.GetEnvironmentVariable(SdkRuntimeGate.GitHubTokenVariable);
+}
+
 /// <summary>Needs WSLc and the user's Copilot credential; it reads the account catalog but sends no model request.</summary>
 public sealed class SignedInFactAttribute : FactAttribute
 {
     public SignedInFactAttribute()
     {
         if (Environment.GetEnvironmentVariable("COMPAREMODELS_WSL_TESTS") != "1"
-            || string.IsNullOrEmpty(Environment.GetEnvironmentVariable(SdkRuntimeGate.GitHubTokenVariable)))
+            || string.IsNullOrEmpty(SignedInCredential.Token))
         {
             Skip = $"Set COMPAREMODELS_WSL_TESTS=1 and {SdkRuntimeGate.GitHubTokenVariable} to read the signed-in account's catalog.";
+        }
+    }
+}
+
+/// <summary>Sends billable inference: needs the signed-in prerequisites and an explicit COMPAREMODELS_BILLABLE_TESTS=1 opt-in.</summary>
+public sealed class BillableFactAttribute : FactAttribute
+{
+    public BillableFactAttribute()
+    {
+        if (Environment.GetEnvironmentVariable("COMPAREMODELS_WSL_TESTS") != "1"
+            || string.IsNullOrEmpty(SignedInCredential.Token)
+            || Environment.GetEnvironmentVariable("COMPAREMODELS_BILLABLE_TESTS") != "1")
+        {
+            Skip = $"Set COMPAREMODELS_WSL_TESTS=1, {SdkRuntimeGate.GitHubTokenVariable} and COMPAREMODELS_BILLABLE_TESTS=1 to approve one billable Run.";
         }
     }
 }

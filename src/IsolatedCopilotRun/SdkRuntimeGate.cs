@@ -636,15 +636,12 @@ internal static class SdkRuntimeGate
                 report["stage"] = "ToolMetadata";
             }
 
-            (string Name, bool IsHostOwned)[]? ReadTools(ToolsGetCurrentMetadataResult? metadata) => metadata is null ? null
-                : (metadata.Tools ?? []).Select(tool => (tool.Name, IsHostOwned: tool.McpServerName is null
-                    && descriptions.TryGetValue(tool.Name, out string? description) && tool.Description == description)).ToArray();
-
             report["mcpBeforeInitialization"] = await VerifyMcpAsync(session, token);
             report["toolsBeforeInitialization"] =
-                VerifyPreInitializationTools(ReadTools(await session.Rpc.Tools.GetCurrentMetadataAsync(token)), configuration?.Tools);
+                VerifyPreInitializationTools(ReadTools(await session.Rpc.Tools.GetCurrentMetadataAsync(token), descriptions,
+                    initialized: false), configuration?.Tools);
             await session.Rpc.Tools.InitializeAndValidateAsync(token);
-            var tools = ReadTools(await session.Rpc.Tools.GetCurrentMetadataAsync(token));
+            var tools = ReadTools(await session.Rpc.Tools.GetCurrentMetadataAsync(token), descriptions, initialized: true);
             report["tools"] = new JsonArray(tools?.Select(tool => (JsonNode?)tool.Name).ToArray() ?? []);
             VerifyTools(tools, configuration?.Tools);
             report["mcpAfterInitialization"] = await VerifyMcpAsync(session, token);
@@ -975,6 +972,18 @@ internal static class SdkRuntimeGate
                 $"observed SDK {sdk ?? "unknown"}, runtime {runtime ?? "unknown"} and protocol {protocol}.");
         }
     }
+
+    /// <summary>
+    /// Reads the session's tool metadata; a tool is host-owned only with no MCP server and its registered description. A
+    /// missing list is unreadable (null) once tools are initialized, so it can never pass as an exact empty tool set.
+    /// </summary>
+#pragma warning disable MCPSDK001 // The pinned SDK's tool metadata result is evaluation-only.
+    internal static (string Name, bool IsHostOwned)[]? ReadTools(ToolsGetCurrentMetadataResult? metadata,
+        IReadOnlyDictionary<string, string> descriptions, bool initialized) =>
+        metadata is null || (initialized && metadata.Tools is null) ? null
+        : (metadata.Tools ?? []).Select(tool => (tool.Name, IsHostOwned: tool.McpServerName is null
+            && descriptions.TryGetValue(tool.Name, out string? description) && tool.Description == description)).ToArray();
+#pragma warning restore MCPSDK001
 
     internal static void VerifyTools((string Name, bool IsHostOwned)[]? metadata, IReadOnlyCollection<string>? expected = null)
     {

@@ -88,6 +88,28 @@ public sealed class HostControlsTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyPreInitializationTools([.. tools, ("github-mcp/search", false)]));
     }
 
+#pragma warning disable MCPSDK001 // The pinned SDK's tool metadata types are evaluation-only.
+    [Fact]
+    public void ToolMetadata_MissingAfterInitializationIsUnreadableNotEmpty()
+    {
+        var descriptions = new Dictionary<string, string> { ["view"] = "View a file." };
+        var missing = new Microsoft.Copilot.Rpc.ToolsGetCurrentMetadataResult { Tools = null! };
+
+        // Before initialization the runtime may not have built its tools; afterwards a missing list is never "no tools".
+        Assert.Empty(SdkRuntimeGate.ReadTools(missing, descriptions, initialized: false)!);
+        Assert.Null(SdkRuntimeGate.ReadTools(missing, descriptions, initialized: true));
+        Assert.Null(SdkRuntimeGate.ReadTools(null, descriptions, initialized: false));
+        Assert.Throws<InvalidOperationException>(() => SdkRuntimeGate.VerifyTools(
+            SdkRuntimeGate.ReadTools(missing, descriptions, initialized: true), []));
+
+        var listed = new Microsoft.Copilot.Rpc.ToolsGetCurrentMetadataResult
+        {
+            Tools = [new() { Name = "view", Description = "View a file." }, new() { Name = "grep", Description = "other" }]
+        };
+        Assert.Equal([("view", true), ("grep", false)], SdkRuntimeGate.ReadTools(listed, descriptions, initialized: true)!);
+    }
+#pragma warning restore MCPSDK001
+
     [Fact]
     public void AgentResponse_IsRetainedAsTranscriptWithoutCredentialsAndWithinItsLimit()
     {
