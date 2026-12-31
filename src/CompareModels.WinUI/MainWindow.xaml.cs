@@ -612,6 +612,7 @@ public sealed partial class MainWindow : Window
         EventRun.ItemsSource = null;
         RunEvents.Text = "Not available.";
         ResultText.Text = "";
+        SummaryText.Text = "";
         if (_workflow is not { } workflow || History.SelectedItem is not HistoryItem item)
         {
             return;
@@ -623,6 +624,7 @@ public sealed partial class MainWindow : Window
             var text = new StringBuilder(Describe(comparison)).Append('\n').Append(Settings(comparison.Configurations));
             var diffs = new StringBuilder();
             var runs = workflow.GetRuns(comparison.Id).OrderBy(run => run.Sequence).ToArray();
+            SummaryText.Text = ComparisonSummary.Describe(comparison, runs);
             foreach (var run in runs)
             {
                 text.Append($"\n\n{RunLabel(comparison, run)}: {run.Outcome}" +
