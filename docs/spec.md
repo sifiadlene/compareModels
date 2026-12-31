@@ -61,8 +61,7 @@ unsandboxed fallback.
 7. As a developer, I want to supply a coding prompt and acceptance checks, so
    that Task success is defined before any competitor attempts it.
 8. As a developer, I want to supply a Linux container image or build recipe,
-   or a Windows process sandbox with a declared toolchain, so that Tasks have
-   the dependencies their projects require.
+   so that Tasks have the dependencies their projects require.
 9. As a developer, I want prepared environments pinned to recorded image
    digests, so that mutable image tags do not silently change the experiment.
 10. As a developer, I want to declare setup commands and resource limits, so
@@ -206,9 +205,9 @@ unsandboxed fallback.
   in Empty mode and `Microsoft.Mxc.Sdk` with explicit WSLc containment. Do
   not require Docker Desktop.
 * Run the Copilot runtime in a token-holding WSLc agent workload, not in the
-  application process. Execute every model tool through host-owned tools in
-  a separate token-free WSLc executor workload. Never fall back to direct WSL,
-  native Windows, or an unsandboxed path.
+  application process. The host dispatches Task tools to a separate token-free
+  WSLc executor and local MCP calls to their own token-free workloads. Never
+  fall back to direct WSL, native Windows, or an unsandboxed path.
 * Separate desktop presentation from the public Comparison workflow. That
   workflow is the primary behavioral contract for orchestration, terminal
   outcomes, persisted evidence, and exports.
@@ -238,9 +237,9 @@ unsandboxed fallback.
   requests. Nothing is substituted for a refused strategy.
 * A Run is one independent attempt by one Configuration on one Task. A
   Comparison fixes the participating Tasks, Configurations, and conditions.
-* Persist local history in a database with artifact storage. No existing
-  schema requires migration because the codebase currently contains
-  documentation only.
+* Persist local history in SQLite with separate Run artifact files.
+  Comparison Core migrates version 1 history to version 2 on open and refuses
+  a database written by a newer version.
 * Retain effective Configuration and Task inputs, runtime/environment
   identifiers, requested and reported model identifiers, terminal outcomes,
   Evaluation outcomes, code changes, telemetry completeness, and available
@@ -273,9 +272,9 @@ unsandboxed fallback.
   permission denial as a separate verified setting (a denied tool stays
   visible; denial wins), and reasoning effort as experimental, offered only
   from the model's catalog list. Reasoning summaries are marked unsupported,
-  and memory follows the advanced SDK matrix below. Preflight and every Run verify the session
-  initializes exactly the visible tools and reports the requested reasoning
-  effort; otherwise the Configuration is refused, never substituted.
+  and memory follows the advanced SDK matrix below. Preflight and every Run
+  verify the initialized tool set and the requested reasoning effort;
+  otherwise the Configuration is refused, never substituted.
 * Provide blocked, allowlisted, and unrestricted task network policies.
   Necessary inference-service connectivity is distinct from task internet
   access. Unsupported combinations fail preflight. On MXC 1.3.0 only blocked
@@ -285,8 +284,9 @@ unsandboxed fallback.
 * Start local MCP processes inside the sandbox. Require explicit permission
   for remote MCP endpoints and warn about their external information access
   and side effects. Local MCP servers are off by default. Each runs in its own
-  token-free, network-denied workload with read-only Task files, and only its
-  allowlisted tools are offered. Remote MCP servers are unsupported.
+  token-free, network-denied workload with read-only Task files. Only its
+  allowlisted tools are registered as host functions; the runtime's native MCP
+  configuration stays empty. Remote MCP servers are unsupported.
 * Use explicit contextual inputs rather than ambient host configuration.
   Each Run uses a fresh agent workload and a new session. Memory cannot be
   enabled: every protected session requests it off, and runtime memory
@@ -299,14 +299,14 @@ unsandboxed fallback.
   effective Configuration records this. Only agent delegation off and tool
   search off are verified restrictions, and only in the sense the exact
   initialized tool-set check proves: no delegation, sub-agent, deferred or
-  search tool is exposed. Custom instruction files are requested off, with
-  suppression unverified. A
-  Configuration may also request advanced SDK controls explicitly; the
-  workflow refuses any request the runtime does not mark Verified before
-  preparation, and the adapter checks it again at revalidation. Nothing
-  experimental or unverified is enabled. The capability matrix for SDK
-  2.0.16, runtime 1.0.129 and the fixed-model protected strategy (issue #12;
-  a test keeps it equal to `ComparisonPreflight.DescribeControls`):
+  search tool is exposed. This does not verify custom-agent discovery or the
+  suppression of instruction files. A Configuration may also request
+  advanced SDK controls explicitly. Before preparation, the workflow refuses
+  any request not marked Verified in the adapter's capability matrix. The
+  adapter checks it again at revalidation.
+  The capability matrix for SDK 2.0.16, runtime 1.0.129 and the fixed-model
+  protected strategy is below (issue #12). A test checks its control names
+  and support statuses against `ComparisonPreflight.DescribeControls`:
 
 <!-- advanced-sdk-matrix -->
 | Control | Support | Basis |
@@ -333,8 +333,10 @@ unsandboxed fallback.
 
 ### Credentials and safety
 
-* Use official Copilot sign-in instead of an application token-entry flow.
-  Prefer OS-backed credential storage where available.
+* The product target is official Copilot sign-in and OS-backed storage where
+  available, not an application token-entry flow. The current bounded desktop
+  app reads `COPILOT_GITHUB_TOKEN` from its launch environment and removes it
+  from that environment before starting workload subprocesses.
 * Keep credentials separate from exported Configurations and inaccessible
   through the task filesystem and command environment. MCP credentials are
   explicit separate grants.
@@ -342,11 +344,11 @@ unsandboxed fallback.
   directory or Git worktree alone does not establish a security boundary.
 * Fix permissions before launch. Deny and record out-of-policy actions without
   prompting for selective mid-Run approval or coaching. The protected backend
-  approves only host-owned tool requests for visible, undenied tools; every
-  other request, including one needing human approval or arriving after the
-  Run ended, is rejected, written to `permissions.jsonl`, and recorded as a
-  `PermissionDenied` Run event. The executor dispatch path independently
-  refuses hidden or denied tools, even without an SDK permission callback.
+  approves only host function requests for visible, undenied Task tools or
+  admitted local MCP tools; every other request, including one needing human
+  approval or arriving after the Run ended, is rejected and recorded in
+  `permissions.jsonl` and as a `PermissionDenied` Run event. The executor
+  independently refuses hidden or denied tools, even without an SDK permission callback.
 * Grant no repository-push or publishing capability by default. Require
   approval before publishing, automatic prerequisite installation, or elevated
   system changes.
@@ -361,9 +363,10 @@ unsandboxed fallback.
   count to be set before launch. Comparison Core requires the confirmed
   planned Run count to match the saved Comparison before it starts. The
   desktop app prepares the edited Task and any selected saved Tasks, shows
-  Tasks × Configurations × repetitions for approval, and revalidates every
-  Task before the first Run. A Run that never starts after a cancellation,
-  unverified cleanup, or unexpected failure is still recorded.
+  Tasks × Configurations × repetitions for approval (at most 1,000 Runs),
+  and revalidates every Task before the first Run. A Run that never starts
+  after a cancellation, unverified cleanup, or unexpected failure is still
+  recorded.
 * Complete dependency setup before timed execution and verify that baseline
   Evaluation can run. Expected failing checks on the starting commit are
   allowed; an unrunnable evaluator is a different outcome.
@@ -471,9 +474,9 @@ are reorganized. Use controlled SDK and execution responses for repeatable
 workflow cases; do not make deterministic tests depend on stochastic model
 answers or live billing.
 
-There is no application code, test framework, or existing test prior art in
-the current codebase. No established testing pattern can be reused yet. Do
-not add extra public seams solely to test internal implementation details.
+Reuse the controlled adapters in
+[`ComparisonWorkflowTests`](../src/ComparisonCore.Tests/ComparisonWorkflowTests.cs).
+Do not add extra public seams solely to test internal implementation details.
 
 ### Workflow behavior
 
@@ -542,7 +545,6 @@ not duplicated through every UI control.
 
 ## Out of Scope
 
-* Application implementation under this documentation-only authorization
 * A WPF frontend or browser-based desktop shell
 * Docker Desktop as a prerequisite
 * Windows containers, Windows Sandbox, native Windows task execution, and
@@ -580,10 +582,10 @@ bindings, Auto/Fusion selection, restriction semantics, and telemetry against
 pinned versions during the Windows feasibility milestone. Experimental
 features require explicit compatibility checks.
 
-A controlled feasibility interface and Windows integration tests have been
-executed. They do not implement a coding Task or the full comparison
-application. Full application development must stop if a required guarantee
-cannot be proven, pending an explicit design revision.
+The native WSL feasibility interface runs synthetic fixtures; the separate
+desktop Comparison app runs bounded coding Tasks. The recorded Windows
+checks apply to their tested configurations. A required boundary that cannot
+be verified still blocks the affected path pending an explicit design revision.
 
 The project uses GitHub Issues in
 [`sifiadlene/compareModels`](https://github.com/sifiadlene/compareModels), as
@@ -604,15 +606,11 @@ The synthetic gate also verifies workload privileges, runtime process
 visibility, both executor network modes, loopback connection authentication,
 and cleanup of timed-out workloads and owned containers.
 The separate `sdk-run --model <id>` route requires one interactive approval
-for the bundled `slugify` Task. It runs protected Evaluation only after the
-Run containers have been released. Live evidence is still required.
-The superseded SDK 1 `run` command and mailbox were removed after the
-explicitly approved SDK 2 `slugify` Run passed protected Evaluation.
-Issue [#47](https://github.com/sifiadlene/compareModels/issues/47) tracks
-that proof and retirement; broader integration and MCP/network enforcement
-remain tracked in
-[#40](https://github.com/sifiadlene/compareModels/issues/40) and
-[#5](https://github.com/sifiadlene/compareModels/issues/5).
+for the bundled `slugify` Task. It evaluates the candidate only after the
+Run roles have been released. The approved SDK 2 `slugify` Run passed
+protected Evaluation; the superseded SDK 1 `run` command and mailbox were
+removed in [#47](https://github.com/sifiadlene/compareModels/issues/47).
+That observation does not establish support for other configurations.
 
 Pin: NuGet `Microsoft.Copilot.SDK` 2.0.16 (namespace `Microsoft.Copilot`),
 runtime 1.0.129, SDK protocol 4
@@ -627,11 +625,11 @@ the MXC WSLc agent workload with `RuntimeConnection.ForTcp(host, port)`.
 | No ambient host capabilities | `CopilotClientMode.Empty` with explicit `Tools.AvailableTools` | Documented; mode alone is not proof that web, MCP, or sub-agent tools are absent |
 | Commands and files in the executor | Host-owned tools via `CopilotTool.DefineTool` with `OverridesBuiltInTool` | Registered and locally exercised by `sdk-gate`; runtime-originated executor dispatch observed in the approved `slugify` Run |
 | Fixed permissions | `Permissions.OnRequest`; kinds include shell, read, write, URL, MCP, custom tool, memory | Documented |
-| MCP | `Mcp.Servers` (`McpStdioServerConfig`, `McpHttpServerConfig`), per-server `Tools`, `Mcp.DisabledServers` | Documented; no custom MCP launcher |
-| Network | Experimental `Network` proxy callbacks; `allowedUrls` and `sandbox` settings; `Permissions.Sandbox` for MCP | Not an egress firewall; coverage of web tools, remote MCP, and provider-hosted search is unverified |
+| MCP | `Mcp.Servers` (`McpStdioServerConfig`, `McpHttpServerConfig`), per-server `Tools`, `Mcp.DisabledServers` | Native SDK MCP stays empty. The app bridges allowed local tools as host functions from dedicated WSLc workloads; remote MCP is unsupported. |
+| Network | Experimental `Network` proxy callbacks; `allowedUrls` and `sandbox` settings; `Permissions.Sandbox` for MCP | SDK options are not an egress firewall. Task networking is blocked; the host inference guard inspects supported requests and rejects provider-hosted tools. Provider behavior outside those checks is unverified. |
 | Models | `ListModelsAsync` with policy and billing multiplier; `Inference.ReasoningEffort`; Auto tiers | Documented; a requested reasoning effort must be in the model's `SupportedReasoningEfforts` and reported by `Model.GetCurrentAsync`, otherwise preflight refuses it |
 | Usage | `AssistantUsageEvent`, `SessionAutoModeResolvedEvent`, `SessionUsageCheckpointEvent` | Documented; fields may be absent |
-| Context controls | `Skills`, `Instructions`, `Agents`, `State.Memory`, `Tools.Search`, `Hooks` | Requested off explicitly in every protected session; not reported back, so unverified except through the exact tool-set check; see the advanced SDK matrix |
+| Context controls | `Skills`, `Instructions`, `Agents`, `State.Memory`, `Tools.Search`, `Hooks` | No delegation or deferred/search tools are admitted by the exact initialized tool-set check. The runtime does not report suppression of ambient context and the app does not verify that agent discovery is disabled. See the advanced SDK matrix. |
 | Lifecycle | `AbortAsync` stops the turn, not processes; `ResumeSessionAsync`, `DeleteSessionAsync` | Documented |
 
 Network enforcement belongs to the MXC WSLc workload boundary.
@@ -663,8 +661,9 @@ With model `gpt-4.1`, the session was created with the requested allowlist,
 a non-executing stdio `sandbox` MCP server, built-in MCP servers
 `github-mcp-server` and `githubiq` disabled, no included built-in sub-agents,
 and skills, session store, host git operations and custom instructions
-requested off (the runtime did not report whether they were suppressed). Before initialization `session.tools.getCurrentMetadata` returned
-an empty list. Calling `session.tools.initializeAndValidate` and then
+requested off (the runtime did not report whether they were suppressed).
+Before initialization `session.tools.getCurrentMetadata` returned an empty
+list. Calling `session.tools.initializeAndValidate` and then
 `getCurrentMetadata` **without inference** returned exactly `view`, `create`,
 `edit`, `grep`, `glob`, and `sandbox-run_command` (the MCP tool). The requested
 `apply_patch` did not appear; configuration acceptance is not evidence that
@@ -803,10 +802,10 @@ retains only bounded, validated archives without extracting them. A failed or
 unverifiable boundary blocks execution without an unsandboxed fallback. See the
 [upgrade gate and CLI support risk](wsl-container-api-compatibility.md#protected-evaluator-and-upgrade-gate).
 
-The separate Isolated Copilot Run evaluator copies checks into its writable
-workspace and does not inherit this protected-check proof. These results do
-not prove resistance to deliberate container escapes or establish readiness
-for arbitrary user projects.
+The separate MXC `slugify` and desktop Comparison evaluators stage candidates
+in fresh roles and use host-held cases or expectations. Their evidence is
+separate from this native WSL proof. These results do not prove resistance to
+deliberate container escapes or establish readiness for arbitrary user projects.
 
 ### Isolated Copilot Run proof
 
