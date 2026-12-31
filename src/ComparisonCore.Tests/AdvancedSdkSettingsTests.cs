@@ -119,16 +119,18 @@ public sealed class AdvancedSdkSettingsTests
     {
         ImmutableArray<ConfigurationControl> controls =
         [
-            new("Memory: off", ControlSupport.Verified, "Set off.", Option: new(AdvancedSdkControl.Memory, false)),
+            new("Tool search: off", ControlSupport.Verified, "Tool set checked.", Option: new(AdvancedSdkControl.ToolSearch, false)),
+            new("Memory: off", ControlSupport.Unverified, "Requested off; suppression unverified.", Option: new(AdvancedSdkControl.Memory, false)),
             new("Memory: on", ControlSupport.Unsupported, "Not offered.", Option: new(AdvancedSdkControl.Memory, true)),
             new("Citations: on", ControlSupport.Experimental, "SDK experimental.", Option: new(AdvancedSdkControl.Citations, true)),
             new("Tool: view", ControlSupport.Verified, "Host-owned.", "view")
         ];
 
-        new AdvancedSdkSettings([new(AdvancedSdkControl.Memory, false)]).EnsureSupported(controls);
+        new AdvancedSdkSettings([new(AdvancedSdkControl.ToolSearch, false)]).EnsureSupported(controls);
         new AdvancedSdkSettings().EnsureSupported([]);
         foreach (var (option, support) in new (AdvancedSdkOption, ControlSupport)[]
         {
+            (new(AdvancedSdkControl.Memory, false), ControlSupport.Unverified),
             (new(AdvancedSdkControl.Memory, true), ControlSupport.Unsupported),
             (new(AdvancedSdkControl.Citations, true), ControlSupport.Experimental),
             (new(AdvancedSdkControl.Skills, false), ControlSupport.Unverified)
@@ -150,11 +152,11 @@ public sealed class AdvancedSdkSettingsTests
     [Fact]
     public void ConflictingRuntimeRowsForOneValueAreTreatedAsUnverified()
     {
-        var option = new AdvancedSdkOption(AdvancedSdkControl.Memory, false);
+        var option = new AdvancedSdkOption(AdvancedSdkControl.ToolSearch, false);
         ImmutableArray<ConfigurationControl> conflicting =
         [
-            new("Memory: off", ControlSupport.Verified, "Set off.", Option: option),
-            new("Memory: off (again)", ControlSupport.Unsupported, "Contradiction.", Option: option)
+            new("Tool search: off", ControlSupport.Verified, "Tool set checked.", Option: option),
+            new("Tool search: off (again)", ControlSupport.Unsupported, "Contradiction.", Option: option)
         ];
         Assert.Contains("Unverified", Assert.Throws<ComparisonBlockedException>(() =>
             new AdvancedSdkSettings([option]).EnsureSupported(conflicting)).Message);

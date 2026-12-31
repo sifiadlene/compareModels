@@ -2025,20 +2025,21 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Assert.Empty(unconfigured.GetConfigurationControls());
     }
 
+    // Mirrors the real matrix: only restrictions the exact tool-set check confirms are Verified; requested-off context is not.
     private static readonly ImmutableArray<ConfigurationControl> AdvancedControls =
     [
-        new("Memory: off", ControlSupport.Verified, "Set off.", Option: new(AdvancedSdkControl.Memory, false)),
+        new("Memory: off", ControlSupport.Unverified, "Requested off; suppression unverified.", Option: new(AdvancedSdkControl.Memory, false)),
         new("Memory: on", ControlSupport.Unsupported, "Not offered.", Option: new(AdvancedSdkControl.Memory, true)),
-        new("Skills: off", ControlSupport.Verified, "Set off.", Option: new(AdvancedSdkControl.Skills, false)),
-        new("Tool search: off", ControlSupport.Verified, "Set off.", Option: new(AdvancedSdkControl.ToolSearch, false)),
-        new("Agent delegation: off", ControlSupport.Verified, "Set off.", Option: new(AdvancedSdkControl.AgentDelegation, false)),
+        new("Skills: off", ControlSupport.Unverified, "Requested off; suppression unverified.", Option: new(AdvancedSdkControl.Skills, false)),
+        new("Tool search: off", ControlSupport.Verified, "Tool set checked.", Option: new(AdvancedSdkControl.ToolSearch, false)),
+        new("Agent delegation: off", ControlSupport.Verified, "Tool set checked.", Option: new(AdvancedSdkControl.AgentDelegation, false)),
         new("Citations: on", ControlSupport.Experimental, "SDK experimental.", Option: new(AdvancedSdkControl.Citations, true))
     ];
 
     [Fact]
     public async Task TwoConfigurationsRepeatedRunsKeepTheirOwnAdvancedSnapshotsFromIdenticalSeeds()
     {
-        var first = new AdvancedSdkSettings([new(AdvancedSdkControl.Memory, false), new(AdvancedSdkControl.Skills, false)]);
+        var first = new AdvancedSdkSettings([new(AdvancedSdkControl.AgentDelegation, false)]);
         var second = new AdvancedSdkSettings([new(AdvancedSdkControl.ToolSearch, false), new(AdvancedSdkControl.AgentDelegation, false)]);
         var requests = new List<ExecutionRequest>();
         Guid comparisonId;
@@ -2051,7 +2052,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         }), NoEvaluation, new Preflight(KeepSettings, Controls: AdvancedControls)))
         {
             var comparison = await workflow.PrepareComparisonAsync(Strategies(
-                Fixed("Memory and skills off", "model-a") with { Advanced = first },
+                Fixed("Delegation off", "model-a") with { Advanced = first },
                 Fixed("Search and delegation off", "model-b") with { Advanced = second }) with { Repetitions = 2 });
             comparisonId = comparison.Id;
             Assert.True(first.HasSameInputs(comparison.Configurations[0].Advanced));
@@ -2064,7 +2065,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
             request.Prompt, request.Timeout, request.BaselineIdentity)).Distinct());
         foreach (var group in requests.GroupBy(request => request.Configuration.Id))
         {
-            var expected = group.Key == "Memory and skills off" ? first : second;
+            var expected = group.Key == "Delegation off" ? first : second;
             Assert.Equal(2, group.Count());
             Assert.All(group, request => Assert.True(expected.HasSameInputs(request.Configuration.Advanced)));
         }
@@ -2082,6 +2083,8 @@ public sealed class ComparisonWorkflowTests : IDisposable
 
     [Theory]
     [InlineData(AdvancedSdkControl.Memory, true, "Unsupported")]
+    [InlineData(AdvancedSdkControl.Memory, false, "Unverified")]
+    [InlineData(AdvancedSdkControl.Skills, false, "Unverified")]
     [InlineData(AdvancedSdkControl.Citations, true, "Experimental")]
     [InlineData(AdvancedSdkControl.Retrieval, false, "Unverified")]
     public async Task UnverifiedAdvancedRequestBlocksBeforePreparationWithoutFallback(AdvancedSdkControl control, bool enabled,
@@ -2119,17 +2122,17 @@ public sealed class ComparisonWorkflowTests : IDisposable
     [InlineData(true)]
     public async Task AdapterThatDropsOrChangesAdvancedRequestsIsRefused(bool change)
     {
-        var requested = new AdvancedSdkSettings([new(AdvancedSdkControl.Memory, false)]);
+        var requested = new AdvancedSdkSettings([new(AdvancedSdkControl.AgentDelegation, false)]);
         using var workflow = new ComparisonWorkflow(_history, NoExecution, NoEvaluation, new Preflight(draft => KeepSettings(draft) with
         {
             Configurations = [.. KeepSettings(draft).Configurations.Select(configuration => configuration with
             {
-                Advanced = change ? new([new(AdvancedSdkControl.Skills, false)]) : null
+                Advanced = change ? new([new(AdvancedSdkControl.ToolSearch, false)]) : null
             })]
         }, Controls: AdvancedControls));
 
         var failure = await Assert.ThrowsAsync<ComparisonBlockedException>(() =>
-            workflow.PrepareComparisonAsync(Strategies(Fixed("Memory off", "model-m") with { Advanced = requested })));
+            workflow.PrepareComparisonAsync(Strategies(Fixed("Delegation off", "model-m") with { Advanced = requested })));
         Assert.Contains("changed a requested Configuration setting", failure.Message);
         Assert.Contains("not substituted", failure.Message);
         Assert.Empty(workflow.GetComparisons());

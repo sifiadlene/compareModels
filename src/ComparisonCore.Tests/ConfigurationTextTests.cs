@@ -76,20 +76,21 @@ public sealed class ConfigurationTextTests
         [
             new("Tool search: off", ControlSupport.Verified, "set", Option: new(AdvancedSdkControl.ToolSearch, false)),
             new("Memory: on", ControlSupport.Unsupported, "no", Option: new(AdvancedSdkControl.Memory, true)),
-            new("Memory: off", ControlSupport.Verified, "set", Option: new(AdvancedSdkControl.Memory, false)),
-            new("Memory: off again", ControlSupport.Verified, "set", Option: new(AdvancedSdkControl.Memory, false)),
+            new("Memory: off", ControlSupport.Unverified, "requested", Option: new(AdvancedSdkControl.Memory, false)),
+            new("Agent delegation: off", ControlSupport.Verified, "checked", Option: new(AdvancedSdkControl.AgentDelegation, false)),
+            new("Agent delegation: off again", ControlSupport.Verified, "checked", Option: new(AdvancedSdkControl.AgentDelegation, false)),
             new("Citations: on", ControlSupport.Experimental, "sdk", Option: new(AdvancedSdkControl.Citations, true)),
             new(AdvancedSdkSettings.InstructionsControl, ControlSupport.Verified, "admitted"),
             new("Tool: view", ControlSupport.Verified, "host", "view")
         ];
 
-        Assert.Equal([new(AdvancedSdkControl.Memory, false), new AdvancedSdkOption(AdvancedSdkControl.ToolSearch, false)],
+        Assert.Equal([new(AdvancedSdkControl.AgentDelegation, false), new AdvancedSdkOption(AdvancedSdkControl.ToolSearch, false)],
             ConfigurationText.AdvancedOptions(controls));
         Assert.Empty(ConfigurationText.AdvancedOptions([]));
         // A value with any non-Verified row is never offered, matching EnsureSupported.
         Assert.Empty(ConfigurationText.AdvancedOptions([
-            new("Skills: off", ControlSupport.Verified, "set", Option: new(AdvancedSdkControl.Skills, false)),
-            new("Skills: off (contradicted)", ControlSupport.Unverified, "no", Option: new(AdvancedSdkControl.Skills, false))]));
+            new("Tool search: off", ControlSupport.Verified, "checked", Option: new(AdvancedSdkControl.ToolSearch, false)),
+            new("Tool search: off (contradicted)", ControlSupport.Unverified, "no", Option: new(AdvancedSdkControl.ToolSearch, false))]));
         Assert.Equal("Memory off", ConfigurationText.Describe(new AdvancedSdkOption(AdvancedSdkControl.Memory, false)));
         Assert.Equal("Agent delegation on", ConfigurationText.Describe(new AdvancedSdkOption(AdvancedSdkControl.AgentDelegation, true)));
     }
