@@ -341,6 +341,28 @@ public sealed class RunEvidenceExportTests : IDisposable
     }
 
     [Fact]
+    public async Task OmittedOptionalArraysKeepTheComparisonAndItsRuns()
+    {
+        Guid comparisonId;
+        using (var workflow = Open())
+        {
+            comparisonId = workflow.CreateComparison([new("task", "commit", "prompt", "environment",
+                    TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), [new("check", "command", Arguments: ["value"])])],
+                [new("configuration", new(ModelStrategyKind.Fixed, "model"), [], [], [], DeniedTools: ["bash"],
+                    McpServers: [new("server", ["run"], ["tool"])])], 1).Id;
+            await workflow.ExecuteAsync(comparisonId, 1);
+        }
+        UpdateHistory("""
+            UPDATE comparisons SET payload = json_remove(payload, '$.Configurations[0].McpServers',
+                '$.Configurations[0].DeniedTools', '$.Tasks[0].Checks[0].Arguments');
+            """);
+        using var reopened = Open();
+        Assert.Equal(comparisonId, Assert.Single(reopened.GetComparisons()).Id);
+        Assert.Equal(RunOutcome.Finished, Assert.Single(reopened.GetRuns(comparisonId)).Outcome);
+        Assert.Equal(0, reopened.QuarantinedHistoryRows);
+    }
+
+    [Fact]
     public void UsageWithoutAggregateCountsDistinguishesUnavailableAndAttributedCounts()
     {
         Assert.Equal(UsageCompleteness.Unavailable, new ReportedUsage().Completeness);
