@@ -537,6 +537,48 @@ public sealed class RunEvidenceExportTests : IDisposable
     }
 
     [Fact]
+    public async Task DeletingAComparisonNeverDeletesAnotherRunsEvidence()
+    {
+        Guid keptRun;
+        using (var workflow = Open(new(new(RunOutcome.Finished, Artifacts: new("kept patch")))))
+        {
+            var kept = Create(workflow);
+            var removed = Create(workflow);
+            await workflow.ExecuteAsync(kept.Id, 1);
+            await workflow.ExecuteAsync(removed.Id, 1);
+            keptRun = Assert.Single(workflow.GetRuns(kept.Id)).Id;
+            UpdateHistory($"INSERT INTO quarantined_history VALUES ('runs', '{keptRun:N}', '{removed.Id:N}', '{{', NULL)");
+
+            workflow.DeleteComparison(removed.Id);
+
+            Assert.Equal("kept patch", workflow.GetArtifacts(keptRun).CodePatch);
+            Assert.False(workflow.HasPendingArtifactDeletions);
+        }
+        using var reopened = Open();
+        Assert.Equal("kept patch", reopened.GetArtifacts(keptRun).CodePatch);
+    }
+
+    [Fact]
+    public async Task QueuedDeletionOfALiveRunIsDiscardedWithoutDeletingItsEvidence()
+    {
+        Guid keptRun;
+        var executor = new Executor(new(RunOutcome.Finished, Artifacts: new("kept patch")));
+        var deleted = new List<Guid>();
+        executor.OnDelete = deleted.Add;
+        using (var workflow = Open(executor))
+        {
+            var kept = Create(workflow);
+            await workflow.ExecuteAsync(kept.Id, 1);
+            keptRun = Assert.Single(workflow.GetRuns(kept.Id)).Id;
+        }
+        UpdateHistory($"INSERT INTO pending_artifact_deletions VALUES ('{keptRun:N}')");
+        using var reopened = Open(executor);
+        Assert.Equal("kept patch", reopened.GetArtifacts(keptRun).CodePatch);
+        Assert.Empty(deleted);
+        Assert.False(reopened.HasPendingArtifactDeletions);
+    }
+
+    [Fact]
     public async Task OmittedOptionalArraysKeepTheComparisonAndItsRuns()
     {
         Guid comparisonId;

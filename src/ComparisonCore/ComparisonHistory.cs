@@ -215,7 +215,8 @@ internal sealed class ComparisonHistory : IDisposable
         Execute(transaction, """
                 INSERT OR IGNORE INTO pending_artifact_deletions
                     SELECT id FROM runs WHERE comparison = $id
-                    UNION SELECT id FROM quarantined_history WHERE source = 'runs' AND comparison = $id;
+                    UNION SELECT id FROM quarantined_history WHERE source = 'runs' AND comparison = $id
+                        AND id NOT IN (SELECT id FROM runs WHERE comparison <> $id);
                 DELETE FROM runs WHERE comparison = $id;
                 DELETE FROM quarantined_history WHERE source = 'runs' AND comparison = $id;
                 """, id);
@@ -244,7 +245,12 @@ internal sealed class ComparisonHistory : IDisposable
         {
             try
             {
-                if (Guid.TryParseExact(id, "N", out Guid runId) && id == Key(runId))
+                // An entry a retained Run still owns is stale; drop it without touching that Run's evidence.
+                using var owned = Command(connection, """
+                    SELECT EXISTS (SELECT 1 FROM runs WHERE id = $id)
+                        OR EXISTS (SELECT 1 FROM quarantined_history WHERE source = 'runs' AND id = $id)
+                    """, [("$id", id)]);
+                if ((long)owned.ExecuteScalar()! == 0 && Guid.TryParseExact(id, "N", out Guid runId) && id == Key(runId))
                 {
                     DeleteLocalArtifacts(runId);
                     deleteExternalEvidence(runId);
