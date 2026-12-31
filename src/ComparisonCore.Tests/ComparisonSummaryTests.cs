@@ -158,6 +158,44 @@ public sealed class ComparisonSummaryTests : IDisposable
     }
 
     [Fact]
+    public async Task EvaluationDurationIsKeptWhenEvaluationEndsWithAnUnexpectedFailure()
+    {
+        using var workflow = new ComparisonWorkflow(_history,
+            new Executor(_ => new(RunOutcome.Finished, Artifacts: new("unexpected"))), new Evaluator(TimeSpan.FromMilliseconds(40)));
+        var comparison = workflow.CreateComparison([NewTask("alpha")], [Config("editor", ["edit"])], repetitions: 1);
+
+        await Assert.ThrowsAsync<IOException>(() => workflow.ExecuteAsync(comparison.Id, 1));
+
+        var run = Assert.Single(workflow.GetRuns(comparison.Id));
+        Assert.Equal(RunOutcome.Interrupted, run.Outcome);
+        Assert.True(run.Timing?.EvaluationElapsed >= TimeSpan.FromMilliseconds(40));
+    }
+
+    [Fact]
+    public void ConfigurationsThatDifferOnlyInNetworkWebOrMcpShowTheDifference()
+    {
+        using var workflow = new ComparisonWorkflow(_history, new Executor(_ => throw new InvalidOperationException()),
+            new Evaluator());
+        var comparison = workflow.CreateComparison([NewTask("alpha")],
+        [
+            Config("blocked", ["edit"]),
+            Config("open", ["edit"]) with
+            {
+                TaskNetwork = TaskNetworkMode.Unrestricted, WebTools = true,
+                McpServers = [new("docs", ["node", "server.js"], ["search", "read"]), new("db", ["db-mcp"], ["query"])]
+            }
+        ], repetitions: 1);
+
+        string summary = Summarize(workflow, comparison);
+
+        Assert.Contains("Configuration blocked: Fixed model; tools edit; permissions none; denied tools none; " +
+            "reasoning effort model default; initial context none; Task network Blocked; web tools Off; MCP servers None", summary);
+        Assert.Contains("Configuration open: Fixed model; tools edit; permissions none; denied tools none; " +
+            "reasoning effort model default; initial context none; Task network Unrestricted; web tools On; " +
+            "MCP servers docs: search, read (node server.js); db: query (db-mcp)", summary);
+    }
+
+    [Fact]
     public void SummaryKeepsAllGroupsAtTheThousandRunCapWithoutPoolingTasksOrConfigurations()
     {
         using var workflow = new ComparisonWorkflow(_history, new Executor(_ => throw new InvalidOperationException()),
@@ -198,9 +236,12 @@ public sealed class ComparisonSummaryTests : IDisposable
         public async Task<IReadOnlyList<CommandReport>> EvaluateAsync(EvaluationRequest request, CancellationToken cancellationToken)
         {
             await Task.Delay(delay, cancellationToken);
-            return request.CodePatch == "infrastructure"
-                ? throw new RunInfrastructureException("Evaluation host failed.")
-                : [new("check", request.CodePatch == "fail" ? 1 : 0)];
+            return request.CodePatch switch
+            {
+                "infrastructure" => throw new RunInfrastructureException("Evaluation host failed."),
+                "unexpected" => throw new IOException("Evaluation host vanished."),
+                _ => [new("check", request.CodePatch == "fail" ? 1 : 0)]
+            };
         }
     }
 

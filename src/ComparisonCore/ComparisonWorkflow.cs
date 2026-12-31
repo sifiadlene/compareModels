@@ -812,11 +812,7 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
                 {
                     var reports = await evaluator.EvaluateAsync(
                         new(run.Id, task, patch, execution.CandidateIdentity, execution.CandidateArchive), token);
-                    run = run with
-                    {
-                        Evaluation = EvaluationResult.FromReports(task.Checks, reports), Cleanup = priorCleanup,
-                        Timing = (run.Timing ?? new()) with { EvaluationElapsed = evaluation.Elapsed }
-                    };
+                    run = run with { Evaluation = EvaluationResult.FromReports(task.Checks, reports), Cleanup = priorCleanup };
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
@@ -826,11 +822,11 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
                 }
                 catch (RunInfrastructureException exception)
                 {
-                    run = run with
-                    {
-                        Evaluation = new([], exception.Message), Cleanup = exception.Cleanup ?? priorCleanup,
-                        Timing = (run.Timing ?? new()) with { EvaluationElapsed = evaluation.Elapsed }
-                    };
+                    run = run with { Evaluation = new([], exception.Message), Cleanup = exception.Cleanup ?? priorCleanup };
+                }
+                finally
+                {
+                    run = run with { Timing = (run.Timing ?? new()) with { EvaluationElapsed = evaluation.Elapsed } };
                 }
             }
             token.ThrowIfCancellationRequested();

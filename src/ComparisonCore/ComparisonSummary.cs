@@ -14,7 +14,9 @@ public static class ComparisonSummary
             text.Append($"\nConfiguration {configuration.Id}: {configuration.Strategy.Kind} {configuration.Strategy.ModelId}; " +
                 $"tools {List(configuration.Tools)}; permissions {List(configuration.Permissions)}; " +
                 $"denied tools {List(configuration.DeniedTools)}; reasoning effort {configuration.ReasoningEffort ?? "model default"}; " +
-                $"initial context {List(configuration.InitialContext)}");
+                $"initial context {List(configuration.InitialContext)}; Task network {ConfigurationText.Network(configuration)}; " +
+                $"web tools {ConfigurationText.Web(configuration)}; " +
+                $"MCP servers {ConfigurationText.Mcp(configuration).ReplaceLineEndings("; ")}");
         }
         foreach (var task in comparison.Tasks)
         {
