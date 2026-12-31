@@ -360,33 +360,50 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>Loads only the chosen Run's events, off the UI thread.</summary>
     private async void EventRun_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
         var selection = EventRun.SelectedItem as RunChoice;
         ReviewNote.Text = selection?.Note ?? "";
         SaveReviewButton.IsEnabled = ReviewNote.IsEnabled = selection?.CanReview == true;
         ReviewStatus.Text = "";
+        RunDetails.Text = "";
+        RunEvents.Text = Diff.Text = "Not available.";
         if (_workflow is not { } workflow || EventRun.SelectedItem is not RunChoice choice)
         {
             return;
         }
-        RunEvents.Text = "Loading…";
-        string text;
+        var run = choice.Run;
+        RunDetails.Text = $"{choice}: {run.Outcome}\nRequested strategy: {Strategy(run.RequestedStrategy)}" +
+            $"\nReported models: {Models(run.Models)}\nAgent outcome: {Display(run.AgentOutcome)}" +
+            $"\nCleanup: {Display(run.Cleanup)}\nCandidate snapshot: {Display(run.CandidateIdentity)}\n{run.Diagnostic}\n" +
+            (run.Evaluation?.DescribeChecks() ?? "Evaluation: Not available.\nCorrectness: Not available.") +
+            "\n" + RunTelemetryPresentation.Describe(run);
+        RunEvents.Text = Diff.Text = "Loading...";
+        string eventsText;
+        string diffText;
         try
         {
-            var events = await Task.Run(() => workflow.GetEvents(choice.Id));
-            text = events.IsEmpty ? "Not recorded."
+            var (events, artifacts) = await Task.Run(() => (workflow.GetEvents(choice.Id), workflow.GetArtifacts(choice.Id)));
+            eventsText = events.IsEmpty ? "Not recorded."
                 : string.Join("\n", events.Select(item => $"{item.Time.ToLocalTime():HH:mm:ss} {Describe(item)}"));
+            diffText = artifacts.CodePatch switch { null => "Not available.", "" => "No code changes.", _ => Preview(artifacts.CodePatch) };
+            if (artifacts.Transcript is { } transcript)
+            {
+                diffText += $"\n--- Agent response ---\n{Preview(transcript)}";
+            }
         }
         catch (Exception exception)
         {
-            text = $"Could not read the Run's events ({exception.GetType().Name}).";
+            eventsText = diffText = $"Could not read the Run's evidence ({exception.GetType().Name}).";
         }
-        if (EventRun.SelectedItem == choice)
+        if (!_closeRequested && EventRun.SelectedItem == choice)
         {
-            RunEvents.Text = text;
+            RunEvents.Text = eventsText;
+            Diff.Text = diffText;
         }
+
+        static string Preview(string text) => text.Length <= 32_000 ? text
+            : text[..(char.IsHighSurrogate(text[31_999]) ? 31_999 : 32_000)] + "\n[Preview truncated; export for the full evidence.]";
     }
 
     private void SaveReview_Click(object sender, RoutedEventArgs args)
@@ -415,6 +432,7 @@ public sealed partial class MainWindow : Window
 
     private sealed class RunChoice(Run run, string label)
     {
+        public Run Run { get; } = run;
         public Guid Id { get; } = run.Id;
         public bool CanReview { get; } = run.Outcome != RunOutcome.InProgress;
         public string? Note { get; set; } = run.HumanReview;
@@ -600,13 +618,18 @@ public sealed partial class MainWindow : Window
 
     private void RefreshHistory(Guid? selected = null)
     {
+        var workflow = _workflow!;
+        int count = workflow.QuarantinedHistoryRows;
+        HistoryStatus.Text = (count != 0
+            ? $"{count} unreadable history records were quarantined. " : "") +
+            (workflow.HasPendingArtifactDeletions ? "Some artifact deletions are pending; the app retries on restart." : "");
         selected ??= (History.SelectedItem as HistoryItem)?.Comparison.Id;
-        var items = _workflow!.GetComparisons().Select(comparison => new HistoryItem(comparison)).ToArray();
+        var items = workflow.GetComparisons().Select(comparison => new HistoryItem(comparison)).ToArray();
         History.ItemsSource = items;
         History.SelectedItem = items.FirstOrDefault(item => item.Comparison.Id == selected) ?? items.FirstOrDefault();
     }
 
-    private void HistoryChanged(object sender, SelectionChangedEventArgs args)
+    private async void HistoryChanged(object sender, SelectionChangedEventArgs args)
     {
         Diff.Text = "Not available.";
         EventRun.ItemsSource = null;
@@ -622,37 +645,18 @@ public sealed partial class MainWindow : Window
         {
             var comparison = item.Comparison;
             var text = new StringBuilder(Describe(comparison)).Append('\n').Append(Settings(comparison.Configurations));
-            var diffs = new StringBuilder();
-            var runs = workflow.GetRuns(comparison.Id).OrderBy(run => run.Sequence).ToArray();
-            SummaryText.Text = ComparisonSummary.Describe(comparison, runs);
-            foreach (var run in runs)
+            var runs = await Task.Run(() => workflow.GetRuns(comparison.Id));
+            if (_closeRequested || !ReferenceEquals(History.SelectedItem, item))
             {
-                text.Append($"\n\n{RunLabel(comparison, run)}: {run.Outcome}" +
-                    $"\nRequested strategy: {Strategy(run.RequestedStrategy)}\nReported models: {Models(run.Models)}" +
-                    $"\nAgent outcome: {Display(run.AgentOutcome)}\nCleanup: {Display(run.Cleanup)}" +
-                    $"\nCandidate snapshot: {Display(run.CandidateIdentity)}");
-                if (run.Diagnostic is { } diagnostic)
-                {
-                    text.Append($"\n{diagnostic}");
-                }
-                text.Append('\n').Append(run.Evaluation?.DescribeChecks() ?? "Evaluation: Not available.\nCorrectness: Not available.");
-                text.Append('\n').Append(RunTelemetryPresentation.Describe(run));
-                var artifacts = workflow.GetArtifacts(run.Id);
-                diffs.Append($"=== {RunLabel(comparison, run)} ===\n").Append(artifacts.CodePatch switch
-                {
-                    null => "Not available.",
-                    "" => "No code changes.",
-                    string patch => patch
-                }).Append(artifacts.Transcript is { } transcript ? $"\n--- Agent response ---\n{transcript}" : "")
-                .Append("\n\n");
+                return;
             }
+            SummaryText.Text = ComparisonSummary.Describe(comparison, runs);
             if (runs.Length == 0)
             {
                 text.Append("\nNo Run was started.");
             }
             else
             {
-                Diff.Text = diffs.ToString().TrimEnd();
                 var choices = runs.Select(run => new RunChoice(run, RunLabel(comparison, run))).ToArray();
                 EventRun.ItemsSource = choices;
                 EventRun.SelectedItem = choices[0];
@@ -661,7 +665,103 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception exception)
         {
-            ResultText.Text = $"Could not read retained evidence ({exception.GetType().Name}).";
+            if (ReferenceEquals(History.SelectedItem, item) && !_closeRequested)
+            {
+                ResultText.Text = $"Could not read retained evidence ({exception.GetType().Name}).";
+            }
+        }
+    }
+
+    private async void ExportEvidence_Click(object sender, RoutedEventArgs args) => await ManageHistoryAsync(export: true);
+
+    private async void DeleteHistory_Click(object sender, RoutedEventArgs args) => await ManageHistoryAsync(export: false);
+
+    private async Task ManageHistoryAsync(bool export)
+    {
+        if (_workflow is not { } workflow || _operation is not null || History.SelectedItem is not HistoryItem item)
+        {
+            return;
+        }
+
+        using var operation = new CancellationTokenSource();
+        _operation = operation;
+        try
+        {
+            _confirmation = new ContentDialog
+            {
+                XamlRoot = Content.XamlRoot,
+                Title = export ? "Export local Run evidence" : "Delete selected Comparison?",
+                Content = export ? RunEvidenceExport.SensitivityWarning
+                    : "This removes the saved Comparison and its owned Run evidence. Source repositories, saved Tasks, and other Comparisons are kept.",
+                PrimaryButtonText = export ? "Choose folder" : "Delete",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close
+            };
+            var confirmed = await _confirmation.ShowAsync();
+            _confirmation = null;
+            if (confirmed != ContentDialogResult.Primary || operation.IsCancellationRequested)
+            {
+                return;
+            }
+            if (export)
+            {
+                var picker = new Windows.Storage.Pickers.FolderPicker();
+                picker.FileTypeFilter.Add("*");
+                WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+                var folder = await picker.PickSingleFolderAsync();
+                if (folder is null || operation.IsCancellationRequested)
+                {
+                    return;
+                }
+                string destination = Path.Combine(folder.Path, $"comparison-{item.Comparison.Id:N}-{DateTime.UtcNow:yyyyMMdd-HHmmssfff}.zip");
+                HistoryStatus.Text = "Exporting local evidence...";
+                CancelExportButton.IsEnabled = true;
+                bool changed = await Task.Run(() =>
+                    workflow.ExportRunEvidence(item.Comparison.Id, destination, [], operation.Token));
+                HistoryStatus.Text = $"Saved evidence to {destination}." +
+                    (changed ? " Redaction changed one or more patches; they may not apply." : "");
+            }
+            else
+            {
+                await Task.Run(() => workflow.DeleteComparison(item.Comparison.Id));
+                if (!_closeRequested)
+                {
+                    RefreshHistory();
+                    HistoryStatus.Text = "Deleted the selected Comparison and its owned evidence. " + HistoryStatus.Text;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested)
+        {
+            HistoryStatus.Text = "Export cancelled.";
+        }
+        catch (Exception exception)
+        {
+            string detail = "";
+            if (!export && !_closeRequested)
+            {
+                try
+                {
+                    RefreshHistory();
+                    detail = HistoryStatus.Text;
+                }
+                catch (Exception refreshError)
+                {
+                    detail = $"History could not be refreshed ({refreshError.GetType().Name}).";
+                }
+            }
+            HistoryStatus.Text = $"Could not finish {(export ? "exporting evidence" : "deleting history")} ({exception.GetType().Name}). "
+                + detail;
+        }
+        finally
+        {
+            CancelExportButton.IsEnabled = false;
+            _confirmation = null;
+            _operation = null;
+            if (_closeRequested)
+            {
+                Close();
+            }
         }
     }
 

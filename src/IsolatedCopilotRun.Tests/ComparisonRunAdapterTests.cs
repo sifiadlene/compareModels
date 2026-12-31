@@ -10,6 +10,53 @@ public sealed class ComparisonRunAdapterTests
     private const string Model = "test-model";
 
     [Fact]
+    public void DeletingRetainedEvidenceReportsAnInvalidRunDirectory()
+    {
+        string root = Directory.CreateTempSubdirectory("comparison-runtime-evidence-").FullName;
+        try
+        {
+            Guid runId = Guid.NewGuid();
+            string runDirectory = Path.Combine(root, $"comparison-{runId:N}");
+            File.WriteAllText(runDirectory, "unrelated");
+
+            Assert.Throws<IOException>(() => ComparisonRunAdapter.DeleteRetainedEvidence(root, runId));
+            Assert.Equal("unrelated", File.ReadAllText(runDirectory));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void DeletingRetainedEvidenceLeavesWorkAndOtherRunsUntouched()
+    {
+        string root = Directory.CreateTempSubdirectory("comparison-runtime-evidence-").FullName;
+        try
+        {
+            Guid selected = Guid.NewGuid();
+            var paths = new RunPaths(Path.Combine(root, $"comparison-{selected:N}"));
+            var other = new RunPaths(Path.Combine(root, $"comparison-{Guid.NewGuid():N}"));
+            Directory.CreateDirectory(paths.Evidence);
+            Directory.CreateDirectory(paths.Work);
+            Directory.CreateDirectory(other.Evidence);
+            File.WriteAllText(Path.Combine(paths.Evidence, "usage.jsonl"), "retained");
+            File.WriteAllText(Path.Combine(paths.Work, "sentinel"), "unrelated");
+
+            ComparisonRunAdapter.DeleteRetainedEvidence(root, selected);
+            ComparisonRunAdapter.DeleteRetainedEvidence(root, selected);
+
+            Assert.False(Directory.Exists(paths.Evidence));
+            Assert.True(File.Exists(Path.Combine(paths.Work, "sentinel")));
+            Assert.True(Directory.Exists(other.Evidence));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task VerifiedTurn_FinishesAndReturnsTheResponseAsEvidence()
     {
         var reply = Reply("It prints old.");

@@ -14,6 +14,7 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
     private readonly Lock _runGate = new();
     private CancellationTokenSource? _currentRun;
     private const int MaxRunEvents = 5000;
+    private const string UnreadableRun = "The retained Run record was unreadable. Its outcome and measurements are unavailable.";
     private bool _disposed;
 
     public Comparison CreateComparison(IEnumerable<TaskDefinition> tasks, IEnumerable<Configuration> configurations, int repetitions = 3)
@@ -439,6 +440,70 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
         return _history.ReadComparisons();
     }
 
+    public int QuarantinedHistoryRows
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return _history.QuarantinedRows;
+        }
+    }
+
+    public bool HasPendingArtifactDeletions
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return _history.HasPendingArtifactDeletions;
+        }
+    }
+
+    public bool ExportRunEvidence(Guid comparisonId, string destination, IEnumerable<string> knownSecrets,
+        CancellationToken cancellationToken = default, IProgress<int>? runsWritten = null)
+    {
+        EnterHistoryOperation();
+        try
+        {
+            return RunEvidenceExport.Write(this, comparisonId, destination, knownSecrets, IsCredential, cancellationToken, runsWritten);
+        }
+        finally
+        {
+            _execution.Release();
+        }
+    }
+
+    public void DeleteComparison(Guid comparisonId)
+    {
+        EnterHistoryOperation();
+        try
+        {
+            _history.DeleteComparison(comparisonId);
+            if (Volatile.Read(ref _pendingReview) is { } pending && pending.ComparisonId == comparisonId)
+            {
+                Interlocked.CompareExchange(ref _pendingReview, null, pending);
+            }
+            _history.FinishArtifactDeletions(executor.DeleteRetainedEvidence);
+        }
+        finally
+        {
+            _execution.Release();
+        }
+    }
+
+    private void EnterHistoryOperation()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!_execution.Wait(0))
+        {
+            throw new InvalidOperationException("Wait for the current Comparison operation to finish.");
+        }
+        if (_disposed)
+        {
+            _execution.Release();
+            throw new ObjectDisposedException(nameof(ComparisonWorkflow));
+        }
+    }
+
     public ImmutableArray<Run> GetRuns(Guid comparisonId)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -667,7 +732,7 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
             RequestedStrategy: configuration.Strategy, Models: ModelAttribution.From(null), Diagnostic: diagnostic);
 
     /// <summary>Each Task's repetitions in order, rotating the Configuration order by one per repetition.</summary>
-    private static List<(TaskDefinition Task, int Repetition, Configuration Configuration)> Schedule(Comparison comparison)
+    internal static List<(TaskDefinition Task, int Repetition, Configuration Configuration)> Schedule(Comparison comparison)
     {
         var plan = new List<(TaskDefinition Task, int Repetition, Configuration Configuration)>(comparison.PlannedRunCount);
         foreach (var task in comparison.Tasks)
@@ -693,12 +758,21 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
     {
         try
         {
+            try
+            {
+                history.FinishArtifactDeletions(executor.DeleteRetainedEvidence);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Retain the deletion queue and expose pending cleanup without hiding unaffected Comparisons.
+            }
             foreach (var comparison in history.ReadStartedComparisons())
             {
                 var runs = history.ReadRuns(comparison.Id);
                 foreach (var run in runs)
                 {
                     if (run is not { Outcome: RunOutcome.Interrupted, AgentOutcome: null, Usage: null, RuntimeUsage: null, Timing: null }
+                        || run.Diagnostic == UnreadableRun
                         || executor.RecoverTelemetry(run.Id) is not { } recovered)
                     {
                         continue;
@@ -725,13 +799,20 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
                 }
                 var recorded = runs.Select(run => run.Sequence).ToHashSet();
                 var plan = Schedule(comparison);
+                var quarantined = history.ReadQuarantinedRunSlots(comparison.Id);
                 for (int sequence = 0; sequence < plan.Count; sequence++)
                 {
                     if (!recorded.Contains(sequence))
                     {
                         var (task, repetition, configuration) = plan[sequence];
-                        history.Add(NotStarted(comparison.Id, sequence, task, repetition, configuration, RunOutcome.Interrupted,
-                            "Not started: the app stopped before this Run. Start a fresh Comparison to run it."));
+                        bool unreadable = quarantined.TryGetValue(sequence, out var saved);
+                        var recovered = NotStarted(comparison.Id, sequence, task, repetition, configuration, RunOutcome.Interrupted,
+                            unreadable ? UnreadableRun : "Not started: the app stopped before this Run. Start a fresh Comparison to run it.");
+                        if (saved is not null && saved.Belongs(task.Id, configuration.Id, repetition))
+                        {
+                            recovered = recovered with { Id = Guid.ParseExact(saved.Id, "N") };
+                        }
+                        history.Add(recovered);
                     }
                 }
             }

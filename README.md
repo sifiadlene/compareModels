@@ -155,6 +155,23 @@ repetitions), not a number of model requests or a spend cap. The app
 shows the agent outcome separately from Evaluation and saves the diff and
 available usage locally; it does not apply the diff to the source checkout.
 
+Open **Local history** to revisit a saved Comparison after restarting the app.
+Use **Inspect Run** for the selected Run's checks, events, and diff preview.
+**Export evidence** asks for a folder and writes one new local ZIP containing
+`results.json`, `results.csv`, and any available patches and transcripts.
+Missing numbers are blank in CSV and `null` in JSON; usage completeness
+distinguishes unavailable and partial counts. Full retained patches are in the
+archive even when the preview was truncated. The app redacts the configured
+credential and flags changed patches, but prompts, diffs, and other execution
+output can still contain sensitive information. Review an export before sharing
+it. Nothing is uploaded automatically.
+
+**Delete local history** asks for confirmation before removing the selected
+Comparison and its owned evidence. It leaves source repositories, saved Tasks
+and Configurations, other Comparisons, and previously exported ZIPs alone.
+If a file cannot be removed, the app reports pending cleanup and retries on
+restart. Invalid history records are quarantined without hiding valid entries.
+
 For gated Windows coverage, set `COMPAREMODELS_WSL_TESTS=1` and run
 `IsolatedCopilotRun.Tests` and `MxcTaskNetwork.Tests`. The credential-free
 tests and the CLI feasibility fixture do not replace the live WinUI smoke.

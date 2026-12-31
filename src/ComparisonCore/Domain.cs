@@ -200,7 +200,7 @@ public sealed record ReportedUsage(
     public UsageCompleteness Completeness =>
         InputTokens is null && OutputTokens is null && CacheReadTokens is null
             && CacheWriteTokens is null && ReasoningTokens is null
-            && !(Attribution is { IsDefaultOrEmpty: false } entries && entries.Any(entry => entry.HasTokenCounts))
+            && !(Attribution is { IsDefaultOrEmpty: false } entries && entries.Any(entry => entry?.HasTokenCounts == true))
             ? UsageCompleteness.Unavailable
             : IsPartial || TotalTokens is null ? UsageCompleteness.Partial : UsageCompleteness.Complete;
 
@@ -330,6 +330,8 @@ public sealed class RunInfrastructureException(string message, CleanupStatus? cl
 
 public interface IRunExecutor
 {
+    void DeleteRetainedEvidence(Guid runId) { }
+
     // Every request starts an independent workspace and conversation at the declared snapshot.
     Task<ExecutionResult> ExecuteAsync(ExecutionRequest request, CancellationToken cancellationToken);
 

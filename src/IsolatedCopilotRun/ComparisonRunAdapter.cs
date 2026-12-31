@@ -18,6 +18,30 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
     public ExecutionResult? RecoverTelemetry(Guid runId) => SdkUsageEvidence.ReadComparisonJournal(
         new RunPaths(Path.Combine(RunPaths.RunsRoot, $"comparison-{runId:N}")).Evidence, preflight.ContainsCredential);
 
+    public void DeleteRetainedEvidence(Guid runId) => DeleteRetainedEvidence(RunPaths.RunsRoot, runId);
+
+    internal static void DeleteRetainedEvidence(string runsRoot, Guid runId)
+    {
+        var paths = new RunPaths(Path.Combine(runsRoot, $"comparison-{runId:N}"));
+        foreach (string directory in new[] { runsRoot, paths.Root, paths.Evidence })
+        {
+            FileAttributes attributes;
+            try
+            {
+                attributes = File.GetAttributes(directory);
+            }
+            catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return;
+            }
+            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+            {
+                throw new IOException("Local evidence deletion requires a regular Run directory.");
+            }
+        }
+        Directory.Delete(paths.Evidence, recursive: true);
+    }
+
     public async Task<ExecutionResult> ExecuteAsync(ExecutionRequest request, CancellationToken cancellationToken)
     {
         ExecutionResult? agent = null;
