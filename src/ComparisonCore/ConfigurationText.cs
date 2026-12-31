@@ -65,10 +65,14 @@ public static class ConfigurationText
         : string.Join("\n", configuration.McpServers.Select(server =>
             $"{server.Name}: {string.Join(", ", server.AllowedTools)} ({string.Join(' ', server.Command)})"));
 
-    /// <summary>The advanced SDK values the runtime adapter verifies, once each in control order; only these may be selected.</summary>
+    /// <summary>
+    /// The advanced SDK values whose every runtime row is Verified, once each in control order; only these may be selected.
+    /// Like <see cref="AdvancedSdkSettings.EnsureSupported(IEnumerable{ConfigurationControl})"/>, conflicting rows are not Verified.
+    /// </summary>
     public static IReadOnlyList<AdvancedSdkOption> AdvancedOptions(IEnumerable<ConfigurationControl> controls) =>
-        [.. controls.Where(control => control.Support == ControlSupport.Verified).Select(control => control.Option)
-            .OfType<AdvancedSdkOption>().Distinct().OrderBy(option => option.Control).ThenBy(option => option.Enabled)];
+        [.. controls.Where(control => control.Option is not null).GroupBy(control => control.Option!.Value)
+            .Where(group => group.All(control => control.Support == ControlSupport.Verified)).Select(group => group.Key)
+            .OrderBy(option => option.Control).ThenBy(option => option.Enabled)];
 
     public static string Describe(AdvancedSdkOption option) => option.Control switch
     {

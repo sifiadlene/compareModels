@@ -86,6 +86,10 @@ public sealed class ConfigurationTextTests
         Assert.Equal([new(AdvancedSdkControl.Memory, false), new AdvancedSdkOption(AdvancedSdkControl.ToolSearch, false)],
             ConfigurationText.AdvancedOptions(controls));
         Assert.Empty(ConfigurationText.AdvancedOptions([]));
+        // A value with any non-Verified row is never offered, matching EnsureSupported.
+        Assert.Empty(ConfigurationText.AdvancedOptions([
+            new("Skills: off", ControlSupport.Verified, "set", Option: new(AdvancedSdkControl.Skills, false)),
+            new("Skills: off (contradicted)", ControlSupport.Unverified, "no", Option: new(AdvancedSdkControl.Skills, false))]));
         Assert.Equal("Memory off", ConfigurationText.Describe(new AdvancedSdkOption(AdvancedSdkControl.Memory, false)));
         Assert.Equal("Agent delegation on", ConfigurationText.Describe(new AdvancedSdkOption(AdvancedSdkControl.AgentDelegation, true)));
     }

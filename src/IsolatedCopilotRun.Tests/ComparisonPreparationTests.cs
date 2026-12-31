@@ -506,13 +506,13 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
 
     private static readonly Dictionary<(AdvancedSdkControl, bool), ControlSupport> ExpectedAdvancedSupport = new()
     {
-        [(AdvancedSdkControl.Memory, false)] = ControlSupport.Verified,
+        [(AdvancedSdkControl.Memory, false)] = ControlSupport.Unverified,
         [(AdvancedSdkControl.Memory, true)] = ControlSupport.Unsupported,
-        [(AdvancedSdkControl.Skills, false)] = ControlSupport.Verified,
+        [(AdvancedSdkControl.Skills, false)] = ControlSupport.Unverified,
         [(AdvancedSdkControl.Skills, true)] = ControlSupport.Unsupported,
         [(AdvancedSdkControl.AgentDelegation, false)] = ControlSupport.Verified,
         [(AdvancedSdkControl.AgentDelegation, true)] = ControlSupport.Unsupported,
-        [(AdvancedSdkControl.Retrieval, false)] = ControlSupport.Verified,
+        [(AdvancedSdkControl.Retrieval, false)] = ControlSupport.Unverified,
         [(AdvancedSdkControl.Retrieval, true)] = ControlSupport.Unsupported,
         [(AdvancedSdkControl.ToolSearch, false)] = ControlSupport.Verified,
         [(AdvancedSdkControl.ToolSearch, true)] = ControlSupport.Unsupported,
@@ -587,12 +587,14 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
     [Fact]
     public void EffectiveConfiguration_CapturesVerifiedAdvancedRequestsAndRefusesOthersWithoutFallback()
     {
-        var requested = new AdvancedSdkSettings([new(AdvancedSdkControl.Memory, false), new(AdvancedSdkControl.Skills, false),
-            new(AdvancedSdkControl.AgentDelegation, false), new(AdvancedSdkControl.Retrieval, false), new(AdvancedSdkControl.ToolSearch, false)]);
+        var requested = new AdvancedSdkSettings([new(AdvancedSdkControl.AgentDelegation, false), new(AdvancedSdkControl.ToolSearch, false)]);
         var config = ComparisonPreflight.Effective(VerifiedModel[0] with { Advanced = requested });
         Assert.True(requested.HasSameInputs(config.Advanced));
         Assert.Contains(ComparisonPreflight.AmbientIsolation, config.Permissions);
         Assert.Contains(ComparisonPreflight.AmbientIsolation, ComparisonPreflight.Effective(VerifiedModel[0]).Permissions);
+        // The recorded line states every always-off session option, and claims nothing the runtime does not report back.
+        Assert.Contains("tool search", ComparisonPreflight.AmbientIsolation);
+        Assert.Contains("session telemetry requested off (unverified)", ComparisonPreflight.AmbientIsolation);
         Assert.Null(ComparisonPreflight.Effective(VerifiedModel[0]).Advanced);
         Assert.Null(ComparisonPreflight.Effective(VerifiedModel[0] with { Advanced = new(Options: []) }).Advanced);
 

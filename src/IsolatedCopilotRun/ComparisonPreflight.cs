@@ -107,7 +107,7 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
 
     /// <summary>Recorded in every effective Configuration: what each session turns off instead of inheriting.</summary>
     internal const string AmbientIsolation = "No host config discovery, custom instruction files, skills, hooks, memory, "
-        + "cross-session store or embedding retrieval; session telemetry off";
+        + "cross-session store, embedding retrieval or tool search requested; session telemetry requested off (unverified)";
 
     private static readonly string Pinned = $"Pinned SDK {SdkRuntimeGate.SdkVersion}, runtime {SdkRuntimeGate.RuntimeVersion}";
 
@@ -142,20 +142,23 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
             + "completes."),
         new("Remote MCP servers", ControlSupport.Unsupported, "Not available: no verified way to grant a remote endpoint its own "
             + "credential without exposing the agent's."),
-        Advanced(AdvancedSdkControl.Memory, false, ControlSupport.Verified, "every session sets memory off, the verified "
-            + $"initialized tool set has no memory tool, and {FreshState}, so nothing carries into another attempt."),
+        Advanced(AdvancedSdkControl.Memory, false, ControlSupport.Unverified, "every session requests memory off, the verified "
+            + $"initialized tool set has no memory tool, and {FreshState}, so nothing carries into another attempt; but no "
+            + "runtime readback or independent check confirms that memory context is suppressed."),
         Advanced(AdvancedSdkControl.Memory, true, ControlSupport.Unsupported, "no supported way to start memory empty or from a "
             + "fixed Task seed inside the Task workload; the SDK memory store callback is experimental."),
-        Advanced(AdvancedSdkControl.Skills, false, ControlSupport.Verified, "skills are off with no skill directories, and the "
-            + "verified initialized tool set has no skill tool."),
+        Advanced(AdvancedSdkControl.Skills, false, ControlSupport.Unverified, "every session requests skills off with no skill "
+            + "directories, and the verified initialized tool set has no skill tool; but no runtime readback or independent check "
+            + "confirms that skill context is suppressed."),
         Advanced(AdvancedSdkControl.Skills, true, ControlSupport.Unsupported, "no verified way to select skills explicitly inside "
             + "the Task workload."),
         Advanced(AdvancedSdkControl.AgentDelegation, false, ControlSupport.Verified, "only host-owned tools are visible, and preflight "
             + "and every Run verify the initialized tool set, so no sub-agent tool exists."),
         Advanced(AdvancedSdkControl.AgentDelegation, true, ControlSupport.Unsupported, "sub-agents would act outside the host-owned "
             + "tool verification."),
-        Advanced(AdvancedSdkControl.Retrieval, false, ControlSupport.Verified, "embedding retrieval is skipped and the cross-session "
-            + $"store is off, and {FreshState}."),
+        Advanced(AdvancedSdkControl.Retrieval, false, ControlSupport.Unverified, "every session requests embedding retrieval "
+            + $"skipped and the cross-session store off, and {FreshState}; but no runtime readback or independent check confirms "
+            + "that retrieved context is suppressed."),
         Advanced(AdvancedSdkControl.Retrieval, true, ControlSupport.Unsupported, "cross-session retrieval could carry content from "
             + "earlier attempts."),
         Advanced(AdvancedSdkControl.ToolSearch, false, ControlSupport.Verified, "tool search is off, and the verified initialized "
