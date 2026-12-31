@@ -731,27 +731,10 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
                 {
                     events?.Report(new(RunEventKind.Stage, "Release"));
                 }
-                InvalidOperationException? unreported = null;
-                foreach (var role in workloads.Prepend(executor).OfType<MxcExecutor>())
-                {
-                    try
-                    {
-                        role.Dispose();
-                    }
-                    catch (InvalidOperationException release)
-                    {
-                        // Every role is released; the run ledger keeps any unverified release. A release failure is
-                        // raised only when no earlier failure is already reported.
-                        RecordRelease(report, release.Message);
-                        if (!report.ContainsKey("failure"))
-                        {
-                            unreported ??= release;
-                        }
-                    }
-                }
+                var unreported = ReleaseRoles(workloads.Prepend(executor).OfType<MxcExecutor>(), report);
                 if (unreported is not null)
                 {
-                    throw unreported;
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(unreported);
                 }
             }
         }
@@ -797,6 +780,33 @@ public sealed partial class ComparisonPreflight : IComparisonPreflight
             ["tools"] = new JsonArray([.. bridge.Tools.Select(tool => (JsonNode)tool.ModelName)]),
             ["contract"] = bridge.Contract
         });
+    }
+
+    /// <summary>
+    /// Releases every role even when one fails; the run ledger keeps any unverified release. Returns the first release
+    /// failure to raise, or null when there was none or an earlier failure is already reported.
+    /// </summary>
+    internal static Exception? ReleaseRoles(IEnumerable<IDisposable> roles, JsonObject report)
+    {
+        Exception? unreported = null;
+        foreach (var role in roles)
+        {
+            try
+            {
+                role.Dispose();
+            }
+            catch (Exception release) when (IsInfrastructure(release))
+            {
+                // Role diagnostics carry flags only; other failures may name host paths, so only their type is kept.
+                RecordRelease(report, release is InvalidOperationException ? release.Message
+                    : $"Role release failed ({release.GetType().Name}).");
+                if (!report.ContainsKey("failure"))
+                {
+                    unreported ??= release;
+                }
+            }
+        }
+        return unreported;
     }
 
     /// <summary>Keeps a release diagnostic (role flags only, never a credential) in the session report; always true.</summary>

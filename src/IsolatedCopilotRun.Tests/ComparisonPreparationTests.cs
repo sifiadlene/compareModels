@@ -13,6 +13,45 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
     private static readonly ImmutableArray<ConfigurationDraft> VerifiedModel = [new("terra", new(ModelStrategyKind.Fixed, "gpt-6.1-terra"))];
 
     [Fact]
+    public void ReleasingRolesContinuesPastAnyCleanupFailureAndReportsTheFirstOnlyWhenNothingElseFailed()
+    {
+        var disposed = new List<string>();
+        IDisposable[] Roles() =>
+        [
+            new Role("executor", disposed, new IOException("ledger marker busy")),
+            new Role("mcp-notes", disposed, null),
+            new Role("mcp-other", disposed, new InvalidOperationException("Workload processes survived termination: 1"))
+        ];
+
+        var report = new JsonObject();
+        var first = ComparisonPreflight.ReleaseRoles(Roles(), report);
+
+        Assert.Equal(["executor", "mcp-notes", "mcp-other"], disposed);
+        Assert.IsType<IOException>(first);
+        Assert.Equal(["Role release failed (IOException).", "Workload processes survived termination: 1"],
+            report["release"]!.AsArray().Select(item => item!.GetValue<string>()));
+        Assert.DoesNotContain("ledger marker busy", report.ToJsonString());
+
+        disposed.Clear();
+        var failed = new JsonObject { ["failure"] = new JsonObject { ["stage"] = "McpSetup" } };
+        Assert.Null(ComparisonPreflight.ReleaseRoles(Roles(), failed));
+        Assert.Equal(3, disposed.Count);
+        Assert.Equal(2, failed["release"]!.AsArray().Count);
+    }
+
+    private sealed class Role(string name, List<string> disposed, Exception? failure) : IDisposable
+    {
+        public void Dispose()
+        {
+            disposed.Add(name);
+            if (failure is not null)
+            {
+                throw failure;
+            }
+        }
+    }
+
+    [Fact]
     public async Task GitSnapshotUsesCommittedObjectsRatherThanWorkingFilesOrExportRules()
     {
         using var fixture = new GitFixture();
