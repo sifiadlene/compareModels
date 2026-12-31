@@ -616,12 +616,13 @@ public sealed partial class MainWindow : Window
                 }
                 text.Append('\n').Append(run.Evaluation?.DescribeChecks() ?? "Evaluation: Not available.\nCorrectness: Not available.");
                 text.Append('\n').Append(RunTelemetryPresentation.Describe(run));
-                diffs.Append($"=== {RunLabel(comparison, run)} ===\n").Append(workflow.GetArtifacts(run.Id).CodePatch switch
+                var artifacts = workflow.GetArtifacts(run.Id);
+                diffs.Append($"=== {RunLabel(comparison, run)} ===\n").Append(artifacts.CodePatch switch
                 {
                     null => "Not available.",
                     "" => "No code changes.",
                     string patch => patch
-                }).Append(workflow.GetArtifacts(run.Id).Transcript is { } transcript ? $"\n--- Agent response ---\n{transcript}" : "")
+                }).Append(artifacts.Transcript is { } transcript ? $"\n--- Agent response ---\n{transcript}" : "")
                 .Append("\n\n");
             }
             if (runs.Length == 0)

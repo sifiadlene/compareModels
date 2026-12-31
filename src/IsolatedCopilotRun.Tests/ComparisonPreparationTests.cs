@@ -633,7 +633,8 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
             }
             output.WriteLine($"Outcome {run.Outcome}; evaluation {run.Evaluation?.Status}; diagnostic {run.Diagnostic}");
             Assert.Equal(RunOutcome.Finished, run.Outcome);
-            // The runtime's request for the denied tool was refused and recorded, and the tool never reached the executor.
+            // The denied tool was refused and recorded, and never reached the executor. Both the SDK permission callback and the
+            // executor-side dispatch check report this event; the callback itself is covered offline in HostControlsTests.
             Assert.Contains(events, item => item.Name == "bash" && item.Kind == RunEventKind.PermissionDenied);
             Assert.DoesNotContain(events, item => item.Name == "bash" && item.Kind is RunEventKind.ToolStarted or RunEventKind.ToolCompleted);
             Assert.Contains(events, item => item.Name == "edit" && item.Kind == RunEventKind.ToolCompleted);
