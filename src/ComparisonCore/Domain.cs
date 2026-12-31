@@ -16,7 +16,8 @@ public sealed record Configuration(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReasoningEffort = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] TaskNetworkMode TaskNetwork = TaskNetworkMode.Blocked,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool WebTools = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<McpServerSettings> McpServers = default)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<McpServerSettings> McpServers = default,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AdvancedSdkSettings? Advanced = null)
 {
     [JsonIgnore]
     public bool CanEdit => !Tools.IsDefault && Tools.Any(tool => tool is "bash" or "create" or "edit"
@@ -41,7 +42,8 @@ public sealed record McpServerSettings(string Name, ImmutableArray<string> Comma
 public enum ControlSupport { Verified, Experimental, Unverified, Unsupported }
 
 /// <summary>A Configuration option and its support; <paramref name="Tool"/> identifies a tool control, Name is display text.</summary>
-public sealed record ConfigurationControl(string Name, ControlSupport Support, string Note, string? Tool = null);
+public sealed record ConfigurationControl(string Name, ControlSupport Support, string Note, string? Tool = null,
+    AdvancedSdkOption? Option = null);
 
 /// <summary>A warning shown with the Run review before launch.</summary>
 public sealed record LaunchWarning(string ConfigurationId, string Message);
@@ -115,9 +117,10 @@ public sealed record ConfigurationDraft(string Name, ModelStrategy Strategy,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReasoningEffort = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] TaskNetworkMode TaskNetwork = TaskNetworkMode.Blocked,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool WebTools = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<McpServerSettings> McpServers = default)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<McpServerSettings> McpServers = default,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AdvancedSdkSettings? Advanced = null)
 {
-    public IEnumerable<string?> SettingsText() => new[] { Name, Strategy.ModelId, ReasoningEffort }
+    public IEnumerable<string?> SettingsText() => new[] { Name, Strategy.ModelId, ReasoningEffort, Advanced?.Instructions }
         .Concat(AvailableTools.IsDefault ? [] : AvailableTools)
         .Concat(DeniedTools.IsDefault ? [] : DeniedTools)
         .Concat(McpServers.IsDefault ? [] : McpServers.OfType<McpServerSettings>().SelectMany(server => new[] { server.Name, server.Contract }

@@ -70,6 +70,40 @@ public sealed class ConfigurationTextTests
     }
 
     [Fact]
+    public void AdvancedOptions_OfferOnlyVerifiedValuesOnceInControlOrder()
+    {
+        ImmutableArray<ConfigurationControl> controls =
+        [
+            new("Tool search: off", ControlSupport.Verified, "set", Option: new(AdvancedSdkControl.ToolSearch, false)),
+            new("Memory: on", ControlSupport.Unsupported, "no", Option: new(AdvancedSdkControl.Memory, true)),
+            new("Memory: off", ControlSupport.Verified, "set", Option: new(AdvancedSdkControl.Memory, false)),
+            new("Memory: off again", ControlSupport.Verified, "set", Option: new(AdvancedSdkControl.Memory, false)),
+            new("Citations: on", ControlSupport.Experimental, "sdk", Option: new(AdvancedSdkControl.Citations, true)),
+            new(AdvancedSdkSettings.InstructionsControl, ControlSupport.Verified, "admitted"),
+            new("Tool: view", ControlSupport.Verified, "host", "view")
+        ];
+
+        Assert.Equal([new(AdvancedSdkControl.Memory, false), new AdvancedSdkOption(AdvancedSdkControl.ToolSearch, false)],
+            ConfigurationText.AdvancedOptions(controls));
+        Assert.Empty(ConfigurationText.AdvancedOptions([]));
+        Assert.Equal("Memory off", ConfigurationText.Describe(new AdvancedSdkOption(AdvancedSdkControl.Memory, false)));
+        Assert.Equal("Agent delegation on", ConfigurationText.Describe(new AdvancedSdkOption(AdvancedSdkControl.AgentDelegation, true)));
+    }
+
+    [Fact]
+    public void Advanced_SummarizesExplicitRequestsWithoutInstructionText()
+    {
+        var plain = new Configuration("a", new(ModelStrategyKind.Fixed, "m"), ["view"], [], []);
+        Assert.Equal("None requested", ConfigurationText.Advanced(plain));
+        Assert.Equal("None requested", ConfigurationText.Advanced(plain with { Advanced = new() }));
+        var requested = plain with
+        {
+            Advanced = new([new(AdvancedSdkControl.ToolSearch, false), new(AdvancedSdkControl.Memory, false)], "Private text")
+        };
+        Assert.Equal("Memory off, Tool search off, selected instructions (12 characters)", ConfigurationText.Advanced(requested));
+    }
+
+    [Fact]
     public void Describe_SummarizesNetworkWebAndMcpSettings()
     {
         var plain = new Configuration("a", new(ModelStrategyKind.Fixed, "m"), ["view"], [], []);

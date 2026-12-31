@@ -81,6 +81,30 @@ public sealed class RunEvidenceExportTests : IDisposable
     }
 
     [Fact]
+    public void ExportKeepsTheExplicitAdvancedRequestsOfEachConfiguration()
+    {
+        using var workflow = Open();
+        var comparison = workflow.CreateComparison([new("task", "commit", "prompt", "environment",
+                TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), ImmutableArray<AcceptanceCheck>.Empty)],
+            [new("plain", new(ModelStrategyKind.Fixed, "model"), [], [], []),
+             new("explicit", new(ModelStrategyKind.Fixed, "model"), [], [], [],
+                 Advanced: new([new(AdvancedSdkControl.Memory, false), new(AdvancedSdkControl.ToolSearch, false)]))], 1);
+        string destination = Path.Combine(_root, "advanced.zip");
+        workflow.ExportRunEvidence(comparison.Id, destination, []);
+
+        using var archive = ZipFile.OpenRead(destination);
+        using var json = ReadResults(archive);
+        var configurations = json.RootElement.GetProperty("comparison").GetProperty("configurations");
+        Assert.False(configurations[0].TryGetProperty("advanced", out _));
+        var options = configurations[1].GetProperty("advanced").GetProperty("options");
+        Assert.Equal([(nameof(AdvancedSdkControl.Memory), false), (nameof(AdvancedSdkControl.ToolSearch), false)],
+            options.EnumerateArray().Select(option => (Control(option), option.GetProperty("enabled").GetBoolean())));
+
+        static string Control(JsonElement option) => option.GetProperty("control") is { ValueKind: JsonValueKind.String } text
+            ? text.GetString()! : ((AdvancedSdkControl)option.GetProperty("control").GetInt32()).ToString();
+    }
+
+    [Fact]
     public async Task InUseComparisonDoesNotPublishAnExport()
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

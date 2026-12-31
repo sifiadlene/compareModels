@@ -64,4 +64,24 @@ public static class ConfigurationText
     public static string Mcp(Configuration configuration) => configuration.McpServers.IsDefaultOrEmpty ? "None"
         : string.Join("\n", configuration.McpServers.Select(server =>
             $"{server.Name}: {string.Join(", ", server.AllowedTools)} ({string.Join(' ', server.Command)})"));
+
+    /// <summary>The advanced SDK values the runtime adapter verifies, once each in control order; only these may be selected.</summary>
+    public static IReadOnlyList<AdvancedSdkOption> AdvancedOptions(IEnumerable<ConfigurationControl> controls) =>
+        [.. controls.Where(control => control.Support == ControlSupport.Verified).Select(control => control.Option)
+            .OfType<AdvancedSdkOption>().Distinct().OrderBy(option => option.Control).ThenBy(option => option.Enabled)];
+
+    public static string Describe(AdvancedSdkOption option) => option.Control switch
+    {
+        AdvancedSdkControl.AgentDelegation => "Agent delegation",
+        AdvancedSdkControl.ToolSearch => "Tool search",
+        AdvancedSdkControl.ContextManagement => "Context management",
+        AdvancedSdkControl.FileTracking => "File tracking",
+        var control => control.ToString()
+    } + (option.Enabled ? " on" : " off");
+
+    /// <summary>The explicit advanced requests; instruction text is summarized by length, never shown.</summary>
+    public static string Advanced(Configuration configuration) => configuration.Advanced is not { IsEmpty: false } advanced
+        ? "None requested"
+        : string.Join(", ", (advanced.Options.IsDefault ? [] : advanced.Options).OrderBy(option => option.Control).Select(Describe)
+            .Concat(advanced.Instructions is { } text ? [$"selected instructions ({text.Length} characters)"] : []));
 }

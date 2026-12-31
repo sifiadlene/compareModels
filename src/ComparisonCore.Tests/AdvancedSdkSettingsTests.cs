@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.Json;
 using Xunit;
 
@@ -58,35 +59,25 @@ public sealed class AdvancedSdkSettingsTests
     }
 
     [Fact]
-    public void CredentialInSelectedInstructionsIsRefusedWithoutEchoingTheInput()
-    {
-        const string credential = "synthetic-registered-secret";
-        var settings = new AdvancedSdkSettings(Instructions: $"Prefer concise answers.\n{credential}");
-        var failure = Assert.Throws<UnsafeDraftException>(() =>
-        {
-            settings.Validate(text => text.Contains(credential, StringComparison.Ordinal));
-        });
-        Assert.DoesNotContain(credential, failure.Message);
-        Assert.DoesNotContain(credential, settings.ToString());
-    }
-
-    [Fact]
     public void ExplicitInstructionTextIsBoundedButDoesNotNormalizeNewlines()
     {
         foreach (var invalid in new[] { "", " \r\n\t", "first\0second", new string('a', 8193) })
         {
             Assert.Throws<ArgumentException>(() =>
             {
-                new AdvancedSdkSettings(Instructions: invalid).Validate(_ => false);
+                new AdvancedSdkSettings(Instructions: invalid).Validate();
             });
         }
 
         const string text = "first\r\n\tsecond\n";
         var selected = new AdvancedSdkSettings(Instructions: text);
-        selected.Validate(_ => false);
+        selected.Validate();
         Assert.Equal(text, selected.Instructions);
-        new AdvancedSdkSettings(Instructions: new string('a', 8192)).Validate(_ => false);
-        new AdvancedSdkSettings().Validate(_ => throw new InvalidOperationException("No context supplied."));
+        // Record printing (logs, diagnostics, a nested Configuration) never shows the selected text.
+        Assert.DoesNotContain("second", selected.ToString());
+        Assert.DoesNotContain("second", new Configuration("c", new(ModelStrategyKind.Fixed, "m"), [], [], [], Advanced: selected).ToString());
+        new AdvancedSdkSettings(Instructions: new string('a', 8192)).Validate();
+        new AdvancedSdkSettings().Validate();
     }
 
     [Fact]
@@ -106,7 +97,6 @@ public sealed class AdvancedSdkSettingsTests
     {
         var requested = new AdvancedSdkSettings(
             [new(AdvancedSdkControl.ToolSearch, false), new(AdvancedSdkControl.FileTracking, true)], "Use clear names.\n");
-        requested.Validate(_ => false);
         var restored = JsonSerializer.Deserialize<AdvancedSdkSettings>(JsonSerializer.Serialize(requested))!;
 
         Assert.True(requested.HasSameInputs(restored));
@@ -117,57 +107,56 @@ public sealed class AdvancedSdkSettingsTests
         Assert.False(requested.HasSameInputs(null));
         Assert.True(new AdvancedSdkSettings(Options: []).HasSameInputs(null));
         Assert.True(new AdvancedSdkSettings().HasSameInputs(new AdvancedSdkSettings(Options: [])));
-    }
-
-    [Fact]
-    public void UnscreenedOrSecretInstructionsCannotBeSerialized()
-    {
-        const string credential = "synthetic-registered-secret";
-        var unscreened = new AdvancedSdkSettings(Instructions: $"Be brief. {credential}");
-        AssertNotWritten(unscreened, credential);
-
-        Assert.Throws<UnsafeDraftException>(() => unscreened.Validate(text => text.Contains(credential, StringComparison.Ordinal)));
-        AssertNotWritten(unscreened, credential);
-
-        var screened = new AdvancedSdkSettings(Instructions: "Be brief.");
-        screened.Validate(_ => false);
-        AssertNotWritten(screened with { Instructions = $"Be brief. {credential}" }, credential);
-        AssertNotWritten(new { Nested = screened with { Instructions = credential } }, credential);
-        Assert.Contains("Be brief.", JsonSerializer.Serialize(screened));
-    }
-
-    [Fact]
-    public void RestoredInstructionsMustBeScreenedAgainBeforeTheyAreWrittenAgain()
-    {
-        var screened = new AdvancedSdkSettings(Instructions: "Be brief.");
-        screened.Validate(_ => false);
-        var restored = JsonSerializer.Deserialize<AdvancedSdkSettings>(JsonSerializer.Serialize(screened))!;
-
-        Assert.Equal(screened, restored);
-        Assert.Throws<UnsafeDraftException>(() => JsonSerializer.Serialize(restored));
-        restored.Validate(_ => false);
-        Assert.Equal(JsonSerializer.Serialize(screened), JsonSerializer.Serialize(restored));
-    }
-
-    [Fact]
-    public void SettingsWithoutInstructionsSerializeWithoutScreening()
-    {
-        var options = new AdvancedSdkSettings(Options: [new(AdvancedSdkControl.Citations, true)]);
-        var restored = JsonSerializer.Deserialize<AdvancedSdkSettings>(JsonSerializer.Serialize(options))!;
-        Assert.True(options.HasSameInputs(restored));
         Assert.Equal("{}", JsonSerializer.Serialize(new AdvancedSdkSettings()));
+        Assert.True(new AdvancedSdkSettings().IsEmpty);
+        Assert.True(new AdvancedSdkSettings(Options: []).IsEmpty);
+        Assert.False(requested.IsEmpty);
+        Assert.False(new AdvancedSdkSettings(Instructions: "x").IsEmpty);
     }
 
-    [Theory]
-    [InlineData("""{"Unknown":true}""")]
-    [InlineData("""{"Instructions":1}""")]
-    [InlineData("""[]""")]
-    public void MalformedPersistedSettingsAreRefused(string json) =>
-        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<AdvancedSdkSettings>(json));
-
-    private static void AssertNotWritten<T>(T value, string credential)
+    [Fact]
+    public void RuntimeControlsDecideEachRequestedValueAndMissingRowsAreUnverified()
     {
-        var failure = Assert.Throws<UnsafeDraftException>(() => JsonSerializer.Serialize(value));
-        Assert.DoesNotContain(credential, failure.Message);
+        ImmutableArray<ConfigurationControl> controls =
+        [
+            new("Memory: off", ControlSupport.Verified, "Set off.", Option: new(AdvancedSdkControl.Memory, false)),
+            new("Memory: on", ControlSupport.Unsupported, "Not offered.", Option: new(AdvancedSdkControl.Memory, true)),
+            new("Citations: on", ControlSupport.Experimental, "SDK experimental.", Option: new(AdvancedSdkControl.Citations, true)),
+            new("Tool: view", ControlSupport.Verified, "Host-owned.", "view")
+        ];
+
+        new AdvancedSdkSettings([new(AdvancedSdkControl.Memory, false)]).EnsureSupported(controls);
+        new AdvancedSdkSettings().EnsureSupported([]);
+        foreach (var (option, support) in new (AdvancedSdkOption, ControlSupport)[]
+        {
+            (new(AdvancedSdkControl.Memory, true), ControlSupport.Unsupported),
+            (new(AdvancedSdkControl.Citations, true), ControlSupport.Experimental),
+            (new(AdvancedSdkControl.Skills, false), ControlSupport.Unverified)
+        })
+        {
+            var failure = Assert.Throws<ComparisonBlockedException>(() => new AdvancedSdkSettings([option]).EnsureSupported(controls));
+            Assert.Contains(support.ToString(), failure.Message);
+            Assert.Contains("No fallback", failure.Message);
+        }
+
+        var instructions = new AdvancedSdkSettings(Instructions: "Be brief.");
+        Assert.Throws<ComparisonBlockedException>(() => instructions.EnsureSupported(controls));
+        instructions.EnsureSupported([.. controls,
+            new(AdvancedSdkSettings.InstructionsControl, ControlSupport.Verified, "Admitted.")]);
+        Assert.Throws<ComparisonBlockedException>(() => instructions.EnsureSupported([.. controls,
+            new(AdvancedSdkSettings.InstructionsControl, ControlSupport.Experimental, "Not verified.")]));
+    }
+
+    [Fact]
+    public void ConflictingRuntimeRowsForOneValueAreTreatedAsUnverified()
+    {
+        var option = new AdvancedSdkOption(AdvancedSdkControl.Memory, false);
+        ImmutableArray<ConfigurationControl> conflicting =
+        [
+            new("Memory: off", ControlSupport.Verified, "Set off.", Option: option),
+            new("Memory: off (again)", ControlSupport.Unsupported, "Contradiction.", Option: option)
+        ];
+        Assert.Contains("Unverified", Assert.Throws<ComparisonBlockedException>(() =>
+            new AdvancedSdkSettings([option]).EnsureSupported(conflicting)).Message);
     }
 }

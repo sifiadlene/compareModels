@@ -27,6 +27,24 @@ public sealed class ComparisonSummaryTests : IDisposable
     }
 
     [Fact]
+    public void ConfigurationLinesShowAdvancedRequestsOnlyWhenSelected()
+    {
+        using var workflow = new ComparisonWorkflow(_history, new Executor(_ => throw new InvalidOperationException()),
+            new Evaluator());
+        var comparison = workflow.CreateComparison([NewTask("alpha")],
+            [Config("plain", ["view"]), Config("explicit", ["view"]) with
+            {
+                Advanced = new([new(AdvancedSdkControl.Memory, false)], "Private instruction text")
+            }], repetitions: 1);
+
+        string summary = Summarize(workflow, comparison);
+
+        Assert.DoesNotContain("advanced SDK controls", summary.Split('\n').Single(line => line.StartsWith("Configuration plain:")));
+        Assert.Contains("advanced SDK controls Memory off, selected instructions (24 characters)", summary);
+        Assert.DoesNotContain("Private instruction text", summary);
+    }
+
+    [Fact]
     public async Task MixedRunsUseOnlyKnownVerdictsAndKeepAllTerminalOutcomesVisible()
     {
         int attempt = 0;
