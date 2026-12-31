@@ -102,6 +102,8 @@ public sealed class McpBridgeTests : IDisposable
         { "completed", 0, """{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"read_note"}]}}""", "malformed" },
         { "completed", 0, Listing(WriteNote), "does not offer allowlisted tool 'read_note'" },
         { "completed", 0, Listing(ReadNote, ReadNote), "duplicate" },
+        { "completed", 0, Listing(ReadNote.Replace("\"read_note\"", "\"" + Escaped(Canary) + "\""),
+            ReadNote.Replace("\"read_note\"", "\"" + Escaped(Canary) + "\"")), "registered secret" },
         { "completed", 0, Listing(ReadNote.Replace("\"type\":\"string\",\"title\"", "\"type\":\"array\",\"title\"")), "unsupported input schema" },
         { "completed", 0, Listing(ReadNote.Replace("\"title\":\"Key\",", "\"$ref\":\"#/x\",")), "unsupported input schema" },
         { "completed", 0, Listing(ReadNote.Replace("\"type\":\"object\",\"title\"", "\"type\":\"string\",\"title\"")), "unsupported input schema" },

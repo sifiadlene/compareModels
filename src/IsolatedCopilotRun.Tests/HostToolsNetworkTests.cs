@@ -328,6 +328,7 @@ public sealed class HostToolsNetworkTests(ITestOutputHelper output)
                 (server with { Command = ["python3", McpFixture.Path, "--malformed"] }, "returned a malformed reply"),
                 (server with { Command = ["python3", McpFixture.Path, "--crash"] }, "closed before responding"),
                 (server with { Command = ["python3", McpFixture.Path, "--huge"] }, "produced more output"),
+                (server with { Command = ["python3", McpFixture.Path, "--paged-v1"] }, "returned a malformed reply"),
                 (server with { Command = ["/nonexistent/mcp-server"] }, "its command was not found"),
                 (server with { AllowedTools = ["delete_everything"] }, "does not offer allowlisted tool 'delete_everything'"),
                 (server with { Contract = new string('0', 64) }, "changed since it was admitted")

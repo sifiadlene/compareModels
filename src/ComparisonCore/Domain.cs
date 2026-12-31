@@ -120,7 +120,7 @@ public sealed record ConfigurationDraft(string Name, ModelStrategy Strategy,
     public IEnumerable<string?> SettingsText() => new[] { Name, Strategy.ModelId, ReasoningEffort }
         .Concat(AvailableTools.IsDefault ? [] : AvailableTools)
         .Concat(DeniedTools.IsDefault ? [] : DeniedTools)
-        .Concat(McpServers.IsDefault ? [] : McpServers.SelectMany(server => new[] { server.Name, server.Contract }
+        .Concat(McpServers.IsDefault ? [] : McpServers.OfType<McpServerSettings>().SelectMany(server => new[] { server.Name, server.Contract }
             .Concat(server.Command.IsDefault ? [] : server.Command)
             .Concat(server.AllowedTools.IsDefault ? [] : server.AllowedTools)));
 }

@@ -65,7 +65,7 @@ public sealed partial class McpBridge(McpServerSettings server, ExecutorToolRunn
                     if "id" in message:
                         send({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32601, "message": "not supported"}})
                     continue
-                if message.get("id") != expected:
+                if message.get("id") != expected or message.get("jsonrpc") != "2.0":
                     sys.exit(3)
                 return message, line
         def pages(result):
@@ -192,6 +192,10 @@ public sealed partial class McpBridge(McpServerSettings server, ExecutorToolRunn
             if (entry is not JsonObject tool || !TryString(tool["name"], out string? name) || tool["inputSchema"] is null)
             {
                 return "returned a malformed reply";
+            }
+            if (evidence.ContainsSecret(name!))
+            {
+                return "returned a registered secret";
             }
             if (!byName.TryAdd(name!, tool))
             {

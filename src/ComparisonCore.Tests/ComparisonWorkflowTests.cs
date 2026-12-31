@@ -1913,6 +1913,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
             ReadOnly() with { McpServers = [Notes with { Command = [] }] },
             ReadOnly() with { McpServers = [Notes with { Command = [""] }] },
             ReadOnly() with { McpServers = [Notes with { Command = [null!, "tools/notes.py"] }] },
+            ReadOnly() with { McpServers = [null!] },
             ReadOnly() with { McpServers = [Notes with { Command = ["python3", "a\0b"] }] },
             ReadOnly() with { McpServers = [Notes with { Command = ["python3", "a\nb"] }] },
             ReadOnly() with { McpServers = [Notes with { Command = [.. Enumerable.Repeat("x", 17)] }] },

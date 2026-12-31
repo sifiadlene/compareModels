@@ -114,7 +114,7 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
         var servers = draft.McpServers.IsDefault ? [] : draft.McpServers;
         static bool Identifier(string? value, int length, bool tool) => value is { Length: > 0 } && value.Length <= length
             && value.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || tool && (char.IsAsciiLetterUpper(c) || c is '_' or '-'));
-        if (servers.Length > MaxMcpServers
+        if (servers.Length > MaxMcpServers || servers.Any(server => server is null)
             || servers.Select(server => server.Name).Distinct(StringComparer.Ordinal).Count() != servers.Length
             || servers.Any(server => !Identifier(server.Name, 16, tool: false)
                 || server.Command.IsDefaultOrEmpty || server.Command.Length > 16 || string.IsNullOrEmpty(server.Command[0])
