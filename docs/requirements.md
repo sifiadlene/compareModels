@@ -9,7 +9,9 @@ ms.date: 2026-11-11
 The requirements below were approved through the design interview, including
 the replacement of WPF with WinUI 3. A controlled Windows feasibility slice is
 implemented for [issue #2](https://github.com/sifiadlene/compareModels/issues/2).
-The full comparison application and Copilot integration are not implemented.
+The desktop app now supports a bounded guarded Copilot Enterprise Comparison
+workflow. These are product requirements, not a feature inventory; see the
+[project overview](project-overview.md) for what is implemented.
 
 Canonical terms are defined in the [glossary](../GLOSSARY.md).
 

@@ -7,16 +7,16 @@ coding-agent configurations on reproducible repository-editing tasks. The
 approved version-one product scope is described in
 [requirements.md](requirements.md).
 
-**The repository is not the finished application.** It contains a fake-driven
-Comparison core and controlled experiments for Windows/WSL container behavior,
-Copilot SDK connectivity, Linux workload privilege dropping, and a bounded
-isolated Copilot coding Run with protected Evaluation. The core schedules and
-persists repeated Runs. A separate one-Run WinUI app checks pinned inputs,
-runs a protected baseline, and uses the guarded Enterprise profile from
-[#70](https://github.com/sifiadlene/compareModels/issues/70). One separately
-approved WinUI smoke passed protected Evaluation and reopened the same saved
-result after cleanup. The controlled proofs do not establish that arbitrary
-untrusted coding work is safely isolated.
+**The desktop app implements a bounded Comparison workflow.** It prepares
+saved Tasks and Configurations, checks protected baselines and fixed-model
+admission under the guarded Enterprise profile from
+[#70](https://github.com/sifiadlene/compareModels/issues/70), then schedules
+repeated Runs after approval. It retains results in local history and supports
+rerun, export, and deletion. The repository also contains separate feasibility
+experiments. An approved one-Run desktop smoke passed protected Evaluation and
+reopened the saved result after cleanup; this and the later Run-control smoke
+documented in the [specification](spec.md#run-control-and-recovery) do not
+establish that arbitrary untrusted coding work is safely isolated.
 
 Canonical product vocabulary is in the root [glossary](../GLOSSARY.md).
 
@@ -26,7 +26,7 @@ Canonical product vocabulary is in the root [glossary](../GLOSSARY.md).
 | --- | --- |
 | `src/ComparisonCore` | Platform-neutral public workflow for declaring a Comparison, scheduling Runs through injected adapters, and inspecting retained outcomes and artifacts. SQLite stores snapshots and results; reopening the history marks unfinished Runs interrupted without retrying them. |
 | `src/ComparisonCore.Tests` | Tests the public workflow with controlled adapters and temporary SQLite and artifact storage. No live SDK, WSL, or WinUI dependency. |
-| `src/CompareModels.WinUI` | One-Run setup and local history. Preflight verifies a pinned Git commit, a protected Python check, and the fixed Enterprise strategy without submitting a prompt. |
+| `src/CompareModels.WinUI` | Task and Configuration setup, no-inference preflight and approval, repeated Runs, progress and cancellation, local history, and evidence export. |
 | `src/WslContainerFeasibility.WinUI` | WinUI 3 desktop interface for checking WSL container prerequisites, running the controlled fixture, viewing progress and JSON evidence location, cancelling, and waiting for cleanup when closing. |
 | `src/WslContainerFeasibility.Core` | Shared Windows-targeted implementation. `WslFixtureRunner` checks the container setup and synthetic boundaries; `WslPortForwardingRunner` probes Windows forwarding. `WslProtectedEvaluationRunner` separately evaluates fixed synthetic changes with a protected check and retains local evidence. |
 | `src/WslContainerFeasibility` | Console feasibility harness. The default path runs additional boundary and cleanup checks. `--fixture` runs the UI fixture, `--port-forwarding` runs the forwarding probe, and `--protected-evaluation` runs one fixed Evaluation sample. |
@@ -35,10 +35,11 @@ Canonical product vocabulary is in the root [glossary](../GLOSSARY.md).
 | `src/CopilotHeadlessFeasibility.Tests` | Tests the headless server connection-token behavior and the SDK/tool initialization experiment. The live test requires a separately supplied, verified CLI binary and is not part of the WSL test suite. |
 | `src/IsolatedCopilotRun` | SDK 2 console harness for the bounded `slugify` Run and shared WSLc primitives for WinUI preflight, guarded execution, candidate capture, and protected Evaluation. The desktop does not launch the console fixture or use it as an execution fallback. |
 | `src/IsolatedCopilotRun.Tests` | Focused SDK 2 permission, host-tool, MCP, evidence, and missing-telemetry checks; opt-in MXC WSLc integration coverage exercises executor network and credential isolation, the agent's proxy scope, and protected Evaluation. |
+| `src/MxcTaskNetwork` and `.Tests` | WSLc network policies and the app-owned proxy, with offline policy checks and opt-in workload tests. The proxy does not make allowlisted Task networking available in the desktop app. |
 | `src/NonRootSpike` | Test-only Debian image recipe and Linux probes for workload privilege dropping. It is exercised by a WSL integration test using an externally built image. The test image intentionally contains unsafe privilege-escalation controls; it is not a Task image or production base image. |
 
-The Copilot SDK experiment and the WSL interface are independent prototypes;
-the interface does not launch Copilot or submit coding work to a model.
+The historical headless SDK experiment and the native WSL feasibility
+interface are independent prototypes; neither submits coding work to a model.
 
 ## Architecture
 
@@ -169,7 +170,9 @@ limited to its stated configuration; an unverified check is not a pass.
 | Desktop UI | WinUI 3 and Windows App SDK | `Microsoft.WindowsAppSDK` `1.8.260921001`; Windows SDK package `10.0.26100.80`; self-contained `win-x64` app. |
 | Linux container API | MXC WSLc (`Microsoft.Mxc.Sdk`) for the isolated Run; native `Microsoft.WSL.Containers` only in the historical feasibility projects | `Microsoft.Mxc.Sdk` `1.3.0` (ADR 0003). The feasibility projects use NuGet package `Microsoft.WSL.Containers` `3.0.5` and require WSL container runtime `3.0.5` or later. Neither is a Docker Desktop dependency. |
 | Fixture image | Alpine Linux | Image reference is pinned to manifest digest `sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f`. |
-| Copilot integration experiment | `GitHub.Copilot.SDK` and headless Copilot CLI | SDK package `1.0.34`; the experiment/test evidence targets CLI `1.0.112` and protocol `3`. This is not yet a production integration. |
+| Protected Copilot Runs | `Microsoft.Copilot.SDK` and standalone runtime | SDK `2.0.16`, runtime `1.0.129`, protocol `4`. |
+| Historical headless experiment | `GitHub.Copilot.SDK` and headless Copilot CLI | SDK `1.0.34`, CLI `1.0.112`, protocol `3`. |
+| Comparison history | SQLite and local artifacts | `Microsoft.Data.Sqlite` `10.0.16`; explicit ZIP export with JSON, CSV, and available patches and transcripts. |
 | Test framework | xUnit and Microsoft Test SDK | xUnit `2.9.3`; `Microsoft.NET.Test.Sdk` `17.14.1`; Visual Studio runner `3.1.5`. |
 | Privilege-drop image experiment | Dockerfile, Debian, Linux utilities | Digest-pinned Debian Bookworm base; an externally built image is consumed by the WSL integration test. The recipe is test-only. |
 | Evidence format | JSON files on the local machine | WSL runner evidence is stored under `%LOCALAPPDATA%\compareModels\Feasibility\Evidence`. Session storage is cleaned after the runner has confirmed session termination. |
@@ -186,6 +189,10 @@ limited to its stated configuration; an unverified check is not a pass.
 │   ├── spec.md
 │   └── research/ and agents/
 └── src/
+    ├── CompareModels.WinUI/
+    ├── ComparisonCore/ and ComparisonCore.Tests/
+    ├── IsolatedCopilotRun/ and IsolatedCopilotRun.Tests/
+    ├── MxcTaskNetwork/ and MxcTaskNetwork.Tests/
     ├── WslContainerFeasibility.Core/
     ├── WslContainerFeasibility.WinUI/
     ├── WslContainerFeasibility/
@@ -204,7 +211,9 @@ appropriate, and cleanup errors.
 
 ## Build and verification
 
-Build the WinUI interface from a Windows-local checkout:
+See the [desktop Run instructions](../README.md#winui-comparison) for the
+Comparison app. Its workflow tests use controlled adapters, not live inference.
+Build the separate native WSL feasibility interface from a Windows-local checkout:
 
 ```powershell
 dotnet build src/WslContainerFeasibility.WinUI/WslContainerFeasibility.WinUI.csproj
@@ -229,12 +238,12 @@ should not be interpreted as proof that the full product is ready.
 
 ## Product scope still to build
 
-The isolated Run is a bounded proof, not the general Comparison workflow.
-The approved requirements still call for arbitrary repository preparation,
-reusable Configurations, repeated Runs, product-level Correctness and usage
-reporting, local history, and explicit exports. General crash recovery and
-comparison persistence remain open engineering work. The console proof does
-not add these features to the WinUI interface.
+The desktop workflow is limited to app-owned Linux image recipes, protected
+Python checks, and eligible fixed models. The official sign-in flow, Auto and
+Fusion Runs, enforced CPU and memory limits, non-blocked Task networking,
+remote MCP, and Estimated cost are not available in this slice. Local recovery
+marks unfinished Runs interrupted and checks recorded app-owned roles; it does
+not resume work or guarantee cleanup when ownership cannot be verified.
 
 Continue to use [requirements.md](requirements.md) for intended behavior and
 [spec.md](spec.md) for the evidence and feasibility gates. Do not weaken a

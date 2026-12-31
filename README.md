@@ -1,11 +1,10 @@
 # compareModels
 
-`compareModels` is an early-stage Windows project for comparing coding-agent
-configurations. The repository has a fake-driven Comparison core alongside
-feasibility experiments for a bounded isolated Copilot Run and protected
-Evaluation. The one-Run WinUI app connects guarded Copilot Enterprise execution
-to a protected Evaluation and local history. A single approved authenticated
-smoke passed on a disposable fixture; the saved result reopened after cleanup.
+`compareModels` is an early-stage Windows app for comparing coding-agent
+Configurations. The WinUI app schedules repeated Runs with guarded Copilot
+Enterprise execution, protected Evaluation, and local history. The first
+approved authenticated desktop smoke passed on a disposable fixture and
+reopened the saved result after cleanup; this is not evidence for arbitrary Tasks.
 
 Start with the [project overview](docs/project-overview.md) for the implemented
 components, architecture, technology stack, and verification boundaries. The
@@ -30,11 +29,11 @@ The selected backend is Microsoft MXC with WSLc containment
 and earlier MXC spike results remain historical evidence in
 [`docs/research`](docs/research/).
 
-## One-Run WinUI Comparison
+## WinUI Comparison
 
-On Windows with Git, WSL 3.0.5 or later, and MXC WSLc 1.3.0, prepare the
-agent image before opening the desktop app. Optionally warm the default
-`python3` Task image as well. Image preparation can download dependencies.
+On x64 Windows with .NET 10, Git, WSL 3.0.5 or later, and MXC WSLc 1.3.0,
+prepare the agent image before opening the desktop app. Optionally warm the
+default `python3` Task image. Image preparation can download dependencies.
 
 ```powershell
 dotnet run --project .\src\IsolatedCopilotRun\IsolatedCopilotRun.csproj -c Release -- prepare-comparison-image
@@ -59,12 +58,12 @@ builds or reuses the recipe image and retains its digest identity. A saved
 Task keeps that digest; if the same recipe later resolves to another image,
 preparation is refused and the user must save a new Task.
 
-An optional setup command runs once in bash as the unprivileged workload,
+An optional setup command runs in bash as the unprivileged workload,
 without network access, confined to the project workspace, within five
-minutes. The resulting workspace is retained by content identity, and every
-Run is seeded from it before the agent timer starts; preparing an unchanged
-saved Task again reuses that state rather than rerunning setup. Setup may
-not leave empty directories, which the retained state cannot carry. A failed setup is
+minutes. Every Run uses the same prepared starting state before its agent
+timer starts. Preparing an unchanged saved Task reuses its retained setup
+snapshot when available; otherwise setup runs again. Setup may not leave
+empty directories, which the retained state cannot carry. A failed setup is
 saved on the Task and cannot launch. CPU and memory limits can be recorded,
 but the stable MXC 1.3.0 WSLc backend cannot enforce them, so preparation
 refuses launch while either is set. The execution limit is set per Task
@@ -72,12 +71,24 @@ from 1 to 60 minutes (default 10); other values are refused.
 Saved Tasks can be reopened to edit them or inspect their preparation
 result.
 
+Choose **Discover strategies**, select an eligible fixed Model strategy, and
+use **Save Configuration**. Discovery sends no model request. The Enterprise
+catalog must allow the model, report tool-call support and the `/responses`
+route, and not mark it as a utility model. Auto and Fusion are listed with a
+reason they are unavailable for protected Runs. Choose visible tools and any
+separate permission denials, and optionally select a catalog-listed reasoning
+effort (experimental). **Required SDK restrictions** offers only delegation
+off and tool search off: the app verifies the initialized tool list, not
+internal runtime state. See the [capability matrix](docs/spec.md#capabilities-and-external-access)
+for settings that are requested but not verified, including memory suppression.
+
 A Comparison runs the edited Task plus any saved Tasks selected under
-"Also run these saved Tasks"; each selected Task is prepared again (reusing
-its retained state) before review. Set the repetition count per Task and
-Configuration (default three). Runs are sequential, Configuration order
-rotates across repetitions, and every Run gets a new executor, agent
-session, and workspace seeded from its Task's prepared starting state.
+"Also run these saved Tasks". Select the saved Configurations and set the
+repetition count per Task and Configuration (default three, up to 1,000
+total planned Runs). **Preflight and review** prepares all selected Tasks.
+Runs are sequential, Configuration order rotates across repetitions, and
+every Run gets a new executor, agent session, and workspace seeded from
+its Task's prepared starting state.
 
 Task networking is always blocked for the agent's commands and tools. The
 form lists allowlisted and unrestricted networking and web tools, but MXC
@@ -99,7 +110,7 @@ host tool name and result, and agent turn, abort, or error types; never
 prompts, arguments, or output), and each Run keeps them in history.
 "Cancel Run" ends only the active Run: its tools stop, its roles are
 released, and the next Run starts only if that release was verified.
-"Stop Comparison" ends the whole Comparison. A cancelled Run keeps its
+"Stop Comparison" ends the whole Comparison. A cancelled Run keeps available
 usage, timing, events, and session evidence; it has no code diff unless it was
 cancelled during Evaluation, after capture. A Run that
 reaches its execution limit during a tool call likewise has no diff or
@@ -124,20 +135,23 @@ and `python-lines` for individual JUnit results. Enter the tracked relative
 ASCII `.py` path without spaces, followed by the expected output, one
 argument per line. All blank expectation lines count, including trailing
 blank lines added by pressing Enter after the last value.
-`python-lines` accepts one to eight expected lines,
-each up to 4096 characters without control characters and at most 64 KiB
-total in UTF-8 including newlines. The app scores the standalone script's
-exit and exact output in a fresh role and generates JUnit from the frozen
-expectations. It does not execute arbitrary shell acceptance commands or
-trust JUnit files from the candidate. Mark withheld checks in the Task form
+`python-line` accepts one expected line; `python-lines` accepts one to eight.
+In both cases each line can contain up to 4096 characters without control
+characters, with at most 64 KiB total in UTF-8 including newlines. The script
+runs in a fresh role. The app checks its exit status and exact combined
+standard output and error, including the final newline. For `python-lines`,
+it generates JUnit from the frozen expectations. The app does not execute
+arbitrary shell acceptance commands or trust JUnit files from the candidate.
+Mark withheld checks in the Task form
 to identify them in history; do not include their expectations in the coding
 prompt. Passing checks are evidence, not proof of defect-free code.
 Python runs in isolated mode and can
 import modules from the checked script's directory. Evaluation has a
-two-minute budget; a candidate that exceeds the execution or output limit
-fails the check. The baseline check runs on the prepared starting state: a
-check that runs and fails is recorded and may proceed to approval, while an
-unrunnable check blocks launch with its diagnostic.
+two-minute budget. A started candidate that exceeds its execution or output
+limit fails the check; if Evaluation cannot start or its boundary cannot be
+verified, no Correctness verdict is available. The baseline check runs on
+the prepared starting state: a check that runs and fails is recorded and may
+proceed to approval, while an unrunnable check blocks launch with its diagnostic.
 
 The baseline uses committed blobs only and rejects symlinks, submodules,
 and unsupported paths. Capture excludes only newly generated `.pyc` files
@@ -146,10 +160,10 @@ The retained text diff uses contextual hunks and is limited to 1 MiB;
 unsupported binary changes cannot be retained.
 
 Preflight sends no prompt. A runnable baseline may fail its assertion. The
-app also verifies that the Enterprise account can use the fixed
-`gpt-6.1-terra` strategy under the pinned guarded profile from
-[#70](https://github.com/sifiadlene/compareModels/issues/70). If any requirement
-cannot be verified, there is no fallback. Explicit confirmation permits the
+app verifies each selected fixed Model strategy against the pinned guarded
+Enterprise profile demonstrated with `gpt-6.1-terra` in
+[#70](https://github.com/sifiadlene/compareModels/issues/70). If any required
+check fails, there is no fallback. Explicit confirmation permits the
 shown number of potentially billable Runs (Tasks × Configurations ×
 repetitions), not a number of model requests or a spend cap. The app
 shows the agent outcome separately from Evaluation and saves the diff and
@@ -175,9 +189,11 @@ restart. Invalid history records are quarantined without hiding valid entries.
 For gated Windows coverage, set `COMPAREMODELS_WSL_TESTS=1` and run
 `IsolatedCopilotRun.Tests` and `MxcTaskNetwork.Tests`. The credential-free
 tests and the CLI feasibility fixture do not replace the live WinUI smoke.
-Signed-in tests also need `COPILOT_GITHUB_TOKEN` and only read the catalog;
-the billable tool-control Run test additionally requires
-`COMPAREMODELS_BILLABLE_TESTS=1` and submits one model prompt.
+Signed-in catalog and local MCP admission tests also need
+`COPILOT_GITHUB_TOKEN` but send no model request. The two billable tests
+additionally require `COMPAREMODELS_BILLABLE_TESTS=1`. Each starts one Run
+that can make multiple model requests; filter to the test you approved if
+you intend to run only one.
 Use one separately approved Run on a disposable, non-sensitive Git fixture
 with a runnable failing baseline and dirty/untracked sentinels. Confirm no
 preflight prompt submission, confirm the retained diff and Evaluation refer to
