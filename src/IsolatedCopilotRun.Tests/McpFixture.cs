@@ -3,8 +3,8 @@ namespace IsolatedCopilotRun.Tests;
 /// <summary>
 /// A hand-written stdio MCP server for live tests, committed into fixture repositories as <see cref="Path"/>. It needs only
 /// python3. Modes: <c>--malformed</c> answers with non-JSON, <c>--crash</c> exits at once, <c>--slow</c> never answers a
-/// call in time, <c>--huge</c> lists tools in a reply over the bridge limit, and <c>--chatty</c> asks the client for
-/// sampling before answering a call.
+/// call in time, <c>--huge</c> lists tools in a reply over the bridge limit, <c>--chatty</c> asks the client for
+/// sampling before answering a call, and <c>--paged</c> lists one tool per page behind cursors.
 /// </summary>
 internal static class McpFixture
 {
@@ -74,6 +74,11 @@ internal static class McpFixture
                 result = {"tools": TOOLS}
                 if mode == "--huge":
                     result["padding"] = "x" * (2 << 20)
+                if mode == "--paged":
+                    page = int(message.get("params", {}).get("cursor", "0"))
+                    result = {"tools": TOOLS[page:page + 1]}
+                    if page + 1 < len(TOOLS):
+                        result["nextCursor"] = str(page + 1)
                 send({"jsonrpc": "2.0", "id": ident, "result": result})
             elif method == "tools/call":
                 prefix = ""

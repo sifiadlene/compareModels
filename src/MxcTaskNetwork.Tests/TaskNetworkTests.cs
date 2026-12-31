@@ -128,9 +128,9 @@ public sealed class TaskNetworkPolicyTests
     {
         var policy = TaskNetworkPolicy.Allowlisted(new Uri("http://127.0.0.1:41234/ignored/path?query"));
 
-        Assert.Equal(NetworkAction.Deny, policy.Egress.Default);
-        Assert.Equal((NetworkAction.Deny, NetworkAction.Deny), (policy.Ingress.Default, policy.Ingress.HostLoopback));
-        Assert.Equal("http://127.0.0.1:41234", policy.RuntimeConfig.NetworkProxy);
+        Assert.Equal(NetworkAction.Deny, policy.Egress!.Default);
+        Assert.Equal((NetworkAction.Deny, NetworkAction.Deny), (policy.Ingress!.Default, policy.Ingress.HostLoopback));
+        Assert.Equal("http://127.0.0.1:41234", policy.RuntimeConfig!.NetworkProxy);
     }
 }
 
@@ -266,7 +266,14 @@ public sealed class AllowlistProxyTests
         var received = new StringBuilder();
         var buffer = new byte[1024];
         while (!received.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
-            received.Append(Encoding.Latin1.GetString(buffer, 0, await stream.ReadAsync(buffer)));
+        {
+            int read = await stream.ReadAsync(buffer);
+            if (read == 0)
+            {
+                throw new EndOfStreamException("The peer closed before sending complete request headers.");
+            }
+            received.Append(Encoding.Latin1.GetString(buffer, 0, read));
+        }
         await stream.WriteAsync(Encoding.Latin1.GetBytes(response));
     }
 

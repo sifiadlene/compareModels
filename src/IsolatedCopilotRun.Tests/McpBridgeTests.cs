@@ -42,6 +42,9 @@ public sealed class McpBridgeTests : IDisposable
 
     private static string CallResult(string result) => """{"jsonrpc":"2.0","id":2,"result":""" + result + "}";
 
+    /// <summary>The value as JSON Unicode escapes, which a raw scan of the reply text would not match.</summary>
+    private static string Escaped(string value) => string.Concat(value.Select(c => $"\\u{(int)c:x4}"));
+
     private McpBridge Bridge(McpServerSettings? server = null) => new(server ?? Notes,
         (commandLine, standardInput, timeout, _) =>
         {
@@ -69,7 +72,7 @@ public sealed class McpBridgeTests : IDisposable
         Assert.Matches("^[0-9a-f]{64}$", bridge.Contract);
         var call = Assert.Single(_calls);
         // The host never runs the server itself: the in-guest driver starts the configured argv for one request.
-        Assert.Equal(["python3", "-c", McpBridge.Driver, "python3", "tools/notes.py"], call.CommandLine);
+        Assert.Equal(["python3", "-I", "-c", McpBridge.Driver, "python3", "tools/notes.py"], call.CommandLine);
         Assert.Equal("tools/list", JsonNode.Parse(call.StandardInput!)!["method"]!.GetValue<string>());
         Assert.Equal(McpBridge.CallTimeout, call.Timeout);
     }
@@ -107,6 +110,8 @@ public sealed class McpBridgeTests : IDisposable
         { "completed", 0, Listing(ReadNote.Replace("\"limit\":{\"type\":\"integer\",\"default\":10}", "\"limit\":{\"type\":\"integer\",\"default\":\"x\"}")), "unsupported input schema" },
         { "completed", 0, Listing(ReadNote.Replace("Read a note by key.", new string('d', 1025))), "description" },
         { "completed", 0, Listing(ReadNote.Replace("Read a note by key.", "token " + Canary)), "registered secret" },
+        { "completed", 0, Listing(ReadNote.Replace("Read a note by key.", "token " + Escaped(Canary))), "registered secret" },
+        { "completed", 0, Listing(ReadNote.Replace("The note key.", Escaped(Canary))), "registered secret" },
         { "completed", 0, Listing([.. Enumerable.Range(0, McpBridge.MaxListedTools + 1).Select(index => WriteNote.Replace("write_note", $"tool{index}"))]), "more than" },
         { "completed", 0, Listing(ReadNote.Replace("\"weight\":{\"type\":\"number\"}", string.Join(",",
             Enumerable.Range(0, McpBridge.MaxProperties).Select(index => $"\"p{index}\":{{\"type\":\"string\"}}")))), "unsupported input schema" }
@@ -218,6 +223,14 @@ public sealed class McpBridgeTests : IDisposable
             new("failed", "", null, "MCP error -32602") },
         { "completed", 0, CallResult($$"""{"content":[{"type":"text","text":"{{Canary}}"}]}"""),
             new("rejected", "", null, "output contains a registered secret") },
+        { "completed", 0, CallResult($$"""{"content":[{"type":"text","text":"{{Escaped(Canary)}}"}]}"""),
+            new("rejected", "", null, "output contains a registered secret") },
+        { "completed", 0, CallResult($$"""{"content":[{"type":"text","text":"{{Escaped(Canary)}}"}],"isError":true}"""),
+            new("rejected", "", null, "output contains a registered secret") },
+        { "completed", 0, CallResult("""{"content":[{"type":"text","text":"x"}],"isError":"true"}"""),
+            new("rejected", "", null, "malformed MCP reply") },
+        { "completed", 0, CallResult("""{"content":[{"type":"text","text":"x"}],"isError":null}"""),
+            new("rejected", "", null, "malformed MCP reply") },
         { "completed", 2, "", new("rejected", "", null, "MCP server closed before responding") },
         { "completed", 3, "", new("rejected", "", null, "malformed MCP reply") },
         { "completed", 5, "", new("rejected", "", null, "MCP server refused initialization") },
@@ -277,7 +290,39 @@ public sealed class McpBridgeTests : IDisposable
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             bridge.CallAsync(bridge.Tools[0], new() { ["key"] = "k" }, cancel.Token));
+        Assert.Equal(2, _kills); // once after listing, once for the cancelled call
+    }
+
+    [Fact]
+    public async Task Call_RefusesAToolThisBridgeDidNotAdmit()
+    {
+        var bridge = Bridge();
+        await bridge.ListAsync(CancellationToken.None);
+        _calls.Clear();
+        var forged = bridge.Tools[0] with { Name = "write_note", ModelName = "mcp_notes_write_note" };
+
+        Assert.Equal(new HostToolResult("rejected", "", null, "tool not admitted by this MCP server"),
+            await bridge.CallAsync(forged, new() { ["key"] = "k" }, CancellationToken.None));
+        Assert.Empty(_calls);
+    }
+
+    [Fact]
+    public async Task Call_EveryDispatchStopsTheServerAndAnUnverifiedStopPoisonsTheBridge()
+    {
+        var bridge = Bridge();
+        await bridge.ListAsync(CancellationToken.None);
         Assert.Equal(1, _kills);
+        _next = () => new("completed", 0, CallResult("""{"content":[{"type":"text","text":"ok"}]}"""));
+        Assert.Equal("completed", (await bridge.CallAsync(bridge.Tools[0], new() { ["key"] = "k" }, CancellationToken.None)).Status);
+        Assert.Equal(2, _kills);
+
+        _kill = () => throw new InvalidOperationException("survivors");
+        Assert.Equal("MCP workload cleanup unverified",
+            (await bridge.CallAsync(bridge.Tools[0], new() { ["key"] = "k" }, CancellationToken.None)).Reason);
+        int dispatched = _calls.Count;
+        Assert.Equal("MCP workload cleanup unverified",
+            (await bridge.CallAsync(bridge.Tools[0], new() { ["key"] = "k" }, CancellationToken.None)).Reason);
+        Assert.Equal(dispatched, _calls.Count);
     }
 
     [Fact]

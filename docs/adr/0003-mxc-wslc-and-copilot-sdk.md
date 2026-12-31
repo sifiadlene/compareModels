@@ -127,9 +127,13 @@ native 1.3.0, Copilot SDK 2.0.16 and runtime 1.0.129 ran
   workload from the Task image, network-denied and token-free, as the
   unprivileged workload user, with the prepared starting state seeded
   root-owned and read-only. The server never connects to the agent. The host
-  runs a fixed Python driver in that workload for every listing and call
-  (initialize, one request, then stop), so `python3` must be in the Task
-  packages. Files the server writes under `/tmp` can persist for the Run.
+  runs a fixed Python driver (`python3 -I`, so Task modules can't shadow its
+  imports) in that workload for every listing and call: initialize, one
+  request or a paged tool list followed by cursor, then stop. Survivors are
+  checked after every call. `python3` must be in the Task packages. Files the
+  server writes under `/tmp` can persist for the Run. A server command that
+  carries a credential option (such as `--token` or `API_KEY=value`) is
+  refused, because commands are saved with the Configuration.
 * Only allowlisted tools are exposed, as session functions named
   `mcp_<server>_<tool>`. A tool's input schema must be an object of at most
   32 string, integer, number or boolean properties. Arguments are checked
@@ -138,7 +142,8 @@ native 1.3.0, Copilot SDK 2.0.16 and runtime 1.0.129 ran
   same Configuration check, stop signal, serialization and `tools.jsonl`
   record as host tools. Preparation records a SHA-256 contract of the admitted
   tools in the effective Configuration. Revalidation and every Run list the
-  tools again and refuse a changed contract.
+  tools again and refuse a changed contract. Saved Tasks whose servers admit a
+  different contract can't share a Comparison.
 * Observed through the production bridge: uid 1000, no capabilities, no host
   shares, and an environment without token, proxy or canary variables. Task
   files weren't writable, and a marker in the agent executor wasn't visible.

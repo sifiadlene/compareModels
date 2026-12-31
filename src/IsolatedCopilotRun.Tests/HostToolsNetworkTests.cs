@@ -207,16 +207,21 @@ public sealed class HostToolsNetworkTests(ITestOutputHelper output)
 
         // Allowlisted: the lifecycle executor that runs the Task workload refuses the proxy runtime config outright.
         Exception? refused = null;
+        MxcExecutor? provisioned = null;
         try
         {
-            (await MxcExecutor.ProvisionAsync(image, TaskNetworkPolicy.Allowlisted(proxy.ProxyUri), token)).Dispose();
+            provisioned = await MxcExecutor.ProvisionAsync(image, TaskNetworkPolicy.Allowlisted(proxy.ProxyUri), token);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             refused = exception;
         }
+        provisioned?.Dispose();
         output.WriteLine($"allowlisted lifecycle executor: {refused?.GetType().Name}: {refused?.Message}");
-        Assert.NotNull(refused);
+        Assert.Null(provisioned);
+        // Only the unsupported-field refusal characterizes the route; any other backend failure must fail this test.
+        Assert.Contains("unknown field", refused!.Message);
+        Assert.Contains("runtimeConfig", refused.Message);
 
         // Unrestricted: allowing egress still leaves the workload without a default route, so nothing is reachable.
         var open = await MxcExecutor.ProvisionAsync(image, MxcRoles.EgressAllowedNetwork, token);
@@ -261,6 +266,9 @@ public sealed class HostToolsNetworkTests(ITestOutputHelper output)
         var state = new ComparisonSnapshot();
         state.Add(McpFixture.Path, new(false, Encoding.UTF8.GetBytes(McpFixture.Server)));
         state.Add("notes/greeting.txt", new(false, "expected"u8.ToArray()));
+        // Task modules named like the standard library must not replace the host-owned driver's imports.
+        state.Add("json.py", new(false, "raise SystemExit(9)\n"u8.ToArray()));
+        state.Add("subprocess.py", new(false, "raise SystemExit(9)\n"u8.ToArray()));
         var evidence = new EvidenceStore(Path.Combine(root, "evidence"));
         evidence.AddSecret(canary);
         var ledger = new RunLedger($"cm5-test-{Guid.NewGuid():N}", Path.Combine(root, "evidence"));
@@ -311,6 +319,10 @@ public sealed class HostToolsNetworkTests(ITestOutputHelper output)
             var again = Variant(server);
             await again.ListAsync(token);
             Assert.Equal(bridge.Contract, again.Contract);
+            // A paged listing is followed through its cursors and admits the same contract.
+            var paged = Variant(server with { Command = ["python3", McpFixture.Path, "--paged"] });
+            await paged.ListAsync(token);
+            Assert.Equal(bridge.Contract, paged.Contract);
             foreach (var (settings, expected) in new (McpServerSettings, string)[]
             {
                 (server with { Command = ["python3", McpFixture.Path, "--malformed"] }, "returned a malformed reply"),

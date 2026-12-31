@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -30,13 +31,16 @@ public sealed partial class McpBridge(McpServerSettings server, ExecutorToolRunn
 
     /// <summary>
     /// In-guest MCP client. Reads one request line from stdin, starts the server (stderr discarded, cwd /workspace),
-    /// initializes it, sends the request as id 2, refuses server-to-client requests and prints only the final reply.
+    /// initializes it, sends the request as id 2, refuses server-to-client requests and prints only the final reply. A paged
+    /// tools/list is followed through its cursors in the same server session (at most 16 pages) and printed as one reply.
     /// Exit codes: 2 server closed, 3 malformed reply, 4 oversize reply, 5 initialization refused, 6 driver error,
     /// 7 server command not found.
     /// </summary>
     public const string Driver = """
         import json, subprocess, sys
         LIMIT = 1 << 20
+        PAGES = 16
+        TOOLS = 128
         p = None
         def send(message):
             p.stdin.write((json.dumps(message) + "\n").encode())
@@ -64,6 +68,23 @@ public sealed partial class McpBridge(McpServerSettings server, ExecutorToolRunn
                 if message.get("id") != expected:
                     sys.exit(3)
                 return message, line
+        def pages(result):
+            tools = []
+            for page in range(3, 3 + PAGES):
+                if not isinstance(result.get("tools"), list):
+                    sys.exit(3)
+                tools.extend(result["tools"])
+                cursor = result.get("nextCursor")
+                if cursor is None or len(tools) > TOOLS:
+                    return json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"tools": tools}}).encode()
+                if not isinstance(cursor, str):
+                    sys.exit(3)
+                send({"jsonrpc": "2.0", "id": page, "method": "tools/list", "params": {"cursor": cursor}})
+                message, _ = receive(page)
+                if not isinstance(message.get("result"), dict):
+                    sys.exit(3)
+                result = message["result"]
+            sys.exit(4)
         def main():
             global p
             request = json.loads(sys.stdin.readline())
@@ -80,7 +101,10 @@ public sealed partial class McpBridge(McpServerSettings server, ExecutorToolRunn
                     sys.exit(5)
                 send({"jsonrpc": "2.0", "method": "notifications/initialized"})
                 send({"jsonrpc": "2.0", "id": 2, "method": request["method"], "params": request.get("params", {})})
-                _, reply = receive(2)
+                message, reply = receive(2)
+                if request["method"] == "tools/list" and isinstance(message.get("result"), dict) \
+                        and "nextCursor" in message["result"]:
+                    reply = pages(message["result"])
             except (BrokenPipeError, ConnectionResetError):
                 sys.exit(2)
             if len(reply) > 60000:
@@ -102,6 +126,7 @@ public sealed partial class McpBridge(McpServerSettings server, ExecutorToolRunn
         """;
 
     private static readonly string[] ArgumentTypes = ["string", "integer", "number", "boolean"];
+    private static readonly JsonSerializerOptions Unescaped = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private bool _poisoned;
 
     public McpServerSettings Server => server;
@@ -196,6 +221,12 @@ public sealed partial class McpBridge(McpServerSettings server, ExecutorToolRunn
             admitted.Add(new(name, ModelName(server.Name, name),
                 description.Length > 0 ? description : $"Tool {name} from local MCP server {server.Name}.", schema));
         }
+        // The raw reply was scanned, but JSON escapes can hide a secret that decodes into metadata the model receives.
+        if (admitted.Any(tool => evidence.ContainsSecret(tool.Description)
+            || evidence.ContainsSecret(tool.InputSchema.ToJsonString(Unescaped))))
+        {
+            return "returned a registered secret";
+        }
         string contract = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(new JsonArray(
             [.. admitted.Select(tool => (JsonNode)new JsonObject
             {
@@ -278,6 +309,10 @@ public sealed partial class McpBridge(McpServerSettings server, ExecutorToolRunn
         {
             return Reject("MCP workload cleanup unverified");
         }
+        if (!Tools.Contains(tool))
+        {
+            return Reject("tool not admitted by this MCP server");
+        }
         if (Validate(tool, arguments) is { } invalid)
         {
             return Reject(invalid);
@@ -331,7 +366,17 @@ public sealed partial class McpBridge(McpServerSettings server, ExecutorToolRunn
             text.Add(value!);
         }
         string output = string.Join('\n', text);
-        return result["isError"] is { } error && error.GetValueKind() == JsonValueKind.True
+        // Text content arrives JSON-decoded, so a secret escaped in the reply is visible only here.
+        if (evidence.ContainsSecret(output))
+        {
+            return Reject("output contains a registered secret");
+        }
+        if (result.TryGetPropertyValue("isError", out var error)
+            && error?.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            return Reject("malformed MCP reply");
+        }
+        return error?.GetValueKind() == JsonValueKind.True
             ? new("failed", output, null, "MCP tool reported an error")
             : new("completed", output, 0, null);
     }
@@ -391,7 +436,7 @@ public sealed partial class McpBridge(McpServerSettings server, ExecutorToolRunn
         ExecutorProcessResult result;
         try
         {
-            result = await run(["python3", "-c", Driver, .. server.Command], request.ToJsonString(), CallTimeout, cancellationToken);
+            result = await run(["python3", "-I", "-c", Driver, .. server.Command], request.ToJsonString(), CallTimeout, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -403,7 +448,8 @@ public sealed partial class McpBridge(McpServerSettings server, ExecutorToolRunn
             await CleanupAsync();
             return new("failure", null);
         }
-        if (result.Status != "completed" && !await CleanupAsync())
+        // The driver stops the server, but only the survivor check proves nothing is left before the next call.
+        if (!await CleanupAsync())
         {
             return new("cleanup", null);
         }

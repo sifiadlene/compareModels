@@ -87,8 +87,9 @@ app's guard and isn't Task network access. Local MCP servers are off unless
 listed, one per line as `name | allowed tools, comma-separated | command`
 (for example `notes | read_note | python3 tools/notes.py`). The command
 runs from the prepared starting state in its own token-free, network-denied
-workload, and `python3` must be among the Task packages. Preflight starts it
-to admit only the listed tools, and review warns that their information can
+workload, and `python3` must be among the Task packages. Commands may not
+carry credential options such as `--token`. Preflight starts the server to
+admit only the listed tools, and review warns that their information can
 reach the model provider.
 Failed Runs are never retried; every scheduled Run, including ones that
 were never started after a cancellation or failure, keeps its own outcome.
