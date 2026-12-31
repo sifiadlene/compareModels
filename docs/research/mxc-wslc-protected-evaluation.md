@@ -183,9 +183,9 @@ independent isolation boundary**. This package still needs a trusted privilege
 wrapper and unsupported same-session inspection for the protections the
 native baseline verifies explicitly.
 
-Both current sample runners use in-container workspaces and retain untrusted tar
-archives, but native WSL captures from a stopped container while MXC pauses
-before capture because its one-shot path can remove the container on exit.
+At the time, both sample runners used in-container workspaces and retained
+untrusted tar archives. Native WSL captured from a stopped container, while
+MXC paused before capture because its one-shot path could remove the container on exit.
 The positive canary control still uses host mounts and their host-tree
 limitations apply. Required telemetry cannot be opted out of, whereas the
 baseline did not add this MXC diagnostic layer. Neither spike proves

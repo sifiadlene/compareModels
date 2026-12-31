@@ -36,23 +36,24 @@ host isolation, network enforcement, or hard billing limits.
 * Use `Microsoft.Mxc.Sdk` with explicit `Containment.Wslc` for every Linux
   Task, executor, Copilot runtime, local MCP, and Evaluation workload.
 * Use the WSLc built-in proxy only through policies the project has tested.
-  Implement an allowlisted task-network policy as a deny-by-default workload
-  relayed to an app-owned custom proxy. The proxy permits only declared
-  destinations and records denied connection metadata without request
-  contents or credentials.
+  Test allowlisted networking as a deny-by-default workload relayed to an
+  app-owned custom proxy. The proxy permits only declared destinations and
+  records denied connection metadata without request contents or credentials.
+  Issue #11 found that the lifecycle executor cannot use this policy; the
+  protected Task workload supports only blocked networking.
 * Amended by issue #70: the authenticated agent alone may also `CONNECT` on
   TCP 443 to a pinned list of exact Copilot service hostnames
   (`api.github.com`). The proxy resolves each name on the host and connects
-  only to a public IPv4 answer, so the workload still has no DNS. Task
-  endpoints stay IPv4 CIDR and port only, and the executor and Evaluation stay
-  network-denied.
+  only to a public IPv4 answer, so the workload still has no DNS. The executor
+  and Evaluation stay network-denied.
 * Amended by issue #70: the runtime's model-layer requests are routed through
   the SDK request handler to a host-side inference guard, the only path to the
   account's Copilot API host. The guard forwards a request only to that pinned
-  host over HTTPS and only when it offers nothing but the host-owned function
-  tools. Provider-hosted web search and MCP are therefore unavailable whatever
-  the account policy, which the project can't change. The account MCP
-  entitlement and the web-search flag are recorded as evidence, not gates.
+  host over HTTPS and accepts only admitted host functions, including bridged
+  local MCP tools when configured. The guard rejects provider-hosted web and
+  MCP tools in inspected requests; this does not verify provider behavior
+  outside those checks. The account MCP entitlement and web-search flag are
+  recorded as evidence, not gates.
   Inference egress moves from the agent proxy to the host process; the runtime
   and executor stay isolated.
 * Import validated image archives or use pre-warmed images so a cache miss
@@ -66,14 +67,12 @@ host isolation, network enforcement, or hard billing limits.
 
 ## Consequences
 
-* The Comparison application and its isolated Run path must migrate from
-  direct `Microsoft.WSL.Containers` usage to MXC WSLc requests. Existing
-  native WSL proofs remain historical evidence, not proof of the MXC path.
-* Issue #49 must prove the custom-proxy allowlist, DNS handling, IPv6 denial,
-  image acquisition, and cleanup. Issue #5 proves local executor network and
-  credential isolation, the agent's proxy scope, and MCP isolation on this
-  architecture. Issue #70 owns Copilot service connectivity through the
-  allowlist and provider-hosted web paths.
+* The Comparison application and its isolated Run path use MXC WSLc rather
+  than `Microsoft.WSL.Containers`. Existing native WSL proofs remain
+  historical evidence, not proof of the MXC path.
+* The dated evidence below records what #49 observed for the custom proxy,
+  #5 for credential-free isolation, #70 for authenticated service access,
+  and #11 for Task networking and local MCP.
 * MXC Required ETW diagnostics, privilege identity, inspection, cancellation,
   and descendant termination must be revalidated for MXC `1.3.0`. No failed or
   unverified boundary may fall back to direct WSL, native Windows, or
@@ -101,9 +100,9 @@ inference:
 * An uncached image under denied egress is refused rather than pulled. Images
   must be pre-warmed during setup or imported from a validated archive.
 
-The proxy records method, destination, decision, and reason only. Wiring the
-allowlisted policy into Runs is part of issue #11; until then the Run path
-continues to reject `allowlisted`.
+The proxy records method, destination, decision, and reason only. These
+one-shot workload observations do not make `allowlisted` available for the
+Task executor; see the issue #11 evidence below.
 
 ## Task networking and local MCP evidence (issue #11)
 

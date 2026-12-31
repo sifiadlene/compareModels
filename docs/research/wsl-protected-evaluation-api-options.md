@@ -95,6 +95,10 @@ dotnet test .\src\WslContainerFeasibility.Tests\WslContainerFeasibility.Tests.cs
 
 ## Remaining work and limits
 
+This is the follow-up recorded at the time of the spike. The later
+[compatibility gate](../wsl-container-api-compatibility.md#protected-evaluator-and-upgrade-gate)
+describes the implemented capture and its remaining support limits.
+
 1. Production hardening (follow-up): replace the debug-only capture with
    `wslc cp` and replace the debug inspection. Add hostile-archive validation
    and verify service-side cancellation. Confirm the CLI support contract.

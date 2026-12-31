@@ -124,7 +124,7 @@
                 TextWrapping="Wrap"
                 IsTextSelectionEnabled="True" />
             <TextBlock
-                Text="The project archive is untrusted and may contain links."
+                Text="The project archive's file contents are untrusted."
                 TextWrapping="Wrap" />
         </StackPanel>
     </ScrollViewer>
