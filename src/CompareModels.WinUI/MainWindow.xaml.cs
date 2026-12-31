@@ -821,7 +821,8 @@ public sealed partial class MainWindow : Window
             ("Reasoning effort", Effort),
             ("Task network", ConfigurationText.Network),
             ("Web tools", ConfigurationText.Web),
-            ("MCP servers", ConfigurationText.Mcp)
+            ("MCP servers", ConfigurationText.Mcp),
+            ("Advanced SDK controls", ConfigurationText.Advanced)
         ];
         foreach (var _ in configurations)
         {
