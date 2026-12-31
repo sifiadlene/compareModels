@@ -50,6 +50,88 @@ public sealed class EndpointAllowlistTests
     {
         Assert.Throws<FormatException>(() => EndpointAllowlist.Parse([]));
     }
+
+    [Theory]
+    [InlineData("", 443)]
+    [InlineData("*.example.com", 443)]
+    [InlineData("*", 443)]
+    [InlineData("3405803783", 443)]
+    [InlineData("203.113.7", 443)]
+    [InlineData("0xcb.0.113.7", 443)]
+    [InlineData("203.0.113.7.", 443)]
+    [InlineData(" 203.0.113.7", 443)]
+    [InlineData("２０３.0.113.7", 443)]
+    [InlineData("bücher.example", 443)]
+    [InlineData("xn--bcher-kva.example", 443)]
+    public void Evaluate_RefusesHostFormsThatAreNotDottedDecimalIpv4(string host, int port)
+    {
+        var allowlist = EndpointAllowlist.Parse(["203.0.113.7:443", "0.0.0.0/0:443"]);
+
+        Assert.Equal(new AllowlistDecision(false, "hostname-not-supported"), allowlist.Evaluate(host, port));
+    }
+
+    [Theory]
+    [InlineData("[::ffff:203.0.113.7]")]
+    [InlineData("::ffff:cb00:7107")]
+    [InlineData("[::1]")]
+    public void Evaluate_RefusesIpv6IncludingIpv4MappedAddresses(string host)
+    {
+        var allowlist = EndpointAllowlist.Parse(["203.0.113.7:443"]);
+
+        Assert.Equal(new AllowlistDecision(false, "ipv6-not-supported"), allowlist.Evaluate(host, 443));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(65536)]
+    [InlineData(int.MaxValue)]
+    public void Evaluate_RefusesPortsOutsideTheEntry(int port)
+    {
+        var allowlist = EndpointAllowlist.Parse(["203.0.113.7:443"]);
+
+        Assert.Equal(new AllowlistDecision(false, "not-allowlisted"), allowlist.Evaluate("203.0.113.7", port));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(":443")]
+    [InlineData("203.0.113.7:65536")]
+    [InlineData("203.0.113.7:-1")]
+    [InlineData("203.0.113.7:http")]
+    [InlineData("*.example.com:443")]
+    [InlineData("*:443")]
+    [InlineData("bücher.example:443")]
+    [InlineData("[::ffff:203.0.113.7]:443")]
+    [InlineData("3405803783:443")]
+    [InlineData("203.0.113.0/-1:443")]
+    [InlineData("203.0.113.0/:443")]
+    public void Parse_RejectsMalformedEntriesWithoutFallingBack(string entry)
+    {
+        Assert.Throws<FormatException>(() => EndpointAllowlist.Parse(["203.0.113.7:443", entry]));
+    }
+
+    [Fact]
+    public void Parse_AcceptsDuplicateEntriesAsOneRule()
+    {
+        var allowlist = EndpointAllowlist.Parse(["203.0.113.7:443", "203.0.113.7:443", "203.0.113.7/32:443"]);
+
+        Assert.True(allowlist.Evaluate("203.0.113.7", 443).Allowed);
+        Assert.False(allowlist.Evaluate("203.0.113.8", 443).Allowed);
+    }
+}
+
+public sealed class TaskNetworkPolicyTests
+{
+    [Fact]
+    public void Allowlisted_DeniesDirectTrafficAndRelaysOnlyToTheProxyAuthority()
+    {
+        var policy = TaskNetworkPolicy.Allowlisted(new Uri("http://127.0.0.1:41234/ignored/path?query"));
+
+        Assert.Equal(NetworkAction.Deny, policy.Egress.Default);
+        Assert.Equal((NetworkAction.Deny, NetworkAction.Deny), (policy.Ingress.Default, policy.Ingress.HostLoopback));
+        Assert.Equal("http://127.0.0.1:41234", policy.RuntimeConfig.NetworkProxy);
+    }
 }
 
 public sealed class AllowlistProxyTests
@@ -76,6 +158,116 @@ public sealed class AllowlistProxyTests
              new ProxyDecision("GET", "localhost", port, false, "hostname-not-supported"),
              new ProxyDecision("CONNECT", "127.0.0.1", port + 1, false, "not-allowlisted")],
             proxy.Decisions.ToArray());
+    }
+
+    [Fact]
+    public async Task Proxy_DoesNotFollowRedirectsAndRefusesTheRedirectTarget()
+    {
+        using var upstream = new TcpListener(IPAddress.Loopback, 0);
+        upstream.Start();
+        int port = ((IPEndPoint)upstream.LocalEndpoint).Port;
+        var served = RespondOnceAsync(upstream, $"HTTP/1.1 302 Found\r\nLocation: http://10.0.0.1:{port}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        await using var proxy = new AllowlistProxy(EndpointAllowlist.Parse([$"127.0.0.1:{port}"]));
+
+        var redirected = await SendAsync(proxy.ProxyUri, $"GET http://127.0.0.1:{port}/ HTTP/1.1\r\nHost: x\r\n\r\n");
+        await served;
+        var followed = await SendAsync(proxy.ProxyUri, $"GET http://10.0.0.1:{port}/ HTTP/1.1\r\nHost: x\r\n\r\n");
+
+        // The redirect reaches the client unchanged; only the client could follow it, and that request is decided again.
+        Assert.StartsWith("HTTP/1.1 302 Found", redirected);
+        Assert.StartsWith("HTTP/1.1 403", followed);
+        Assert.Equal(
+            [new ProxyDecision("GET", "127.0.0.1", port, true, "allowlisted"),
+             new ProxyDecision("GET", "10.0.0.1", port, false, "not-allowlisted")],
+            proxy.Decisions.ToArray());
+    }
+
+    [Theory]
+    [InlineData("GET http://127.0.0.1@10.0.0.1:{0}/ HTTP/1.1\r\nHost: 127.0.0.1:{0}\r\n\r\n", "GET", "10.0.0.1", "not-allowlisted")]
+    [InlineData("GET http://10.0.0.1:{0}/ HTTP/1.1\r\nHost: 127.0.0.1:{0}\r\n\r\n", "GET", "10.0.0.1", "not-allowlisted")]
+    [InlineData("CONNECT [::ffff:127.0.0.1]:{0} HTTP/1.1\r\n\r\n", "CONNECT", "[::ffff:127.0.0.1]", "ipv6-not-supported")]
+    [InlineData("CONNECT localhost:{0} HTTP/1.1\r\n\r\n", "CONNECT", "localhost", "hostname-not-supported")]
+    [InlineData("CONNECT 127.0.0.1:70000 HTTP/1.1\r\n\r\n", "CONNECT", "127.0.0.1", "not-allowlisted")]
+    [InlineData("CONNECT 2130706433:{0} HTTP/1.1\r\n\r\n", "CONNECT", "2130706433", "hostname-not-supported")]
+    public async Task Proxy_DecidesOnTheRequestTargetNotOnHostHeadersOrAlternateForms(string template, string method, string host,
+        string reason)
+    {
+        await using var proxy = new AllowlistProxy(EndpointAllowlist.Parse(["127.0.0.1:9"]));
+        const int port = 9;
+
+        var response = await SendAsync(proxy.ProxyUri, string.Format(template, port));
+
+        Assert.StartsWith("HTTP/1.1 403", response);
+        var decision = Assert.Single(proxy.Decisions);
+        Assert.Equal((method, host, false, reason), (decision.Method, decision.Host, decision.Allowed, decision.Reason));
+    }
+
+    [Theory]
+    [InlineData("GET / HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n")]
+    [InlineData("GET https://127.0.0.1:9/ HTTP/1.1\r\n\r\n")]
+    [InlineData("connect 127.0.0.1:9 HTTP/1.1\r\n\r\n")]
+    [InlineData("CONNECT 127.0.0.1 HTTP/1.1\r\n\r\n")]
+    [InlineData("GET http://127.0.0.1:9/ HTTP/1.1 extra\r\n\r\n")]
+    public async Task Proxy_RefusesOriginFormOtherSchemesAndMalformedRequestLines(string request)
+    {
+        await using var proxy = new AllowlistProxy(EndpointAllowlist.Parse(["127.0.0.1:9"]));
+
+        var response = await SendAsync(proxy.ProxyUri, request);
+
+        Assert.StartsWith("HTTP/1.1 400", response);
+        Assert.Equal("malformed-request", Assert.Single(proxy.Decisions).Reason);
+    }
+
+    [Fact]
+    public async Task Proxy_ClosesOversizeHeadersWithoutADecision()
+    {
+        await using var proxy = new AllowlistProxy(EndpointAllowlist.Parse(["127.0.0.1:9"]));
+        using var client = new TcpClient();
+        await client.ConnectAsync(proxy.ProxyUri.Host, proxy.ProxyUri.Port);
+        var stream = client.GetStream();
+        await stream.WriteAsync(Encoding.ASCII.GetBytes("GET http://127.0.0.1:9/ HTTP/1.1\r\nX-Pad: " + new string('a', 17 * 1024)));
+
+        int read;
+        try
+        {
+            read = await stream.ReadAsync(new byte[16]).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        catch (IOException)
+        {
+            read = 0; // A reset is also a close.
+        }
+        Assert.Equal(0, read);
+        Assert.Empty(proxy.Decisions);
+    }
+
+    [Fact]
+    public async Task Proxy_ResolvesServiceHostsPerConnectionSoRebindingToAPrivateAddressIsRefused()
+    {
+        int lookups = 0;
+        // The first answer stands in for a public service address; a later answer rebinds the name to a private address.
+        var services = new ServiceAllowlist(["api.example.test"], (_, _) => Task.FromResult(Interlocked.Increment(ref lookups) == 1
+            ? new[] { IPAddress.Parse("140.82.112.6") } : new[] { IPAddress.Parse("10.0.0.5") }));
+
+        Assert.Equal((IPAddress.Parse("140.82.112.6"), "service-allowlisted"),
+            await services.ResolveAsync("api.example.test", CancellationToken.None));
+        await using var proxy = new AllowlistProxy(EndpointAllowlist.Parse(["192.0.2.1:443"]), services);
+        var rebound = await SendAsync(proxy.ProxyUri, "CONNECT api.example.test:443 HTTP/1.1\r\n\r\n");
+
+        Assert.StartsWith("HTTP/1.1 403", rebound);
+        Assert.Equal([new ProxyDecision("CONNECT", "api.example.test", 443, false, "service-resolution-refused")],
+            proxy.Decisions.ToArray());
+        Assert.Equal(2, lookups);
+    }
+
+    private static async Task RespondOnceAsync(TcpListener listener, string response)
+    {
+        using var client = await listener.AcceptTcpClientAsync();
+        var stream = client.GetStream();
+        var received = new StringBuilder();
+        var buffer = new byte[1024];
+        while (!received.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
+            received.Append(Encoding.Latin1.GetString(buffer, 0, await stream.ReadAsync(buffer)));
+        await stream.WriteAsync(Encoding.Latin1.GetBytes(response));
     }
 
     [Fact]
