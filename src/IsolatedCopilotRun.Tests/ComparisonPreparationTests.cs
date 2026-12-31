@@ -549,6 +549,9 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
     {
         var valid = ComparisonPreflight.Effective("first", new(ModelStrategyKind.Fixed, "gpt-6-luna"));
         var second = ComparisonPreflight.Effective("second", new(ModelStrategyKind.Fixed, "gpt-6.1-terra"));
+        // Matches its own effective permissions, so only the missing or malformed admission contract is wrong.
+        var withMcp = ComparisonPreflight.Effective(new ConfigurationDraft("second", new(ModelStrategyKind.Fixed, "gpt-6.1-terra"),
+            McpServers: [new("notes", ["python3", "notes.py"], ["read_note"])]));
         var task = new ComparisonCore.TaskDefinition("task", "pinned-commit", "Change the sample output", "missing-image", TaskLimits.DefaultRunTimeout,
             TimeSpan.FromMinutes(2), [new("acceptance", "python-line", Arguments: ["sample.py", "expected"])],
             "missing-repository", "missing-baseline", PreparedState: "missing-state");
@@ -562,7 +565,8 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
             second with { Permissions = [.. second.Permissions.Skip(1)] },
             second with { InitialContext = ["Extra instructions"] },
             second with { McpServers = [new("notes", ["python3", "notes.py"], ["read_note"])] },
-            second with { McpServers = [new("notes", ["python3", "notes.py"], ["read_note"], "not-a-contract")] },
+            withMcp,
+            withMcp with { McpServers = [withMcp.McpServers[0] with { Contract = "not-a-contract" }] },
             second with { TaskNetwork = TaskNetworkMode.Unrestricted },
             second with { WebTools = true }
         })

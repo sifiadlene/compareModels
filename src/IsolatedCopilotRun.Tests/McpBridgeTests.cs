@@ -84,6 +84,11 @@ public sealed class McpBridgeTests : IDisposable
         { "completed", 4, "", "more output" },
         { "completed", 5, "", "refused initialization" },
         { "completed", 6, "", "could not run" },
+        { "completed", 7, "", "its command was not found" },
+        { "failed", null, "", "could not run" },
+        { "completed", 0, Listing(ReadNote.Replace("\"description\":\"Read a note by key.\"", "\"description\":5")), "malformed" },
+        { "completed", 0, Listing(ReadNote.Replace("\"description\":\"The note key.\"", "\"description\":1")), "unsupported input schema" },
+        { "completed", 0, Listing(ReadNote.Replace("\"required\":[\"key\"]", "\"required\":\"key\"")), "unsupported input schema" },
         { "completed", 127, "python3: not found", "python3" },
         { "completed", 0, "not json", "malformed" },
         { "completed", 0, "[]", "malformed" },
@@ -215,6 +220,10 @@ public sealed class McpBridgeTests : IDisposable
             new("rejected", "", null, "output contains a registered secret") },
         { "completed", 2, "", new("rejected", "", null, "MCP server closed before responding") },
         { "completed", 3, "", new("rejected", "", null, "malformed MCP reply") },
+        { "completed", 5, "", new("rejected", "", null, "MCP server refused initialization") },
+        { "completed", 7, "", new("rejected", "", null, "MCP server command not found") },
+        { "completed", 127, "", new("rejected", "", null, "python3 is not available in the Task image") },
+        { "completed", 0, CallResult("""{"content":[{"text":"untyped"}]}"""), new("rejected", "", null, "malformed MCP reply") },
         { "timeout", null, "", new("rejected", "", null, "timed out after 60 seconds") },
         { "oversize", null, "", new("rejected", "", null, "MCP reply exceeds the output limit") }
     };
@@ -269,6 +278,85 @@ public sealed class McpBridgeTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             bridge.CallAsync(bridge.Tools[0], new() { ["key"] = "k" }, cancel.Token));
         Assert.Equal(1, _kills);
+    }
+
+    [Fact]
+    public async Task Listing_RefusesWhenAFailedServerCannotBeStopped()
+    {
+        _next = () => new("timeout", null, "");
+        _kill = () => throw new InvalidOperationException("survivors");
+
+        var refusal = await Assert.ThrowsAsync<ComparisonBlockedException>(() => Bridge().ListAsync(CancellationToken.None));
+
+        Assert.Contains("workload cleanup unverified", refusal.Message);
+    }
+
+    [Fact]
+    public async Task Call_ATimeoutWhoseServerCannotBeStoppedReportsUnverifiedCleanup()
+    {
+        var bridge = Bridge();
+        await bridge.ListAsync(CancellationToken.None);
+        _next = () => new("timeout", null, "");
+        _kill = () => throw new InvalidOperationException("survivors");
+
+        Assert.Equal("MCP workload cleanup unverified",
+            (await bridge.CallAsync(bridge.Tools[0], new() { ["key"] = "k" }, CancellationToken.None)).Reason);
+    }
+
+    [Fact]
+    public async Task Functions_AcceptJsonNodeAndClrArgumentsAndCheckNulls()
+    {
+        var bridge = Bridge();
+        await bridge.ListAsync(CancellationToken.None);
+        var configuration = ComparisonPreflight.Effective(new ConfigurationDraft("mcp", new(ModelStrategyKind.Fixed, "model"),
+            McpServers: [Notes]));
+        var handlers = new HostToolHandlers((_, _, _, _) => throw new InvalidOperationException(), () => Task.CompletedTask,
+            _evidence, configuration: configuration);
+        var function = Assert.Single(bridge.CreateFunctions(handlers));
+        _next = () => new("completed", 0, CallResult("""{"content":[{"type":"text","text":"ok"}]}"""));
+
+        await function.InvokeAsync(new() { ["key"] = JsonValue.Create("k"), ["limit"] = 3 });
+        Assert.Equal("""{"name":"read_note","arguments":{"key":"k","limit":3}}""",
+            JsonNode.Parse(_calls[^1].StandardInput!)!["params"]!.ToJsonString());
+        int dispatched = _calls.Count;
+        var rejected = await function.InvokeAsync(new() { ["key"] = null });
+        Assert.Equal("argument 'key' must be a string",
+            Assert.IsType<JsonElement>(rejected).Deserialize<HostToolResult>(JsonSerializerOptions.Web)!.Reason);
+        Assert.Equal(dispatched, _calls.Count);
+    }
+
+    [Fact]
+    public async Task Functions_CallerCancellationStopsTheServerAndRecordsTheCancelledCall()
+    {
+        var bridge = new McpBridge(Notes, async (commandLine, standardInput, timeout, token) =>
+        {
+            _calls.Add((commandLine, standardInput, timeout));
+            if (_calls.Count == 1)
+            {
+                return new("completed", 0, Listing(ReadNote));
+            }
+            await Task.Delay(Timeout.Infinite, token);
+            return new("completed", 0, "");
+        }, () =>
+        {
+            _kills++;
+            return Task.CompletedTask;
+        }, _evidence);
+        await bridge.ListAsync(CancellationToken.None);
+        var configuration = ComparisonPreflight.Effective(new ConfigurationDraft("mcp", new(ModelStrategyKind.Fixed, "model"),
+            McpServers: [Notes]));
+        var handlers = new HostToolHandlers((_, _, _, _) => throw new InvalidOperationException(), () => Task.CompletedTask,
+            _evidence, configuration: configuration);
+        var function = Assert.Single(bridge.CreateFunctions(handlers));
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await function.InvokeAsync(new() { ["key"] = "k" }, cancel.Token));
+
+        Assert.True(_kills >= 1);
+        var record = JsonNode.Parse(File.ReadAllLines(Path.Combine(_root, "evidence", "tools.jsonl"))[^1])!;
+        Assert.Equal("mcp_notes_read_note", record["tool"]!.GetValue<string>());
+        Assert.Contains("cancelled", record.ToJsonString());
     }
 
     [Fact]
