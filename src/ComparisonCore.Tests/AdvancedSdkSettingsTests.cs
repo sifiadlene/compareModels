@@ -106,6 +106,7 @@ public sealed class AdvancedSdkSettingsTests
     {
         var requested = new AdvancedSdkSettings(
             [new(AdvancedSdkControl.ToolSearch, false), new(AdvancedSdkControl.FileTracking, true)], "Use clear names.\n");
+        requested.Validate(_ => false);
         var restored = JsonSerializer.Deserialize<AdvancedSdkSettings>(JsonSerializer.Serialize(requested))!;
 
         Assert.True(requested.HasSameInputs(restored));
@@ -116,5 +117,57 @@ public sealed class AdvancedSdkSettingsTests
         Assert.False(requested.HasSameInputs(null));
         Assert.True(new AdvancedSdkSettings(Options: []).HasSameInputs(null));
         Assert.True(new AdvancedSdkSettings().HasSameInputs(new AdvancedSdkSettings(Options: [])));
+    }
+
+    [Fact]
+    public void UnscreenedOrSecretInstructionsCannotBeSerialized()
+    {
+        const string credential = "synthetic-registered-secret";
+        var unscreened = new AdvancedSdkSettings(Instructions: $"Be brief. {credential}");
+        AssertNotWritten(unscreened, credential);
+
+        Assert.Throws<UnsafeDraftException>(() => unscreened.Validate(text => text.Contains(credential, StringComparison.Ordinal)));
+        AssertNotWritten(unscreened, credential);
+
+        var screened = new AdvancedSdkSettings(Instructions: "Be brief.");
+        screened.Validate(_ => false);
+        AssertNotWritten(screened with { Instructions = $"Be brief. {credential}" }, credential);
+        AssertNotWritten(new { Nested = screened with { Instructions = credential } }, credential);
+        Assert.Contains("Be brief.", JsonSerializer.Serialize(screened));
+    }
+
+    [Fact]
+    public void RestoredInstructionsMustBeScreenedAgainBeforeTheyAreWrittenAgain()
+    {
+        var screened = new AdvancedSdkSettings(Instructions: "Be brief.");
+        screened.Validate(_ => false);
+        var restored = JsonSerializer.Deserialize<AdvancedSdkSettings>(JsonSerializer.Serialize(screened))!;
+
+        Assert.Equal(screened, restored);
+        Assert.Throws<UnsafeDraftException>(() => JsonSerializer.Serialize(restored));
+        restored.Validate(_ => false);
+        Assert.Equal(JsonSerializer.Serialize(screened), JsonSerializer.Serialize(restored));
+    }
+
+    [Fact]
+    public void SettingsWithoutInstructionsSerializeWithoutScreening()
+    {
+        var options = new AdvancedSdkSettings(Options: [new(AdvancedSdkControl.Citations, true)]);
+        var restored = JsonSerializer.Deserialize<AdvancedSdkSettings>(JsonSerializer.Serialize(options))!;
+        Assert.True(options.HasSameInputs(restored));
+        Assert.Equal("{}", JsonSerializer.Serialize(new AdvancedSdkSettings()));
+    }
+
+    [Theory]
+    [InlineData("""{"Unknown":true}""")]
+    [InlineData("""{"Instructions":1}""")]
+    [InlineData("""[]""")]
+    public void MalformedPersistedSettingsAreRefused(string json) =>
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<AdvancedSdkSettings>(json));
+
+    private static void AssertNotWritten<T>(T value, string credential)
+    {
+        var failure = Assert.Throws<UnsafeDraftException>(() => JsonSerializer.Serialize(value));
+        Assert.DoesNotContain(credential, failure.Message);
     }
 }

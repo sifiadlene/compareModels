@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace ComparisonCore;
@@ -20,11 +22,16 @@ public enum AdvancedSdkControl
 public readonly record struct AdvancedSdkOption(AdvancedSdkControl Control, bool Enabled);
 
 /// <summary>Explicit requests only. Omitted options do not opt in or claim a verified restriction.</summary>
-public sealed record AdvancedSdkSettings(
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<AdvancedSdkOption> Options = default,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Instructions = null)
+/// <remarks>Instructions are written only after <see cref="Validate"/> screened that exact text.</remarks>
+[JsonConverter(typeof(AdvancedSdkSettingsConverter))]
+public sealed record AdvancedSdkSettings(ImmutableArray<AdvancedSdkOption> Options = default, string? Instructions = null)
 {
     public const int MaxInstructionLength = 8192;
+
+    private static readonly ConditionalWeakTable<AdvancedSdkSettings, string> Screened = new();
+
+    internal bool InstructionsScreened => Instructions is null
+        || Screened.TryGetValue(this, out var screened) && string.Equals(screened, Instructions, StringComparison.Ordinal);
 
     public void Validate(Func<string, bool> containsCredential)
     {
@@ -41,6 +48,7 @@ public sealed record AdvancedSdkSettings(
                 throw new ArgumentException($"Supply 1 to {MaxInstructionLength} characters of non-blank instruction text "
                     + "without control characters other than line breaks and tabs.");
             }
+            Screened.AddOrUpdate(this, text);
         }
     }
 
@@ -89,4 +97,53 @@ public sealed record AdvancedSdkSettings(
         (options.IsDefault ? [] : options).OrderBy(option => option.Control);
 
     public override string ToString() => nameof(AdvancedSdkSettings);
+}
+
+internal sealed class AdvancedSdkSettingsConverter : JsonConverter<AdvancedSdkSettings>
+{
+    public override AdvancedSdkSettings Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.StartObject)
+        {
+            throw new JsonException("Advanced SDK settings must be a JSON object.");
+        }
+        ImmutableArray<AdvancedSdkOption> controls = default;
+        string? instructions = null;
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            string name = reader.GetString()!;
+            reader.Read();
+            switch (name)
+            {
+                case nameof(AdvancedSdkSettings.Options):
+                    controls = JsonSerializer.Deserialize<ImmutableArray<AdvancedSdkOption>>(ref reader, options);
+                    break;
+                case nameof(AdvancedSdkSettings.Instructions) when reader.TokenType == JsonTokenType.String:
+                    instructions = reader.GetString();
+                    break;
+                default:
+                    throw new JsonException("Advanced SDK settings contain an unknown or malformed property.");
+            }
+        }
+        return new AdvancedSdkSettings(controls, instructions);
+    }
+
+    public override void Write(Utf8JsonWriter writer, AdvancedSdkSettings value, JsonSerializerOptions options)
+    {
+        if (!value.InstructionsScreened)
+        {
+            throw new UnsafeDraftException("Selected instructions were not screened for the configured Copilot credential, so they were not written.");
+        }
+        writer.WriteStartObject();
+        if (!value.Options.IsDefaultOrEmpty)
+        {
+            writer.WritePropertyName(nameof(AdvancedSdkSettings.Options));
+            JsonSerializer.Serialize(writer, value.Options, options);
+        }
+        if (value.Instructions is { } text)
+        {
+            writer.WriteString(nameof(AdvancedSdkSettings.Instructions), text);
+        }
+        writer.WriteEndObject();
+    }
 }
