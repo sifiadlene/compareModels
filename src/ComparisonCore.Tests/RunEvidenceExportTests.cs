@@ -291,6 +291,14 @@ public sealed class RunEvidenceExportTests : IDisposable
     [InlineData("json_set(payload, '$.Evaluation', json('{\"Commands\":[{\"Tests\":[{\"Outcome\":999}]}]}'))")]
     [InlineData("json_set(payload, '$.Usage', json('{\"Attribution\":[null]}'))")]
     [InlineData("json_set(payload, '$.Models', json('{}'))")]
+    [InlineData("json_set(payload, '$.Models', json('{\"ModelIds\":[\" \"]}'))")]
+    [InlineData("json_remove(payload, '$.TaskId')")]
+    [InlineData("json_set(payload, '$.TaskId', ' ')")]
+    [InlineData("json_set(payload, '$.ConfigurationId', NULL)")]
+    [InlineData("json_set(payload, '$.ConfigurationId', '')")]
+    [InlineData("json_set(payload, '$.RequestedStrategy', json('{\"Kind\":0}'))")]
+    [InlineData("json_set(payload, '$.Evaluation', json('{\"Commands\":[{\"CheckId\":null,\"Tests\":[]}]}'))")]
+    [InlineData("json_set(payload, '$.Evaluation', json('{\"Commands\":[{\"CheckId\":\"check\",\"Tests\":[{\"Name\":\" \"}]}]}'))")]
     public async Task UnreadableRunKeepsItsOriginalSlotAndOwnedEvidence(string expression)
     {
         Guid comparisonId;
@@ -338,6 +346,104 @@ public sealed class RunEvidenceExportTests : IDisposable
         using var reopened = Open();
         Assert.Empty(reopened.GetComparisons());
         Assert.Equal(1, reopened.QuarantinedHistoryRows);
+    }
+
+    [Theory]
+    [InlineData("$.Tasks[0].Id", null)]
+    [InlineData("$.Tasks[0].Id", " ")]
+    [InlineData("$.Tasks[0].StartingCommit", null)]
+    [InlineData("$.Tasks[0].PreparedEnvironment", "")]
+    [InlineData("$.Tasks[0].Prompt", null)]
+    [InlineData("$.Tasks[0].Checks[0].Id", " ")]
+    [InlineData("$.Tasks[0].Checks[0].Command", null)]
+    [InlineData("$.Configurations[0].Id", null)]
+    [InlineData("$.Configurations[0].Id", "")]
+    [InlineData("$.Configurations[0].Strategy.ModelId", " ")]
+    [InlineData("$.Configurations[0].McpServers[0].Name", null)]
+    public async Task MissingComparisonIdentifiersAreQuarantined(string path, string? value)
+    {
+        using (var workflow = Open())
+        {
+            var comparison = workflow.CreateComparison([new("task", "commit", "prompt", "environment",
+                    TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), [new("check", "command")])],
+                [new("configuration", new(ModelStrategyKind.Fixed, "model"), [], [], [],
+                    McpServers: [new("server", ["run"], ["tool"])])], 1);
+            await workflow.ExecuteAsync(comparison.Id, 1);
+        }
+        using (var connection = Connect())
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "UPDATE comparisons SET payload = json_set(payload, $path, $value)";
+            command.Parameters.AddWithValue("$path", path);
+            command.Parameters.AddWithValue("$value", (object?)value ?? DBNull.Value);
+            Assert.Equal(1, command.ExecuteNonQuery());
+        }
+        using var reopened = Open();
+        Assert.Empty(reopened.GetComparisons());
+        Assert.Equal(2, reopened.QuarantinedHistoryRows);
+    }
+
+    [Theory]
+    [InlineData("tasks", null, null)]
+    [InlineData("tasks", "$.Draft.RepositoryPath", null)]
+    [InlineData("tasks", "$.Draft.Commit", null)]
+    [InlineData("tasks", "$.Draft.Prompt", null)]
+    [InlineData("tasks", "$.Draft.Packages", null)]
+    [InlineData("tasks", "$.Draft.SetupCommand", null)]
+    [InlineData("tasks", "$.Draft.AcceptanceCommand", null)]
+    [InlineData("configurations", null, null)]
+    [InlineData("configurations", "$.Draft.Name", null)]
+    [InlineData("configurations", "$.Draft.Name", " ")]
+    [InlineData("configurations", "$.Draft.Strategy.ModelId", "")]
+    [InlineData("configurations", "$.Draft.McpServers", "[{\"Name\":\" \",\"Command\":[\"run\"],\"AllowedTools\":[]}]")]
+    public void SavedRecordsWithoutRequiredTextAreQuarantined(string table, string? path, string? value)
+    {
+        using (Open())
+        {
+        }
+        string id = Guid.NewGuid().ToString("N");
+        string payload = table == "tasks"
+            ? $$$"""{"Id":"{{{Guid.ParseExact(id, "N")}}}","Draft":{"RepositoryPath":"repository","Commit":"commit","Prompt":"prompt","Packages":"","SetupCommand":"","AcceptanceCommand":"check","AcceptanceArguments":[],"Limits":{"RunTimeout":"00:10:00"}},"Preparation":{"Status":0},"PreparedAt":"2026-01-01T00:00:00+00:00"}"""
+            : $$$"""{"Id":"{{{Guid.ParseExact(id, "N")}}}","Draft":{"Name":"configuration","Strategy":{"Kind":0,"ModelId":"model"}},"SavedAt":"2026-01-01T00:00:00+00:00"}""";
+        using (var connection = Connect())
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = path is null
+                ? $"INSERT INTO {table} VALUES ($id, $payload)"
+                : $"INSERT INTO {table} VALUES ($id, json_set($payload, $path, {(value?.StartsWith('[') == true ? "json($value)" : "$value")}))";
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$payload", payload);
+            command.Parameters.AddWithValue("$path", (object?)path ?? DBNull.Value);
+            command.Parameters.AddWithValue("$value", (object?)value ?? DBNull.Value);
+            Assert.Equal(1, command.ExecuteNonQuery());
+        }
+        using var reopened = Open();
+        int kept = table == "tasks" ? reopened.GetSavedTasks().Length : reopened.GetSavedConfigurations().Length;
+        Assert.Equal(path is null ? (1, 0) : (0, 1), (kept, reopened.QuarantinedHistoryRows));
+    }
+
+    [Fact]
+    public async Task ExportKeepsOtherRunsWhenOneRetainedRunHasNoIdentifiers()
+    {
+        Guid comparisonId;
+        Guid damaged;
+        using (var workflow = Open(new(new(RunOutcome.Finished, Artifacts: new("patch")))))
+        {
+            comparisonId = Create(workflow, 2).Id;
+            await workflow.ExecuteAsync(comparisonId, 2);
+            damaged = workflow.GetRuns(comparisonId)[1].Id;
+        }
+        UpdateHistory($"UPDATE runs SET payload = json_remove(payload, '$.TaskId', '$.ConfigurationId') WHERE id = '{damaged:N}'");
+        using var reopened = Open();
+        string destination = Path.Combine(_root, "partial.zip");
+        reopened.ExportRunEvidence(comparisonId, destination, []);
+        using var archive = ZipFile.OpenRead(destination);
+        using var json = ReadResults(archive);
+        var rows = json.RootElement.GetProperty("runs").EnumerateArray().Select(row => row.GetProperty("run")).ToArray();
+        Assert.Equal(2, rows.Length);
+        Assert.Equal(["Finished", "Interrupted"], rows.Select(row => row.GetProperty("outcome").GetString()));
+        Assert.All(rows, row => Assert.Equal("task", row.GetProperty("taskId").GetString()));
+        Assert.Contains("unreadable", rows[1].GetProperty("diagnostic").GetString());
     }
 
     [Fact]
