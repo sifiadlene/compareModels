@@ -2128,8 +2128,10 @@ public sealed class ComparisonWorkflowTests : IDisposable
             })]
         }, Controls: AdvancedControls));
 
-        await Assert.ThrowsAsync<ComparisonBlockedException>(() =>
+        var failure = await Assert.ThrowsAsync<ComparisonBlockedException>(() =>
             workflow.PrepareComparisonAsync(Strategies(Fixed("Memory off", "model-m") with { Advanced = requested })));
+        Assert.Contains("changed a requested Configuration setting", failure.Message);
+        Assert.Contains("not substituted", failure.Message);
         Assert.Empty(workflow.GetComparisons());
     }
 

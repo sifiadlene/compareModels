@@ -334,7 +334,7 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
                 .Any(pair => pair.First.Id != pair.Second.Name || pair.First.Strategy != pair.Second.Strategy)
                 ? "Preflight did not keep every requested Model strategy, so none was substituted. Review the Configurations."
             : configurations.Zip(draft.Configurations).Any(pair => !KeepsSettings(pair.First, pair.Second))
-                ? "Preflight changed a requested tool or reasoning setting, so the Configuration was not substituted. Review the Configurations."
+                ? "Preflight changed a requested Configuration setting, so the Configuration was not substituted. Review the Configurations."
             : draft.Task.Limits.CpuCount is not null || draft.Task.Limits.MemoryMiB is not null
                 || draft.Task.Limits.RunTimeout != prepared.Task.RunTimeout
                 || !TaskLimits.IsSupportedRunTimeout(prepared.Task.RunTimeout)
