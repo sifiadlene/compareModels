@@ -647,8 +647,13 @@ public sealed class ComparisonPreparationTests(ITestOutputHelper output)
         }
     }
 
-    // FromEnvironment and the gate clear the variable for the process, so signed-in tests use the token captured at discovery.
-    private static ComparisonPreflight SignedIn() => new(SignedInCredential.Token);
+    // Signed-in tests use the token captured at discovery, and clear the variable as FromEnvironment does, so WSL
+    // subprocesses started during preflight never inherit it.
+    private static ComparisonPreflight SignedIn()
+    {
+        Environment.SetEnvironmentVariable(SdkRuntimeGate.GitHubTokenVariable, null);
+        return new(SignedInCredential.Token);
+    }
 
     private static ComparisonSnapshot Candidate(string source)
     {
