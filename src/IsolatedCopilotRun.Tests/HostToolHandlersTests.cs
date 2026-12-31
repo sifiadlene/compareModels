@@ -178,6 +178,29 @@ public sealed class HostToolHandlersTests : IDisposable
     }
 
     [Fact]
+    public void SessionOptions_TurnAmbientContextAndStateOffExplicitlyForEverySession()
+    {
+        var configuration = ComparisonPreflight.Effective(new ComparisonCore.ConfigurationDraft("explicit",
+            new(ComparisonCore.ModelStrategyKind.Fixed, "test-model")));
+        foreach (var options in new[]
+        {
+            SdkRuntimeGate.CreateSessionOptions(_evidence, new SdkUsageEvidence(_evidence), [], "test-model", configuration),
+            SdkRuntimeGate.CreateSessionOptions(_evidence, new SdkUsageEvidence(_evidence), [])
+        })
+        {
+            Assert.False(options.EnableConfigDiscovery);
+            Assert.True(options.Instructions?.SkipCustomInstructions);
+            Assert.False(options.Skills?.Enabled);
+            Assert.False(options.State?.Memory?.Enabled);
+            Assert.False(options.State?.EnableCrossSessionStore);
+            Assert.True(options.State?.SkipEmbeddingRetrieval);
+            Assert.False(options.Tools?.Search?.Enabled);
+            Assert.False(options.Hooks?.EnableRepositoryHooks);
+            Assert.False(options.Hooks?.EnableHostHooks);
+            Assert.False(options.GitHub?.TelemetryEnabled);
+        }
+    }
+    [Fact]
     public async Task SdkDefinitions_ForwardNamedArgumentsAndReturnHandlerOutput()
     {
         var definitions = SdkRuntimeGate.CreateToolDefinitions(Handlers());

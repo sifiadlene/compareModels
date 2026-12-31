@@ -272,8 +272,8 @@ unsandboxed fallback.
   `create`, `edit`, `glob`, `grep`) as a verified visibility setting, tool
   permission denial as a separate verified setting (a denied tool stays
   visible; denial wins), and reasoning effort as experimental, offered only
-  from the model's catalog list. Memory and reasoning summaries are marked
-  unsupported. Preflight and every Run verify the session
+  from the model's catalog list. Reasoning summaries are marked unsupported,
+  and memory follows the advanced SDK matrix below. Preflight and every Run verify the session
   initializes exactly the visible tools and reports the requested reasoning
   effort; otherwise the Configuration is refused, never substituted.
 * Provide blocked, allowlisted, and unrestricted task network policies.
@@ -290,7 +290,39 @@ unsandboxed fallback.
 * Use explicit contextual inputs rather than ambient host configuration.
   Each Run receives fresh conversation and session state. Memory starts empty
   or from a fixed Task seed through a supported mechanism, never from a
-  previous Run.
+  previous Run. Every protected session explicitly turns off host config
+  discovery, custom instruction files, skills, repository and host hooks,
+  memory, the cross-session store, embedding retrieval, tool search and
+  session telemetry, and the effective Configuration records this. A
+  Configuration may also request advanced SDK controls explicitly; the
+  workflow refuses any request the runtime does not mark Verified before
+  preparation, and the adapter checks it again at revalidation. Nothing
+  experimental or unverified is enabled. The capability matrix for SDK
+  2.0.16, runtime 1.0.129 and the fixed-model protected strategy (issue #12;
+  a test keeps it equal to `ComparisonPreflight.DescribeControls`):
+
+<!-- advanced-sdk-matrix -->
+| Control | Support | Basis |
+| --- | --- | --- |
+| Memory off | Verified | Set off; the verified tool set has no memory tool; each Run's agent workload starts empty and is deleted |
+| Memory on | Unsupported | No supported empty or fixed-seed start in the Task workload; the memory store callback is experimental |
+| Skills off | Verified | Set off with no skill directories; the verified tool set has no skill tool |
+| Skills on | Unsupported | No verified explicit skill selection in the Task workload |
+| Agent delegation off | Verified | Only host-owned tools are visible and the initialized tool set is verified every Run |
+| Agent delegation on | Unsupported | Sub-agents would act outside the host-owned tool verification |
+| Retrieval off | Verified | Embedding retrieval skipped, cross-session store off, fresh agent workload per Run |
+| Retrieval on | Unsupported | Could carry content from earlier attempts |
+| Tool search off | Verified | Set off; the exact tool-set check refuses deferred or search tools |
+| Tool search on | Unsupported | Deferred tools defeat the exact tool-set verification |
+| Context management off | Unverified | Runtime default; compaction is not reported |
+| Context management on | Unverified | Runtime default; compaction is not reported |
+| Citations off | Unverified | Not set or reported |
+| Citations on | Experimental | `EnableCitations` is experimental in the SDK; never enabled |
+| Telemetry off | Unverified | Always set off, but not reported back |
+| Telemetry on | Unsupported | Not offered |
+| File tracking off | Unverified | Runtime default, not reported; changes come from the workspace patch |
+| File tracking on | Unverified | Runtime default, not reported |
+| Selected instructions | Unverified | Instruction files are never loaded; no check confirms a session applied selected text |
 
 ### Credentials and safety
 
@@ -592,7 +624,7 @@ the MXC WSLc agent workload with `RuntimeConnection.ForTcp(host, port)`.
 | Network | Experimental `Network` proxy callbacks; `allowedUrls` and `sandbox` settings; `Permissions.Sandbox` for MCP | Not an egress firewall; coverage of web tools, remote MCP, and provider-hosted search is unverified |
 | Models | `ListModelsAsync` with policy and billing multiplier; `Inference.ReasoningEffort`; Auto tiers | Documented; a requested reasoning effort must be in the model's `SupportedReasoningEfforts` and reported by `Model.GetCurrentAsync`, otherwise preflight refuses it |
 | Usage | `AssistantUsageEvent`, `SessionAutoModeResolvedEvent`, `SessionUsageCheckpointEvent` | Documented; fields may be absent |
-| Context controls | `Skills`, `Instructions`, `Agents`, `State.Memory`, `Tools.Search`, `Hooks` | Documented |
+| Context controls | `Skills`, `Instructions`, `Agents`, `State.Memory`, `Tools.Search`, `Hooks` | Set off explicitly in every protected session; see the advanced SDK matrix |
 | Lifecycle | `AbortAsync` stops the turn, not processes; `ResumeSessionAsync`, `DeleteSessionAsync` | Documented |
 
 Network enforcement belongs to the MXC WSLc workload boundary.
