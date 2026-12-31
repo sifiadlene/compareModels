@@ -363,6 +363,11 @@ unsandboxed fallback.
   measurement. First-token latency is shown only for a single captured call
   that reports it. These measures describe recorded calls, not complete Run
   coverage, and neither is inferred from elapsed time.
+  Comparison Core measures Evaluation elapsed time around the protected
+  Evaluation, including one that ends in an infrastructure failure; a Run
+  that never reached Evaluation keeps it unavailable. Setup runs once in
+  preflight and its duration is not yet recorded, so summaries show it as
+  unavailable.
 * Keep Correctness, timing, tokens, usage units, and Estimated cost separate.
   Do not compute a composite winner score.
 * Preserve token categories without adding cache or reasoning subsets twice.

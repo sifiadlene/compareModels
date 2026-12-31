@@ -12,7 +12,8 @@ public static class RunTelemetryPresentation
     {
         var text = new StringBuilder($"Agent elapsed: {Duration(run.Timing?.AgentElapsed)}" +
             $"\nAPI duration (reported calls only): {Duration(run.Timing?.ApiDuration)}" +
-            $"\nFirst-token latency (one reported call): {Duration(run.Timing?.FirstTokenLatency)}");
+            $"\nFirst-token latency (one reported call): {Duration(run.Timing?.FirstTokenLatency)}" +
+            $"\nEvaluation duration: {Duration(run.Timing?.EvaluationElapsed)}");
         if (run.Usage is { } usage)
         {
             text.Append($"\nToken usage ({usage.Completeness}): ")

@@ -93,6 +93,8 @@
                           AutomationProperties.AutomationId="ComparisonHistory" />
                 <Button x:Name="RerunButton" Content="Rerun this Comparison" Click="Rerun_Click"
                         AutomationProperties.AutomationId="ComparisonRerun" />
+                <TextBlock x:Name="SummaryText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                           AutomationProperties.AutomationId="ComparisonSummary" />
                 <TextBlock x:Name="ResultText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                            AutomationProperties.AutomationId="ComparisonResult" />
                 <ComboBox x:Name="EventRun" Header="Inspect Run" SelectionChanged="EventRun_SelectionChanged"

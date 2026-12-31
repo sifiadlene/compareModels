@@ -807,6 +807,7 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
                     _history.Save(run);
                 }
                 events.Add(RunEventKind.Evaluating);
+                var evaluation = System.Diagnostics.Stopwatch.StartNew();
                 try
                 {
                     var reports = await evaluator.EvaluateAsync(
@@ -822,6 +823,10 @@ public sealed partial class ComparisonWorkflow(string historyDirectory, IRunExec
                 catch (RunInfrastructureException exception)
                 {
                     run = run with { Evaluation = new([], exception.Message), Cleanup = exception.Cleanup ?? priorCleanup };
+                }
+                finally
+                {
+                    run = run with { Timing = (run.Timing ?? new()) with { EvaluationElapsed = evaluation.Elapsed } };
                 }
             }
             token.ThrowIfCancellationRequested();

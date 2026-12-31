@@ -1453,6 +1453,7 @@ public sealed class ComparisonWorkflowTests : IDisposable
         Assert.Equal(released ? CleanupStatus.Verified : CleanupStatus.Unverified, runs[0].Cleanup);
         Assert.Equal(released ? 2 : 1, dispatches);
         Assert.Equal(RunEventKind.Evaluating, workflow.GetEvents(runs[0].Id)[^2].Kind);
+        Assert.NotNull(runs[0].Timing?.EvaluationElapsed);
     }
 
     [Fact]

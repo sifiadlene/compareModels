@@ -232,9 +232,13 @@ public sealed record ReportedUsage(
     private static long? Nonnegative(long? count) => count < 0 ? null : count;
 }
 
-/// <summary>Independent measurements supplied by the executor; agent elapsed excludes setup and Evaluation.</summary>
+/// <summary>
+/// Independent measurements. The executor supplies agent, API, and first-token timings; agent elapsed excludes setup and
+/// Evaluation. The workflow measures Evaluation elapsed only when Evaluation ran.
+/// </summary>
 public sealed record RunTiming(
-    TimeSpan? AgentElapsed = null, TimeSpan? ApiDuration = null, TimeSpan? FirstTokenLatency = null);
+    TimeSpan? AgentElapsed = null, TimeSpan? ApiDuration = null, TimeSpan? FirstTokenLatency = null,
+    TimeSpan? EvaluationElapsed = null);
 
 /// <summary>An attributable runtime usage quantity, not a monetary estimate.</summary>
 public sealed record ReportedRuntimeUsage
