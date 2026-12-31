@@ -136,6 +136,12 @@ public sealed class HostControlsTests : IDisposable
         Assert.StartsWith(limit, truncated);
         Assert.DoesNotContain("tail", truncated);
         Assert.EndsWith("[truncated]", truncated);
+
+        // An emoji straddling the limit must not leave a lone high surrogate, which UTF-8 artifact writing rejects.
+        string straddling = new string('a', ComparisonRunAdapter.MaxTranscriptCharacters - 1) + "\U0001F600tail";
+        string kept = ComparisonRunAdapter.RetainResponse(null, straddling, Secret)!.Transcript!;
+        Assert.Equal(new string('a', ComparisonRunAdapter.MaxTranscriptCharacters - 1) + "[truncated]", kept);
+        _ = new System.Text.UTF8Encoding(false, throwOnInvalidBytes: true).GetBytes(kept);
     }
 
     [Fact]

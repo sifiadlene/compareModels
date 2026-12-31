@@ -151,9 +151,13 @@ public sealed class ComparisonRunAdapter(ComparisonPreflight preflight) : IRunEx
             return artifacts;
         }
         string transcript = containsSecret(response) ? "[Agent response withheld: it contained a secret.]"
-            : response.Length > MaxTranscriptCharacters ? response[..MaxTranscriptCharacters] + "[truncated]" : response;
+            : response.Length > MaxTranscriptCharacters ? response[..TruncationLength(response)] + "[truncated]" : response;
         return (artifacts ?? new()) with { Transcript = transcript };
     }
+
+    // Never split a surrogate pair: a lone high surrogate cannot be written as UTF-8 evidence.
+    private static int TruncationLength(string response) =>
+        char.IsHighSurrogate(response[MaxTranscriptCharacters - 1]) ? MaxTranscriptCharacters - 1 : MaxTranscriptCharacters;
 
     internal static async Task<(ExecutionResult Result, string? Response)> SubmitAsync(IAgentTurn session, InferenceGuard guard,
         ExecutionRequest request, CancellationTokenSource toolStop, CancellationToken cancellationToken)
