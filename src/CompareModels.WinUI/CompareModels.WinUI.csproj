@@ -13,6 +13,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="CommunityToolkit.WinUI.Controls.SettingsControls" Version="8.3.261208" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
     <ProjectReference Include="..\ComparisonCore\ComparisonCore.csproj" />
     <ProjectReference Include="..\IsolatedCopilotRun\IsolatedCopilotRun.csproj" />

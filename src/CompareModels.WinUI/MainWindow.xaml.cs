@@ -1,8 +1,13 @@
 using System.Collections.Immutable;
+using System.Runtime.InteropServices;
 using System.Text;
 using ComparisonCore;
+using Microsoft.UI;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Graphics;
 
 namespace CompareModels.WinUI;
 
@@ -14,10 +19,23 @@ public sealed partial class MainWindow : Window
     private bool _closeRequested;
     private Guid? _savedTaskId;
     private bool _refreshingTasks;
+    private TaskCompletionSource<bool>? _approval;
+    private HistoryRow[] _historyRows = [];
+    private bool _refreshingHistory;
+    private string _diffText = "Not available.";
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hWnd);
 
     internal MainWindow(Func<ComparisonWorkflow> openWorkflow)
     {
         InitializeComponent();
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(AppTitleBar);
+        double scale = GetDpiForWindow(Win32Interop.GetWindowFromWindowId(AppWindow.Id)) / 96.0;
+        AppWindow.Resize(new SizeInt32((int)(1320 * scale), (int)(860 * scale)));
+        StatusText.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => UpdateStatusSeverity());
+        SetDiff("Not available.");
         Closed += (_, args) =>
         {
             if (_operation is { } operation)
@@ -25,6 +43,7 @@ public sealed partial class MainWindow : Window
                 args.Handled = true;
                 _closeRequested = true;
                 _confirmation?.Hide();
+                _approval?.TrySetResult(false);
                 operation.Cancel();
                 return;
             }
@@ -43,9 +62,31 @@ public sealed partial class MainWindow : Window
             PrepareButton.IsEnabled = false;
             StatusText.Text = $"Could not open local history ({exception.GetType().Name}).";
         }
+        if (History.SelectedItem is not null)
+        {
+            ShowDetail();
+        }
+        else
+        {
+            ShowWizard(0);
+        }
+    }
+
+    private void UpdateStatusSeverity()
+    {
+        string text = StatusText.Text;
+        StatusBar.Severity = text.StartsWith("Blocked", StringComparison.Ordinal) || text.StartsWith("Could not", StringComparison.Ordinal)
+                || text.Contains("could not continue", StringComparison.Ordinal) ? InfoBarSeverity.Error
+            : text.Contains("ancel", StringComparison.Ordinal) || text.StartsWith("Approval declined", StringComparison.Ordinal)
+                ? InfoBarSeverity.Warning
+            : text.StartsWith("Saved", StringComparison.Ordinal) || text.StartsWith("Ready", StringComparison.Ordinal)
+                ? InfoBarSeverity.Success
+            : InfoBarSeverity.Informational;
     }
 
     private void DraftChanged(object sender, TextChangedEventArgs args) => _workflow?.DiscardReview();
+
+    private void NumberDraftChanged(NumberBox sender, NumberBoxValueChangedEventArgs args) => _workflow?.DiscardReview();
 
     private void WithholdCheck_Click(object sender, RoutedEventArgs args) => _workflow?.DiscardReview();
 
@@ -194,12 +235,12 @@ public sealed partial class MainWindow : Window
             return;
         }
         if (!TryReadLimit(CpuLimit.Text, out int? cpu) || !TryReadLimit(MemoryLimit.Text, out int? memory)
-            || !TryReadLimit(ExecutionLimit.Text, out int? executionMinutes) || executionMinutes is not int minutes)
+            || !TryReadNumber(ExecutionLimit, out int? executionMinutes) || executionMinutes is not int minutes)
         {
             StatusText.Text = "Blocked: enter limits as positive whole numbers. The execution limit is required.";
             return;
         }
-        if (!TryReadLimit(Repetitions.Text, out int? repeated) || repeated is not int repetitions)
+        if (!TryReadNumber(Repetitions, out int? repeated) || repeated is not int repetitions)
         {
             StatusText.Text = "Blocked: enter the repetition count as a positive whole number.";
             return;
@@ -275,16 +316,19 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>Shows the approval dialog for a prepared Comparison and, once approved, runs it with a live event feed.</summary>
+    /// <summary>Shows the in-page review for a prepared Comparison and, once approved, runs it with a live event feed.</summary>
     private async Task ReviewAndExecuteAsync(ComparisonWorkflow workflow, Comparison comparison, CancellationToken token)
     {
+        bool started = false;
         try
         {
             int runs = comparison.PlannedRunCount;
             StatusText.Text = "Ready for review. No Run has started.";
-            var review = new StackPanel { Spacing = 12 };
-            review.Children.Add(new TextBlock { Text = Describe(comparison), TextWrapping = TextWrapping.Wrap });
-            review.Children.Add(new ScrollViewer
+            ReviewHost.Children.Clear();
+            ReviewHost.Children.Add(new TextBlock { Text = "Tasks", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
+            ReviewHost.Children.Add(new TextBlock { Text = Describe(comparison), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+            ReviewHost.Children.Add(new TextBlock { Text = "Effective Configurations", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
+            ReviewHost.Children.Add(new ScrollViewer
             {
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollMode = ScrollMode.Auto,
@@ -294,38 +338,42 @@ public sealed partial class MainWindow : Window
             });
             foreach (var warning in comparison.LaunchWarnings)
             {
-                review.Children.Add(new TextBlock { Text = $"Warning: {warning.Message}", TextWrapping = TextWrapping.Wrap });
-            }
-            review.Children.Add(new TextBlock
-            {
-                Text = $"{comparison.Tasks.Length} {(comparison.Tasks.Length == 1 ? "Task" : "Tasks")} × "
-                    + $"{comparison.Configurations.Length} {(comparison.Configurations.Length == 1 ? "Configuration" : "Configurations")} × "
-                    + $"{comparison.Repetitions} {(comparison.Repetitions == 1 ? "repetition" : "repetitions")} = "
-                    + $"{runs} potentially billable {(runs == 1 ? "Run" : "Runs")}, one after another. Every Run of a Task starts "
-                    + "fresh from that Task's prepared starting state; Configuration order rotates each repetition and failed "
-                    + "Runs are not retried. " + RunTelemetryPresentation.InvoiceWarning,
-                TextWrapping = TextWrapping.Wrap
-            });
-            _confirmation = new()
-            {
-                XamlRoot = Root.XamlRoot,
-                Title = runs == 1 ? "Approve one Run?" : $"Approve {runs} Runs?",
-                Content = new ScrollViewer
+                ReviewHost.Children.Add(new InfoBar
                 {
-                    MaxHeight = 420,
-                    Content = review
-                },
-                PrimaryButtonText = runs == 1 ? "Start one Run" : $"Start {runs} Runs",
-                CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Close
-            };
-            if (await _confirmation.ShowAsync() != ContentDialogResult.Primary)
+                    IsOpen = true, IsClosable = false, Severity = InfoBarSeverity.Warning, Title = "Warning", Message = warning.Message
+                });
+            }
+            ReviewRunCount.Text = runs.ToString(System.Globalization.CultureInfo.CurrentCulture);
+            ReviewRunTitle.Text = runs == 1 ? "potentially billable Run" : "potentially billable Runs";
+            ReviewRunText.Text = $"{comparison.Tasks.Length} {(comparison.Tasks.Length == 1 ? "Task" : "Tasks")} × "
+                + $"{comparison.Configurations.Length} {(comparison.Configurations.Length == 1 ? "Configuration" : "Configurations")} × "
+                + $"{comparison.Repetitions} {(comparison.Repetitions == 1 ? "repetition" : "repetitions")} = "
+                + $"{runs} potentially billable {(runs == 1 ? "Run" : "Runs")}, one after another. Every Run of a Task starts "
+                + "fresh from that Task's prepared starting state; Configuration order rotates each repetition and failed "
+                + "Runs are not retried. " + RunTelemetryPresentation.InvoiceWarning;
+            ApproveText.Text = runs == 1 ? "Start one Run" : $"Start {runs} Runs";
+            AutomationProperties.SetName(ApproveButton, runs == 1 ? "Approve and start one Run" : $"Approve and start {runs} Runs");
+            ReviewPanel.Visibility = Visibility.Visible;
+            ShowWizard(2);
+            var approval = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _approval = approval;
+            bool approved;
+            using (token.Register(() => approval.TrySetResult(false)))
+            {
+                approved = await approval.Task;
+            }
+            _approval = null;
+            ReviewPanel.Visibility = Visibility.Collapsed;
+            if (!approved)
             {
                 StatusText.Text = "Approval declined. No Run was started.";
                 return;
             }
-            _confirmation = null;
             token.ThrowIfCancellationRequested();
+            started = true;
+            ShowWizard(3);
+            ViewResultsButton.IsEnabled = false;
+            RunProgress.Visibility = Visibility.Visible;
             StatusText.Text = "Rechecking prerequisites, then starting the approved Runs one at a time.";
             LiveEvents.Text = "";
             var recent = new Queue<string>();
@@ -359,6 +407,10 @@ public sealed partial class MainWindow : Window
         finally
         {
             CancelRunButton.IsEnabled = false;
+            RunProgress.Visibility = Visibility.Collapsed;
+            ReviewPanel.Visibility = Visibility.Collapsed;
+            _approval = null;
+            ViewResultsButton.IsEnabled = started;
         }
     }
 
@@ -369,7 +421,8 @@ public sealed partial class MainWindow : Window
         SaveReviewButton.IsEnabled = ReviewNote.IsEnabled = selection?.CanReview == true;
         ReviewStatus.Text = "";
         RunDetails.Text = "";
-        RunEvents.Text = Diff.Text = "Not available.";
+        RunEvents.Text = "Not available.";
+        SetDiff("Not available.");
         if (_workflow is not { } workflow || EventRun.SelectedItem is not RunChoice choice)
         {
             return;
@@ -380,7 +433,8 @@ public sealed partial class MainWindow : Window
             $"\nCleanup: {Display(run.Cleanup)}\nCandidate snapshot: {Display(run.CandidateIdentity)}\n{run.Diagnostic}\n" +
             (run.Evaluation?.DescribeChecks() ?? "Evaluation: Not available.\nCorrectness: Not available.") +
             "\n" + RunTelemetryPresentation.Describe(run);
-        RunEvents.Text = Diff.Text = "Loading...";
+        RunEvents.Text = "Loading...";
+        SetDiff("Loading...");
         string eventsText;
         string diffText;
         try
@@ -401,7 +455,8 @@ public sealed partial class MainWindow : Window
         if (!_closeRequested && EventRun.SelectedItem == choice)
         {
             RunEvents.Text = eventsText;
-            Diff.Text = diffText;
+            SetDiff(diffText);
+            DiffCaption.Text = $"{choice}. Code diff and agent response; untrusted text.";
         }
 
         static string Preview(string text) => text.Length <= 32_000 ? text
@@ -456,7 +511,7 @@ public sealed partial class MainWindow : Window
 
     private async void Rerun_Click(object sender, RoutedEventArgs args)
     {
-        if (_workflow is not { } workflow || _operation is not null || History.SelectedItem is not HistoryItem item)
+        if (_workflow is not { } workflow || _operation is not null || History.SelectedItem is not HistoryRow item)
         {
             return;
         }
@@ -514,29 +569,21 @@ public sealed partial class MainWindow : Window
 
     private void SetDraftEnabled(bool enabled)
     {
-        foreach (TextBox input in Form.Children.OfType<TextBox>())
+        Control[] inputs =
+        [
+            Repository, Commit, Prompt, Packages, Setup, CheckCommand, CheckArguments, CpuLimit, MemoryLimit, ExecutionLimit,
+            WithholdCheck, PrepareButton, DiscoverButton, SaveConfigurationButton, Strategies, ConfigurationName, VisibleTools,
+            DeniedTools, ReasoningEfforts, AdvancedOptions, TaskNetworkModes, SavedConfigurations, SavedTasks, OtherTasks,
+            Repetitions, NewTaskButton, RerunButton
+        ];
+        foreach (var input in inputs)
         {
             input.IsEnabled = enabled;
         }
-        WithholdCheck.IsEnabled = enabled;
-        PrepareButton.IsEnabled = enabled;
-        DiscoverButton.IsEnabled = enabled;
-        SaveConfigurationButton.IsEnabled = enabled;
-        Strategies.IsEnabled = enabled;
-        ConfigurationName.IsEnabled = enabled;
-        VisibleTools.IsEnabled = enabled;
-        DeniedTools.IsEnabled = enabled;
-        ReasoningEfforts.IsEnabled = enabled;
-        AdvancedOptions.IsEnabled = enabled;
-        TaskNetworkModes.IsEnabled = enabled;
         WebToolsOption.IsEnabled = enabled && _webToolsAvailable;
         McpServers.IsEnabled = enabled && _mcpAvailable;
-        SavedConfigurations.IsEnabled = enabled;
-        SavedTasks.IsEnabled = enabled;
-        OtherTasks.IsEnabled = enabled;
-        Repetitions.IsEnabled = enabled;
-        NewTaskButton.IsEnabled = enabled;
-        RerunButton.IsEnabled = enabled;
+        BusyRing.IsActive = !enabled;
+        BusyRing.Visibility = enabled ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void RefreshTasks(Guid? selected, bool load)
@@ -586,7 +633,7 @@ public sealed partial class MainWindow : Window
         WithholdCheck.IsChecked = draft.WithholdCheck;
         CpuLimit.Text = draft.Limits.CpuCount?.ToString() ?? "";
         MemoryLimit.Text = draft.Limits.MemoryMiB?.ToString() ?? "";
-        ExecutionLimit.Text = draft.Limits.RunTimeout.TotalMinutes.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        ExecutionLimit.Value = draft.Limits.RunTimeout.TotalMinutes;
         var preparation = task.Preparation;
         PreparationText.Text = $"Preparation ({task.PreparedAt.ToLocalTime():g}): {preparation.Status}" +
             $"\nResolved commit: {Display(preparation.StartingCommit)}\nImage digest: {Display(preparation.Environment)}" +
@@ -619,6 +666,21 @@ public sealed partial class MainWindow : Window
         return false;
     }
 
+    private static bool TryReadNumber(NumberBox box, out int? value)
+    {
+        value = null;
+        if (double.IsNaN(box.Value))
+        {
+            return true;
+        }
+        if (box.Value >= 1 && box.Value <= int.MaxValue && Math.Floor(box.Value) == box.Value)
+        {
+            value = (int)box.Value;
+            return true;
+        }
+        return false;
+    }
+
     private void RefreshHistory(Guid? selected = null)
     {
         var workflow = _workflow!;
@@ -626,27 +688,82 @@ public sealed partial class MainWindow : Window
         HistoryStatus.Text = (count != 0
             ? $"{count} unreadable history records were quarantined. " : "") +
             (workflow.HasPendingArtifactDeletions ? "Some artifact deletions are pending; the app retries on restart." : "");
-        selected ??= (History.SelectedItem as HistoryItem)?.Comparison.Id;
-        var items = workflow.GetComparisons().Select(comparison => new HistoryItem(comparison)).ToArray();
-        History.ItemsSource = items;
-        History.SelectedItem = items.FirstOrDefault(item => item.Comparison.Id == selected) ?? items.FirstOrDefault();
+        selected ??= (History.SelectedItem as HistoryRow)?.Comparison.Id;
+        _historyRows = [.. workflow.GetComparisons().Select(comparison => new HistoryRow(comparison))];
+        ApplyHistoryFilter(selected, fallbackToFirst: true);
     }
 
-    private async void HistoryChanged(object sender, SelectionChangedEventArgs args)
+    private void ApplyHistoryFilter(Guid? selected, bool fallbackToFirst)
     {
-        Diff.Text = "Not available.";
+        string filter = HistoryFilter.Text.Trim();
+        var rows = filter.Length == 0 ? _historyRows : [.. _historyRows.Where(row =>
+            row.Comparison.Tasks.Any(task => task.Prompt.Contains(filter, StringComparison.OrdinalIgnoreCase))
+            || row.Comparison.Configurations.Any(config => config.Id.Contains(filter, StringComparison.OrdinalIgnoreCase)))];
+        // A requested Comparison (for example one that just ran) stays listed even when the filter excludes it.
+        if (selected is Guid id && !rows.Any(row => row.Comparison.Id == id)
+            && _historyRows.FirstOrDefault(row => row.Comparison.Id == id) is { } requested)
+        {
+            rows = [requested, .. rows];
+        }
+        _refreshingHistory = true;
+        try
+        {
+            History.ItemsSource = rows;
+            History.SelectedItem = rows.FirstOrDefault(row => row.Comparison.Id == selected)
+                ?? (fallbackToFirst ? rows.FirstOrDefault() : null);
+        }
+        finally
+        {
+            _refreshingHistory = false;
+        }
+        HistoryEmpty.Visibility = rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        HistoryEmpty.Text = _historyRows.Length == 0 ? "No Comparisons yet. Start one with New Comparison." : "No Comparison matches the filter.";
+        LoadComparison();
+    }
+
+    private void HistoryFilter_TextChanged(object sender, TextChangedEventArgs args) =>
+        ApplyHistoryFilter((History.SelectedItem as HistoryRow)?.Comparison.Id, fallbackToFirst: false);
+
+    private void HistoryChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (_refreshingHistory)
+        {
+            return;
+        }
+        LoadComparison();
+        if (History.SelectedItem is not null)
+        {
+            ShowDetail();
+        }
+    }
+
+    private async void LoadComparison()
+    {
+        SetDiff("Not available.");
         EventRun.ItemsSource = null;
         RunEvents.Text = "Not available.";
         ResultText.Text = "";
         SummaryText.Text = "";
-        if (_workflow is not { } workflow || History.SelectedItem is not HistoryItem item)
+        Matrix.Children.Clear();
+        Matrix.RowDefinitions.Clear();
+        Matrix.ColumnDefinitions.Clear();
+        bool selected = History.SelectedItem is HistoryRow;
+        RerunButton.IsEnabled = selected && _operation is null;
+        ExportButton.IsEnabled = DeleteButton.IsEnabled = selected;
+        if (_workflow is not { } workflow || History.SelectedItem is not HistoryRow item)
         {
+            DetailTitle.Text = "No Comparison selected";
+            DetailCaption.Text = "";
             return;
         }
 
+        var comparison = item.Comparison;
+        DetailTitle.Text = item.Title;
+        DetailCaption.Text = $"Comparison · {HistoryRow.Plural(comparison.Tasks.Length, "Task")} × "
+            + $"{HistoryRow.Plural(comparison.Configurations.Length, "Configuration")} × "
+            + $"{HistoryRow.Plural(comparison.Repetitions, "repetition")} · {comparison.Id}";
         try
         {
-            var comparison = item.Comparison;
             var text = new StringBuilder(Describe(comparison)).Append('\n').Append(Settings(comparison.Configurations));
             var runs = await Task.Run(() => workflow.GetRuns(comparison.Id));
             if (_closeRequested || !ReferenceEquals(History.SelectedItem, item))
@@ -654,6 +771,7 @@ public sealed partial class MainWindow : Window
                 return;
             }
             SummaryText.Text = ComparisonSummary.Describe(comparison, runs);
+            BuildDashboard(comparison, runs);
             if (runs.Length == 0)
             {
                 text.Append("\nNo Run was started.");
@@ -671,9 +789,235 @@ public sealed partial class MainWindow : Window
             if (ReferenceEquals(History.SelectedItem, item) && !_closeRequested)
             {
                 ResultText.Text = $"Could not read retained evidence ({exception.GetType().Name}).";
+                SummaryText.Text = ResultText.Text;
             }
         }
     }
+
+    /// <summary>Fills the headline cards and the Task × Configuration grid; every value comes from the recorded Runs.</summary>
+    private void BuildDashboard(Comparison comparison, ImmutableArray<Run> runs)
+    {
+        var terminal = runs.Where(run => run.Outcome != RunOutcome.InProgress).ToArray();
+        KpiRuns.Text = $"{terminal.Length} / {comparison.PlannedRunCount}";
+        KpiRunsDetail.Text = runs.Length == 0 ? "No Run was started" : Outcomes(runs);
+
+        var perConfiguration = comparison.Configurations.Select(config =>
+        {
+            var finished = terminal.Where(run => run.ConfigurationId == config.Id).ToArray();
+            int passed = finished.Count(run => run.Evaluation?.Correctness == Correctness.Passed);
+            int evaluated = passed + finished.Count(run => run.Evaluation?.Correctness == Correctness.Failed);
+            return (config.Id, passed, evaluated,
+                Time: Median(finished.Select(run => run.Timing?.AgentElapsed?.Ticks)),
+                Tokens: Median(finished.Select(run => run.Usage?.TotalTokens)));
+        }).ToArray();
+        var best = perConfiguration.Where(row => row.evaluated > 0)
+            .OrderByDescending(row => (double)row.passed / row.evaluated).ThenByDescending(row => row.evaluated).FirstOrDefault();
+        KpiCorrect.Text = best.Id is null ? "Not available" : $"{best.passed} / {best.evaluated}";
+        KpiCorrectDetail.Text = best.Id ?? "No Run has a Correctness verdict";
+        var fastest = perConfiguration.Where(row => row.Time is not null).OrderBy(row => row.Time).FirstOrDefault();
+        KpiTime.Text = fastest.Id is null ? "Not available" : RunTelemetryPresentation.Duration(TimeSpan.FromTicks((long)fastest.Time!.Value));
+        KpiTimeDetail.Text = fastest.Id ?? "No agent time was measured";
+        var leanest = perConfiguration.Where(row => row.Tokens is not null).OrderBy(row => row.Tokens).FirstOrDefault();
+        KpiTokens.Text = leanest.Id is null ? "Not available" : Compact(leanest.Tokens!.Value);
+        KpiTokensDetail.Text = leanest.Id is null ? "No token usage was reported"
+            : $"{leanest.Id}; input + output, partial reports included";
+
+        // Header row, then one row per Task and Configuration.
+        string[] headers = ["Configuration", "Repetitions", "Correct", "Median agent time", "Median tokens"];
+        foreach (var _ in headers)
+        {
+            Matrix.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        }
+        Matrix.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        for (int column = 0; column < headers.Length; column++)
+        {
+            Place(new TextBlock
+            {
+                Text = headers[column], Margin = new(0, 8, 0, 8),
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            }, 0, column);
+        }
+        int row = 1;
+        foreach (var task in comparison.Tasks)
+        {
+            foreach (var config in comparison.Configurations)
+            {
+                var group = runs.Where(run => run.TaskId == task.Id && run.ConfigurationId == config.Id).ToArray();
+                var finished = group.Where(run => run.Outcome != RunOutcome.InProgress).ToArray();
+                Matrix.RowDefinitions.Add(new() { Height = GridLength.Auto });
+                var label = new StackPanel { Margin = new(0, 10, 0, 10), VerticalAlignment = VerticalAlignment.Center };
+                label.Children.Add(new TextBlock { Text = config.Id, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
+                label.Children.Add(new TextBlock
+                {
+                    Text = comparison.Tasks.Length > 1 ? $"{TaskLabel(comparison, task.Id)} · {Strategy(config.Strategy)}" : Strategy(config.Strategy),
+                    Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                    Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                });
+                Place(label, row, 0);
+
+                var cells = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+                for (int repetition = 0; repetition < comparison.Repetitions; repetition++)
+                {
+                    cells.Children.Add(Cell(comparison, group.FirstOrDefault(run => run.Repetition == repetition), repetition));
+                }
+                Place(cells, row, 1);
+
+                int passed = finished.Count(run => run.Evaluation?.Correctness == Correctness.Passed);
+                int evaluated = passed + finished.Count(run => run.Evaluation?.Correctness == Correctness.Failed);
+                Place(Value(evaluated == 0 ? "Not available" : $"{passed} / {evaluated}"), row, 2);
+                var time = Median(finished.Select(run => run.Timing?.AgentElapsed?.Ticks));
+                Place(Value(time is null ? "Not available" : RunTelemetryPresentation.Duration(TimeSpan.FromTicks((long)time.Value))), row, 3);
+                var tokens = Median(finished.Select(run => run.Usage?.TotalTokens));
+                Place(Value(tokens is null ? "Not available" : Compact(tokens.Value)), row, 4);
+                row++;
+            }
+        }
+
+        static TextBlock Value(string text) => new() { Text = text, VerticalAlignment = VerticalAlignment.Center };
+
+        void Place(FrameworkElement element, int r, int c)
+        {
+            Grid.SetRow(element, r);
+            Grid.SetColumn(element, c);
+            Matrix.Children.Add(element);
+        }
+    }
+
+    private Button Cell(Comparison comparison, Run? run, int repetition)
+    {
+        (string kind, string glyph, string description) = run switch
+        {
+            null => ("Neutral", "\uE738", "no Run record"),
+            { Outcome: RunOutcome.InProgress } => ("Neutral", "\uE916", "in progress"),
+            { Evaluation.Correctness: Correctness.Passed } => ("Passed", "\uE73E", $"{run.Outcome}, Correctness passed"),
+            { Evaluation.Correctness: Correctness.Failed } => ("Failed", "\uE711", $"{run.Outcome}, Correctness failed"),
+            { Outcome: RunOutcome.TimedOut } => ("Warning", "\uE823", "TimedOut, no Correctness verdict"),
+            _ => ("Neutral", "\uE738", $"{run.Outcome}, no Correctness verdict")
+        };
+        string name = $"Repetition {repetition + 1}: {description}";
+        var button = new Button
+        {
+            Padding = new(0), BorderThickness = new(0), Background = null, IsEnabled = run is not null,
+            Content = new Border
+            {
+                Style = (Style)Application.Current.Resources[$"RunCell{kind}Style"],
+                Child = new FontIcon { Glyph = glyph, Style = (Style)Application.Current.Resources[$"RunGlyph{kind}Style"] }
+            }
+        };
+        ToolTipService.SetToolTip(button, run is null ? name : $"{name}. Select to inspect {RunLabel(comparison, run)}.");
+        AutomationProperties.SetName(button, name);
+        if (run is not null)
+        {
+            button.Click += (_, _) =>
+            {
+                EventRun.SelectedItem = (EventRun.ItemsSource as RunChoice[])?.FirstOrDefault(choice => choice.Id == run.Id);
+                DetailTabs.SelectedItem = DetailTabs.Items[1];
+            };
+        }
+        return button;
+    }
+
+    private static decimal? Median(IEnumerable<long?> values)
+    {
+        var measured = values.OfType<long>().Where(value => value >= 0).Order().ToArray();
+        return measured.Length == 0 ? null
+            : measured[(measured.Length - 1) / 2] + (measured[measured.Length / 2] - measured[(measured.Length - 1) / 2]) / 2m;
+    }
+
+    private static string Compact(decimal value) => value >= 1000
+        ? FormattableString.Invariant($"{value / 1000:0.#}k") : FormattableString.Invariant($"{value:0.#}");
+
+    private void SetDiff(string text)
+    {
+        _diffText = text;
+        Diff.ItemsSource = DiffLine.Parse(text);
+    }
+
+    private void CopyDiff_Click(object sender, RoutedEventArgs args)
+    {
+        var package = new DataPackage();
+        package.SetText(_diffText);
+        Clipboard.SetContent(package);
+    }
+
+    private void DetailTabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        if (SummaryPanel is null)
+        {
+            return;
+        }
+        string tab = (sender.SelectedItem?.Tag as string) ?? "Summary";
+        SummaryPanel.Visibility = tab == "Summary" ? Visibility.Visible : Visibility.Collapsed;
+        RunsPanel.Visibility = tab == "Runs" ? Visibility.Visible : Visibility.Collapsed;
+        DiffPanel.Visibility = tab == "Diff" ? Visibility.Visible : Visibility.Collapsed;
+        EvidencePanel.Visibility = tab == "Evidence" ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void ShowDetail()
+    {
+        DetailView.Visibility = Visibility.Visible;
+        WizardView.Visibility = Visibility.Collapsed;
+    }
+
+    private void ShowWizard(int step)
+    {
+        DetailView.Visibility = Visibility.Collapsed;
+        WizardView.Visibility = Visibility.Visible;
+        WizardSteps.SelectedItem = WizardSteps.Items[step];
+        UpdateWizard();
+    }
+
+    private int CurrentStep => WizardSteps.SelectedItem is { Tag: string tag } ? int.Parse(tag, System.Globalization.CultureInfo.InvariantCulture) : 0;
+
+    private void WizardSteps_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args) => UpdateWizard();
+
+    private void UpdateWizard()
+    {
+        if (TaskStep is null)
+        {
+            return;
+        }
+        int step = CurrentStep;
+        TaskStep.Visibility = step == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ConfigurationStep.Visibility = step == 1 ? Visibility.Visible : Visibility.Collapsed;
+        ReviewStep.Visibility = step == 2 ? Visibility.Visible : Visibility.Collapsed;
+        RunStep.Visibility = step == 3 ? Visibility.Visible : Visibility.Collapsed;
+        BackButton.Visibility = step == 0 ? Visibility.Collapsed : Visibility.Visible;
+        NextButton.Visibility = step < 2 ? Visibility.Visible : Visibility.Collapsed;
+        StepCaption.Text = $"Step {step + 1} of 4";
+    }
+
+    private void Back_Click(object sender, RoutedEventArgs args) => ShowWizard(Math.Max(0, CurrentStep - 1));
+
+    private void Next_Click(object sender, RoutedEventArgs args) => ShowWizard(Math.Min(3, CurrentStep + 1));
+
+    private void NewComparison_Click(object sender, RoutedEventArgs args)
+    {
+        _refreshingHistory = true;
+        try
+        {
+            History.SelectedItem = null;
+        }
+        finally
+        {
+            _refreshingHistory = false;
+        }
+        LoadComparison();
+        ShowWizard(_approval is not null ? 2 : _operation is not null && CancelRunButton.IsEnabled ? 3 : 0);
+    }
+
+    private void ViewResults_Click(object sender, RoutedEventArgs args)
+    {
+        if (History.SelectedItem is not null)
+        {
+            ShowDetail();
+        }
+    }
+
+    private void Approve_Click(object sender, RoutedEventArgs args) => _approval?.TrySetResult(true);
+
+    private void Decline_Click(object sender, RoutedEventArgs args) => _approval?.TrySetResult(false);
 
     private async void ExportEvidence_Click(object sender, RoutedEventArgs args) => await ManageHistoryAsync(export: true);
 
@@ -681,7 +1025,7 @@ public sealed partial class MainWindow : Window
 
     private async Task ManageHistoryAsync(bool export)
     {
-        if (_workflow is not { } workflow || _operation is not null || History.SelectedItem is not HistoryItem item)
+        if (_workflow is not { } workflow || _operation is not null || History.SelectedItem is not HistoryRow item)
         {
             return;
         }
@@ -761,6 +1105,7 @@ public sealed partial class MainWindow : Window
             CancelExportButton.IsEnabled = false;
             _confirmation = null;
             _operation = null;
+            RerunButton.IsEnabled = History.SelectedItem is HistoryRow;
             if (_closeRequested)
             {
                 Close();
@@ -893,9 +1238,4 @@ public sealed partial class MainWindow : Window
         public override string ToString() => ConfigurationText.Describe(Option);
     }
 
-    private sealed record HistoryItem(Comparison Comparison)
-    {
-        public string Label => $"{string.Join(" vs ", Comparison.Configurations.Select(config => config.Id))} | "
-            + $"{Comparison.Tasks.Length} Task(s) × {Comparison.Repetitions} | {Comparison.Id}";
-    }
 }
