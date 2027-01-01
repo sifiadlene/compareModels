@@ -34,6 +34,14 @@ public sealed class DiffLine(string text, PatchLineKind kind)
     public string Text { get; } = text;
     public PatchLineKind Kind { get; } = kind;
 
+    // Screen readers announce each line through ToString.
+    public override string ToString() => Kind switch
+    {
+        PatchLineKind.Added => $"Added: {Text}",
+        PatchLineKind.Removed => $"Removed: {Text}",
+        _ => Text.Length == 0 ? "Blank line" : Text
+    };
+
     internal static List<DiffLine> Parse(string patch, string? agentResponse) =>
         [.. ComparisonDashboard.ClassifyPatch(patch, agentResponse).Select(line => new DiffLine(line.Text, line.Kind))];
 }
