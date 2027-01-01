@@ -77,6 +77,19 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    // Narrow windows (for example a small work area at high scaling) get a slimmer history pane, and the content panels
+    // scroll horizontally instead of clipping fixed-width fields. Wide windows keep wrapping text without horizontal scrolling.
+    private void Shell_SizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        bool narrow = args.NewSize.Width < 960;
+        HistoryColumn.Width = new GridLength(narrow ? 240 : 320);
+        foreach (var panel in new[] { SummaryPanel, RunsPanel, EvidencePanel, TaskStep, ConfigurationStep, ReviewStep, RunStep })
+        {
+            panel.HorizontalScrollBarVisibility = narrow ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+            panel.HorizontalScrollMode = narrow ? ScrollMode.Auto : ScrollMode.Disabled;
+        }
+    }
+
     private void UpdateStatusSeverity()
     {
         string text = StatusText.Text;
