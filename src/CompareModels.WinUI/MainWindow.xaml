@@ -2,129 +2,712 @@
     x:Class="CompareModels.WinUI.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:CompareModels.WinUI"
+    xmlns:toolkit="using:CommunityToolkit.WinUI.Controls"
     Title="compareModels">
-    <ScrollViewer x:Name="Root" HorizontalContentAlignment="Stretch">
-        <Grid Padding="24">
-            <StackPanel Spacing="12" MaxWidth="772">
-                <TextBlock Text="Compare Model strategies" Style="{ThemeResource TitleTextBlockStyle}" />
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                    <ComboBox x:Name="SavedTasks" Header="Saved Tasks" PlaceholderText="Reopen a saved Task" MinWidth="420"
-                              DisplayMemberPath="Label" SelectionChanged="SavedTaskChanged"
-                              AutomationProperties.AutomationId="SavedTasks" />
-                    <Button x:Name="NewTaskButton" Content="New Task" Click="NewTask_Click" VerticalAlignment="Bottom"
-                            AutomationProperties.AutomationId="NewTask" />
-                </StackPanel>
-                <TextBlock x:Name="PreparationText" Text="New Task. Not prepared." TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                           AutomationProperties.AutomationId="TaskPreparation" />
-                <ListView x:Name="OtherTasks" Header="Also run these saved Tasks (each is prepared again before review)"
-                          SelectionMode="Multiple" DisplayMemberPath="Label" MaxHeight="160" SelectionChanged="OtherTasksChanged"
-                          AutomationProperties.AutomationId="OtherTasks" />
-                <StackPanel x:Name="Form" Spacing="8">
-                    <TextBox x:Name="Repository" Header="Local Git repository" TextChanged="DraftChanged" />
-                    <TextBox x:Name="Commit" Header="Starting commit" TextChanged="DraftChanged" />
-                    <TextBox x:Name="Prompt" Header="Coding prompt" AcceptsReturn="True" TextWrapping="Wrap" TextChanged="DraftChanged" />
-                    <TextBox x:Name="Packages" Header="Linux build recipe: Debian packages (name or name=version)" Text="python3"
-                             TextChanged="DraftChanged" />
-                    <TextBox x:Name="Setup" Header="Setup command (bash, runs once without network before timing)" AcceptsReturn="True"
-                             TextChanged="DraftChanged" />
-                    <TextBox x:Name="CheckCommand" Header="Protected acceptance command" TextChanged="DraftChanged" />
-                    <TextBox x:Name="CheckArguments" Header="Check arguments (script path, then expected output; trailing blank lines count)" AcceptsReturn="True"
-                             TextChanged="DraftChanged" />
-                    <CheckBox x:Name="WithholdCheck" Content="Mark this check as withheld" Click="WithholdCheck_Click" />
-                    <TextBox x:Name="CpuLimit" Header="CPU limit (cores; not enforceable on this backend, leave blank)" TextChanged="DraftChanged" />
-                    <TextBox x:Name="MemoryLimit" Header="Memory limit (MiB; not enforceable on this backend, leave blank)" TextChanged="DraftChanged" />
-                    <TextBox x:Name="ExecutionLimit" Header="Execution limit per Run (minutes, 1 to 60; default 10)" Text="10" TextChanged="DraftChanged" />
-                </StackPanel>
-                <TextBlock Text="Configurations" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                <StackPanel x:Name="ConfigurationForm" Spacing="8">
+    <Window.SystemBackdrop>
+        <MicaBackdrop />
+    </Window.SystemBackdrop>
+
+    <Grid x:Name="Root">
+        <Grid.Resources>
+            <Style x:Key="DiffLineTextStyle" TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="Cascadia Mono, Consolas" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Padding" Value="12,1" />
+                <Setter Property="TextWrapping" Value="NoWrap" />
+                <Setter Property="IsTextSelectionEnabled" Value="True" />
+            </Style>
+            <local:DiffLineTemplateSelector x:Key="DiffLineSelector">
+                <local:DiffLineTemplateSelector.Plain>
+                    <DataTemplate x:DataType="local:DiffLine">
+                        <TextBlock Text="{x:Bind Text}" Style="{StaticResource DiffLineTextStyle}" />
+                    </DataTemplate>
+                </local:DiffLineTemplateSelector.Plain>
+                <local:DiffLineTemplateSelector.Added>
+                    <DataTemplate x:DataType="local:DiffLine">
+                        <Border Background="{ThemeResource SystemFillColorSuccessBackgroundBrush}">
+                            <TextBlock Text="{x:Bind Text}" Style="{StaticResource DiffLineTextStyle}" />
+                        </Border>
+                    </DataTemplate>
+                </local:DiffLineTemplateSelector.Added>
+                <local:DiffLineTemplateSelector.Removed>
+                    <DataTemplate x:DataType="local:DiffLine">
+                        <Border Background="{ThemeResource SystemFillColorCriticalBackgroundBrush}">
+                            <TextBlock Text="{x:Bind Text}" Style="{StaticResource DiffLineTextStyle}" />
+                        </Border>
+                    </DataTemplate>
+                </local:DiffLineTemplateSelector.Removed>
+                <local:DiffLineTemplateSelector.Hunk>
+                    <DataTemplate x:DataType="local:DiffLine">
+                        <Border Background="{ThemeResource SystemFillColorAttentionBackgroundBrush}">
+                            <TextBlock Text="{x:Bind Text}" Style="{StaticResource DiffLineTextStyle}"
+                                       Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                        </Border>
+                    </DataTemplate>
+                </local:DiffLineTemplateSelector.Hunk>
+                <local:DiffLineTemplateSelector.File>
+                    <DataTemplate x:DataType="local:DiffLine">
+                        <TextBlock Text="{x:Bind Text}" Style="{StaticResource DiffLineTextStyle}" FontWeight="SemiBold" />
+                    </DataTemplate>
+                </local:DiffLineTemplateSelector.File>
+            </local:DiffLineTemplateSelector>
+        </Grid.Resources>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <TitleBar x:Name="AppTitleBar" Title="compareModels" Subtitle="Compare Model strategies">
+            <TitleBar.IconSource>
+                <FontIconSource Glyph="&#xE9D5;" />
+            </TitleBar.IconSource>
+        </TitleBar>
+
+        <Grid Grid.Row="1" x:Name="Shell" SizeChanged="Shell_SizeChanged">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="HistoryColumn" Width="320" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- History pane -->
+            <Grid Padding="12,4,12,12" RowSpacing="8">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Button x:Name="NewComparisonButton" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"
+                        Height="36" Click="NewComparison_Click" AutomationProperties.AutomationId="NewComparison">
                     <StackPanel Orientation="Horizontal" Spacing="8">
-                        <ComboBox x:Name="Strategies" Header="Model strategy" PlaceholderText="Discover strategies first" MinWidth="420"
-                                  DisplayMemberPath="Label" SelectionChanged="Strategies_SelectionChanged"
-                                  AutomationProperties.AutomationId="ModelStrategies" />
-                        <Button x:Name="DiscoverButton" Content="Discover strategies" Click="Discover_Click" VerticalAlignment="Bottom"
-                                AutomationProperties.AutomationId="DiscoverStrategies" />
+                        <FontIcon Glyph="&#xE710;" FontSize="14" />
+                        <TextBlock Text="New Comparison" />
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <ListView x:Name="VisibleTools" Header="Visible tools (none selected: no editing tools)" SelectionMode="Multiple"
-                                  MinWidth="200" MaxHeight="220" AutomationProperties.AutomationId="VisibleTools" />
-                        <ListView x:Name="DeniedTools" Header="Denied tool permissions (stay visible)" SelectionMode="Multiple"
-                                  MinWidth="200" MaxHeight="220" AutomationProperties.AutomationId="DeniedTools" />
-                        <ComboBox x:Name="ReasoningEfforts" Header="Reasoning effort (model catalog only)" MinWidth="200"
-                                  AutomationProperties.AutomationId="ReasoningEffort" />
-                    </StackPanel>
-                    <ListView x:Name="AdvancedOptions" Header="Required SDK restrictions (verified only)" SelectionMode="Multiple"
-                              HorizontalAlignment="Left" MinWidth="200" MaxHeight="220" AutomationProperties.AutomationId="AdvancedOptions" />
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <ComboBox x:Name="TaskNetworkModes" Header="Task network (agent tools; model inference is separate)" MinWidth="200"
-                                  AutomationProperties.AutomationId="TaskNetwork" />
-                        <CheckBox x:Name="WebToolsOption" Content="Web tools (not available on this runtime)" VerticalAlignment="Bottom"
-                                  IsEnabled="False" AutomationProperties.AutomationId="WebTools" />
-                    </StackPanel>
-                    <TextBox x:Name="McpServers" AcceptsReturn="True" MinHeight="60"
-                             Header="Local MCP servers, one per line: name | allowed tools, comma-separated | command. Off when blank. Preflight starts each command in a token-free, network-denied sandbox; its tools can return external information to the model."
-                             TextWrapping="Wrap" AutomationProperties.AutomationId="McpServers" />
-                    <TextBlock x:Name="ControlSupportText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                               AutomationProperties.AutomationId="ConfigurationControls" />
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <TextBox x:Name="ConfigurationName" Header="Configuration name" MinWidth="420"
-                                 AutomationProperties.AutomationId="ConfigurationName" />
-                        <Button x:Name="SaveConfigurationButton" Content="Save Configuration" Click="SaveConfiguration_Click"
-                                VerticalAlignment="Bottom" AutomationProperties.AutomationId="SaveConfiguration" />
-                    </StackPanel>
-                    <ListView x:Name="SavedConfigurations" Header="Saved Configurations (select each one to run)" SelectionMode="Multiple"
-                              DisplayMemberPath="Label" MaxHeight="200" SelectionChanged="ConfigurationsChanged"
-                              AutomationProperties.AutomationId="SavedConfigurations" />
-                </StackPanel>
-                <TextBox x:Name="Repetitions" Header="Repetitions per Task and Configuration" Text="3" MaxWidth="420"
-                         HorizontalAlignment="Left" TextChanged="DraftChanged" AutomationProperties.AutomationId="Repetitions" />
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                    <Button x:Name="PrepareButton" Content="Preflight and review" Click="Prepare_Click"
-                            AutomationProperties.AutomationId="ComparisonPrepare" />
-                    <Button x:Name="CancelRunButton" Content="Cancel Run" Click="CancelRun_Click" IsEnabled="False"
-                            AutomationProperties.AutomationId="RunCancel" />
-                    <Button x:Name="CancelButton" Content="Stop Comparison" Click="Cancel_Click" IsEnabled="False"
-                            AutomationProperties.AutomationId="ComparisonCancel" />
-                </StackPanel>
-                <TextBlock x:Name="StatusText" Text="No Run started." TextWrapping="Wrap"
-                           AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="ComparisonStatus" />
-                <TextBlock x:Name="LiveEvents" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                           AutomationProperties.AutomationId="RunEvents" />
-                <TextBlock Text="Local history" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                <ComboBox x:Name="History" Header="Saved Comparisons" PlaceholderText="Select a Comparison"
-                          DisplayMemberPath="Label" SelectionChanged="HistoryChanged"
-                          AutomationProperties.AutomationId="ComparisonHistory" />
-                <Button x:Name="RerunButton" Content="Rerun this Comparison" Click="Rerun_Click"
-                        AutomationProperties.AutomationId="ComparisonRerun" />
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                    <Button Content="Export evidence" Click="ExportEvidence_Click"
-                            AutomationProperties.AutomationId="ComparisonExport" />
-                    <Button x:Name="CancelExportButton" Content="Cancel export" Click="Cancel_Click"
-                            IsEnabled="False" AutomationProperties.AutomationId="ComparisonExportCancel" />
-                    <Button Content="Delete local history" Click="DeleteHistory_Click"
-                            AutomationProperties.AutomationId="ComparisonDelete" />
-                </StackPanel>
-                <TextBlock x:Name="HistoryStatus" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                </Button>
+                <TextBlock Grid.Row="1" Text="Comparisons" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="4,12,0,0" />
+                <TextBox Grid.Row="2" x:Name="HistoryFilter" PlaceholderText="Filter by prompt or Configuration"
+                         TextChanged="HistoryFilter_TextChanged" AutomationProperties.Name="Filter Comparisons"
+                         AutomationProperties.AutomationId="ComparisonFilter" />
+                <ListView Grid.Row="3" x:Name="History" SelectionChanged="HistoryChanged" Margin="-4,0"
+                          IsItemClickEnabled="True" ItemClick="History_ItemClick"
+                          AutomationProperties.Name="Saved Comparisons" AutomationProperties.AutomationId="ComparisonHistory">
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="local:HistoryRow">
+                            <StackPanel Padding="0,8" Spacing="2">
+                                <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{x:Bind Subtitle}" Style="{StaticResource CaptionTextBlockStyle}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{x:Bind Detail}" Style="{StaticResource CaptionTextBlockStyle}"
+                                           Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+                <TextBlock Grid.Row="3" x:Name="HistoryEmpty" Text="No Comparisons yet. Start one with New Comparison."
+                           TextWrapping="Wrap" Margin="4,8" Visibility="Collapsed"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <TextBlock Grid.Row="4" x:Name="HistoryStatus" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                           Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                            AutomationProperties.LiveSetting="Polite" />
-                <TextBlock x:Name="SummaryText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                           AutomationProperties.AutomationId="ComparisonSummary" />
-                <TextBlock x:Name="ResultText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                           AutomationProperties.AutomationId="ComparisonResult" />
-                <ComboBox x:Name="EventRun" Header="Inspect Run" SelectionChanged="EventRun_SelectionChanged"
-                          AutomationProperties.AutomationId="ComparisonEventRun" />
-                <TextBlock x:Name="RunDetails" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                           AutomationProperties.AutomationId="ComparisonRunDetails" />
-                <TextBox x:Name="ReviewNote" Header="Human review (optional; blank clears the saved review)" AcceptsReturn="True"
-                         TextWrapping="Wrap" IsEnabled="False" AutomationProperties.AutomationId="ComparisonHumanReview" />
-                <Button x:Name="SaveReviewButton" Content="Save human review" Click="SaveReview_Click" IsEnabled="False"
-                        AutomationProperties.AutomationId="ComparisonSaveHumanReview" />
-                <TextBlock x:Name="ReviewStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-                <TextBox x:Name="RunEvents" Header="Run events" Text="Not available." IsReadOnly="True"
-                         AcceptsReturn="True" MaxHeight="280" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                         AutomationProperties.AutomationId="ComparisonRunEvents" />
-                <TextBox x:Name="Diff" Header="Code diff (untrusted text)" Text="Not available." IsReadOnly="True"
-                         AcceptsReturn="True" MaxHeight="280" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                         AutomationProperties.AutomationId="ComparisonDiff" />
-            </StackPanel>
+            </Grid>
+
+            <!-- Content layer -->
+            <Grid Grid.Column="1" Background="{ThemeResource LayerFillColorDefaultBrush}"
+                  BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1,1,0,0" CornerRadius="8,0,0,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- Shared operation status: always reachable so any running operation can be cancelled. -->
+                <Grid Padding="24,16,24,0" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <InfoBar x:Name="StatusBar" IsOpen="True" IsClosable="False" Severity="Informational" Margin="0">
+                        <InfoBar.Content>
+                            <Grid ColumnSpacing="12" Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <ProgressRing x:Name="BusyRing" IsActive="False" Width="16" Height="16" Visibility="Collapsed"
+                                              AutomationProperties.Name="Working" />
+                                <TextBlock Grid.Column="1" x:Name="StatusText" Text="No Run started." TextWrapping="Wrap"
+                                           IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"
+                                           AutomationProperties.AutomationId="ComparisonStatus" />
+                            </Grid>
+                        </InfoBar.Content>
+                    </InfoBar>
+                    <Button Grid.Column="1" x:Name="CancelRunButton" Click="CancelRun_Click" IsEnabled="False"
+                            VerticalAlignment="Top" Margin="0,8,0,0" AutomationProperties.AutomationId="RunCancel">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE711;" FontSize="12" />
+                            <TextBlock Text="Cancel Run" />
+                        </StackPanel>
+                    </Button>
+                    <Button Grid.Column="2" x:Name="CancelButton" Click="Cancel_Click" IsEnabled="False"
+                            VerticalAlignment="Top" Margin="0,8,0,0" AutomationProperties.AutomationId="ComparisonCancel">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE71A;" FontSize="12" />
+                            <TextBlock Text="Stop Comparison" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <!-- Comparison dashboard -->
+                <Grid Grid.Row="1" x:Name="DetailView" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Grid Padding="24,16,24,8" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2">
+                            <TextBlock x:Name="DetailCaption" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            <TextBlock x:Name="DetailTitle" Style="{StaticResource TitleTextBlockStyle}" TextWrapping="Wrap"
+                                       MaxLines="2" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom">
+                            <Button x:Name="RerunButton" Click="Rerun_Click" AutomationProperties.AutomationId="ComparisonRerun"
+                                    ToolTipService.ToolTip="Prepare the saved Tasks and Configurations again, then review before any Run starts">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                                    <TextBlock Text="Rerun" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="ExportButton" Click="ExportEvidence_Click" AutomationProperties.AutomationId="ComparisonExport">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xEDE1;" FontSize="14" />
+                                    <TextBlock Text="Export evidence" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="CancelExportButton" Content="Cancel export" Click="Cancel_Click" IsEnabled="False"
+                                    AutomationProperties.AutomationId="ComparisonExportCancel" />
+                            <Button x:Name="DeleteButton" Click="DeleteHistory_Click" AutomationProperties.AutomationId="ComparisonDelete"
+                                    AutomationProperties.Name="Delete local history" ToolTipService.ToolTip="Delete this Comparison from local history">
+                                <FontIcon Glyph="&#xE74D;" FontSize="14" />
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                    <SelectorBar Grid.Row="1" x:Name="DetailTabs" Margin="16,0" SelectionChanged="DetailTabs_SelectionChanged">
+                        <SelectorBarItem Text="Summary" Tag="Summary" IsSelected="True">
+                            <SelectorBarItem.Icon><FontIcon Glyph="&#xE9D2;" /></SelectorBarItem.Icon>
+                        </SelectorBarItem>
+                        <SelectorBarItem Text="Runs" Tag="Runs">
+                            <SelectorBarItem.Icon><FontIcon Glyph="&#xE7C3;" /></SelectorBarItem.Icon>
+                        </SelectorBarItem>
+                        <SelectorBarItem Text="Diff" Tag="Diff">
+                            <SelectorBarItem.Icon><FontIcon Glyph="&#xE943;" /></SelectorBarItem.Icon>
+                        </SelectorBarItem>
+                        <SelectorBarItem Text="Evidence" Tag="Evidence">
+                            <SelectorBarItem.Icon><FontIcon Glyph="&#xE8A5;" /></SelectorBarItem.Icon>
+                        </SelectorBarItem>
+                    </SelectorBar>
+
+                    <!-- Summary -->
+                    <ScrollViewer Grid.Row="2" x:Name="SummaryPanel" Padding="24,16,24,24">
+                        <StackPanel Spacing="16">
+                            <Grid x:Name="KpiGrid" ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Style="{StaticResource CardStyle}">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="Runs recorded" Style="{StaticResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock x:Name="KpiRuns" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                        <TextBlock x:Name="KpiRunsDetail" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Column="1" Style="{StaticResource CardStyle}">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="Best Correctness" Style="{StaticResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock x:Name="KpiCorrect" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                        <TextBlock x:Name="KpiCorrectDetail" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Column="2" Style="{StaticResource CardStyle}">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="Fastest median agent time" Style="{StaticResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock x:Name="KpiTime" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                        <TextBlock x:Name="KpiTimeDetail" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Column="3" Style="{StaticResource CardStyle}">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="Fewest median tokens" Style="{StaticResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock x:Name="KpiTokens" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                        <TextBlock x:Name="KpiTokensDetail" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+                            <Border Style="{StaticResource CardStyle}" Padding="16,8">
+                                <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Auto"
+                                              VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
+                                    <Grid x:Name="Matrix" ColumnSpacing="24" RowSpacing="0"
+                                          AutomationProperties.Name="Results by Task and Configuration" />
+                                </ScrollViewer>
+                            </Border>
+                            <TextBlock x:Name="MatrixLegend" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       Text="Cells show each repetition: check = Correctness passed, cross = failed, clock = timed out, dash = no verdict. Hover for the outcome. Estimated cost is not available (no verified pricing conversion)." />
+                            <Expander Header="Full summary (every measurement and its completeness)" HorizontalAlignment="Stretch"
+                                      HorizontalContentAlignment="Stretch">
+                                <TextBlock x:Name="SummaryText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                           AutomationProperties.AutomationId="ComparisonSummary" />
+                            </Expander>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- Runs -->
+                    <ScrollViewer Grid.Row="2" x:Name="RunsPanel" Padding="24,16,24,24" Visibility="Collapsed">
+                        <StackPanel Spacing="12">
+                            <ComboBox x:Name="EventRun" Header="Run" SelectionChanged="EventRun_SelectionChanged" MinWidth="420"
+                                      PlaceholderText="No Run was started" AutomationProperties.AutomationId="ComparisonEventRun" />
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Style="{StaticResource CardStyle}">
+                                    <StackPanel Spacing="8">
+                                        <TextBlock Text="Outcome and measurements" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock x:Name="RunDetails" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                                   AutomationProperties.AutomationId="ComparisonRunDetails" />
+                                    </StackPanel>
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="12">
+                                    <Border Style="{StaticResource CardStyle}">
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="Human review" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                            <TextBox x:Name="ReviewNote" PlaceholderText="Optional note; blank clears the saved review"
+                                                     AcceptsReturn="True" TextWrapping="Wrap" MinHeight="80" IsEnabled="False"
+                                                     AutomationProperties.Name="Human review"
+                                                     AutomationProperties.AutomationId="ComparisonHumanReview" />
+                                            <StackPanel Orientation="Horizontal" Spacing="12">
+                                                <Button x:Name="SaveReviewButton" Content="Save human review" Click="SaveReview_Click"
+                                                        IsEnabled="False" AutomationProperties.AutomationId="ComparisonSaveHumanReview" />
+                                                <TextBlock x:Name="ReviewStatus" TextWrapping="Wrap" VerticalAlignment="Center"
+                                                           AutomationProperties.LiveSetting="Polite" />
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Style="{StaticResource CardStyle}">
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="Run events" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                            <TextBox x:Name="RunEvents" Text="Not available." IsReadOnly="True" AcceptsReturn="True"
+                                                     MaxHeight="320" Style="{StaticResource MonospaceTextBoxStyle}"
+                                                     ScrollViewer.VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Run events"
+                                                     AutomationProperties.AutomationId="ComparisonRunEvents" />
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- Diff -->
+                    <Grid Grid.Row="2" x:Name="DiffPanel" Padding="24,16,24,24" RowSpacing="12" Visibility="Collapsed">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="DiffCaption" VerticalAlignment="Center" TextWrapping="Wrap"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       Text="Code diff and agent response for the Run selected on the Runs tab. Untrusted text." />
+                            <Button Grid.Column="1" Click="CopyDiff_Click" AutomationProperties.AutomationId="ComparisonCopyDiff">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE8C8;" FontSize="14" />
+                                    <TextBlock Text="Copy" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                        <Border Grid.Row="1" Style="{StaticResource CardStyle}" Padding="0,8">
+                            <ListView x:Name="Diff" SelectionMode="None" IsItemClickEnabled="False"
+                                      ItemTemplateSelector="{StaticResource DiffLineSelector}"
+                                      ScrollViewer.HorizontalScrollMode="Enabled" ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                      AutomationProperties.Name="Code diff (untrusted text)" AutomationProperties.AutomationId="ComparisonDiff">
+                                <ListView.ItemContainerStyle>
+                                    <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                                        <Setter Property="MinHeight" Value="0" />
+                                        <Setter Property="Padding" Value="0" />
+                                        <Setter Property="Margin" Value="0" />
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    </Style>
+                                </ListView.ItemContainerStyle>
+                            </ListView>
+                        </Border>
+                    </Grid>
+
+                    <!-- Evidence -->
+                    <ScrollViewer Grid.Row="2" x:Name="EvidencePanel" Padding="24,16,24,24" Visibility="Collapsed">
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="Task snapshots and effective Configurations" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <TextBlock x:Name="ResultText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                           AutomationProperties.AutomationId="ComparisonResult" />
+                            </StackPanel>
+                        </Border>
+                    </ScrollViewer>
+                </Grid>
+
+                <!-- New Comparison wizard -->
+                <Grid Grid.Row="1" x:Name="WizardView">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <SelectorBar x:Name="WizardSteps" Margin="16,12,16,0" SelectionChanged="WizardSteps_SelectionChanged"
+                                 AutomationProperties.Name="New Comparison steps">
+                        <SelectorBarItem Text="1  Task" Tag="0" IsSelected="True" />
+                        <SelectorBarItem Text="2  Configurations" Tag="1" />
+                        <SelectorBarItem Text="3  Preflight and review" Tag="2" />
+                        <SelectorBarItem Text="4  Run" Tag="3" />
+                    </SelectorBar>
+
+                    <!-- Step 1: Task -->
+                    <ScrollViewer Grid.Row="1" x:Name="TaskStep" Padding="24,8,24,24">
+                        <StackPanel MaxWidth="1000" HorizontalAlignment="Stretch">
+                            <TextBlock Text="Task" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,8,0,0" />
+                            <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       Text="A Task pins a repository commit, a coding prompt, a Linux build recipe and a protected acceptance check." />
+                            <StackPanel Spacing="{StaticResource SettingsCardSpacing}" Margin="0,16,0,0">
+                                <toolkit:SettingsCard Header="Saved Task" Description="Reopen a saved Task, or start a new one">
+                                    <toolkit:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE8A5;" /></toolkit:SettingsCard.HeaderIcon>
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <ComboBox x:Name="SavedTasks" PlaceholderText="Reopen a saved Task" MinWidth="320" MaxWidth="420"
+                                                  DisplayMemberPath="Label" SelectionChanged="SavedTaskChanged"
+                                                  AutomationProperties.Name="Saved Tasks" AutomationProperties.AutomationId="SavedTasks" />
+                                        <Button x:Name="NewTaskButton" Content="New Task" Click="NewTask_Click"
+                                                AutomationProperties.AutomationId="NewTask" />
+                                    </StackPanel>
+                                </toolkit:SettingsCard>
+                                <Border Style="{StaticResource CardStyle}" Padding="16,12">
+                                    <TextBlock x:Name="PreparationText" Text="New Task. Not prepared." TextWrapping="Wrap"
+                                               IsTextSelectionEnabled="True" AutomationProperties.AutomationId="TaskPreparation" />
+                                </Border>
+                                <toolkit:SettingsExpander Header="Also run these saved Tasks"
+                                                          Description="Each one is prepared again before review">
+                                    <toolkit:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE8FD;" /></toolkit:SettingsExpander.HeaderIcon>
+                                    <toolkit:SettingsExpander.ItemsHeader>
+                                        <ListView x:Name="OtherTasks" SelectionMode="Multiple" DisplayMemberPath="Label" MaxHeight="200"
+                                                  Margin="0,8" SelectionChanged="OtherTasksChanged"
+                                                  AutomationProperties.Name="Also run these saved Tasks"
+                                                  AutomationProperties.AutomationId="OtherTasks" />
+                                    </toolkit:SettingsExpander.ItemsHeader>
+                                </toolkit:SettingsExpander>
+                            </StackPanel>
+
+                            <TextBlock Text="Source" Style="{StaticResource SectionHeaderStyle}" />
+                            <StackPanel Spacing="{StaticResource SettingsCardSpacing}">
+                                <toolkit:SettingsCard Header="Local Git repository" Description="Folder that contains the repository">
+                                    <toolkit:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE8B7;" /></toolkit:SettingsCard.HeaderIcon>
+                                    <TextBox x:Name="Repository" MinWidth="360" TextChanged="DraftChanged"
+                                             AutomationProperties.Name="Local Git repository" />
+                                </toolkit:SettingsCard>
+                                <toolkit:SettingsCard Header="Starting commit" Description="Every Run starts fresh from this commit">
+                                    <toolkit:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE8AC;" /></toolkit:SettingsCard.HeaderIcon>
+                                    <TextBox x:Name="Commit" MinWidth="360" FontFamily="Cascadia Mono, Consolas" TextChanged="DraftChanged"
+                                             AutomationProperties.Name="Starting commit" />
+                                </toolkit:SettingsCard>
+                            </StackPanel>
+
+                            <TextBlock Text="Coding prompt" Style="{StaticResource SectionHeaderStyle}" />
+                            <TextBox x:Name="Prompt" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="96" TextChanged="DraftChanged"
+                                     AutomationProperties.Name="Coding prompt" />
+
+                            <TextBlock Text="Linux environment" Style="{StaticResource SectionHeaderStyle}" />
+                            <StackPanel Spacing="{StaticResource SettingsCardSpacing}">
+                                <toolkit:SettingsCard Header="Debian packages" Description="Linux build recipe: name or name=version">
+                                    <toolkit:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7B8;" /></toolkit:SettingsCard.HeaderIcon>
+                                    <TextBox x:Name="Packages" Text="python3" MinWidth="360" FontFamily="Cascadia Mono, Consolas"
+                                             TextChanged="DraftChanged" AutomationProperties.Name="Debian packages" />
+                                </toolkit:SettingsCard>
+                                <Border Style="{StaticResource CardStyle}">
+                                    <StackPanel Spacing="8">
+                                        <TextBlock Text="Setup command" />
+                                        <TextBlock Text="Bash; runs once without network, before timing starts" Style="{StaticResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBox x:Name="Setup" AcceptsReturn="True" MinHeight="56" Style="{StaticResource MonospaceTextBoxStyle}"
+                                                 TextChanged="DraftChanged" AutomationProperties.Name="Setup command" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+
+                            <TextBlock Text="Protected acceptance check" Style="{StaticResource SectionHeaderStyle}" />
+                            <StackPanel Spacing="{StaticResource SettingsCardSpacing}">
+                                <toolkit:SettingsCard Header="Acceptance command" Description="Decides Correctness after each Run">
+                                    <toolkit:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE72E;" /></toolkit:SettingsCard.HeaderIcon>
+                                    <TextBox x:Name="CheckCommand" MinWidth="360" FontFamily="Cascadia Mono, Consolas"
+                                             TextChanged="DraftChanged" AutomationProperties.Name="Protected acceptance command" />
+                                </toolkit:SettingsCard>
+                                <Border Style="{StaticResource CardStyle}">
+                                    <StackPanel Spacing="8">
+                                        <TextBlock Text="Check arguments" />
+                                        <TextBlock Text="Script path, then expected output, one per line; trailing blank lines count"
+                                                   Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBox x:Name="CheckArguments" AcceptsReturn="True" MinHeight="56"
+                                                 Style="{StaticResource MonospaceTextBoxStyle}" TextChanged="DraftChanged"
+                                                 AutomationProperties.Name="Check arguments" />
+                                    </StackPanel>
+                                </Border>
+                                <toolkit:SettingsCard Header="Withhold this check" Description="Mark the acceptance check as withheld from the agent">
+                                    <toolkit:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE72E;" /></toolkit:SettingsCard.HeaderIcon>
+                                    <CheckBox x:Name="WithholdCheck" Content="Withheld" Click="WithholdCheck_Click"
+                                              AutomationProperties.Name="Mark this check as withheld" />
+                                </toolkit:SettingsCard>
+                            </StackPanel>
+
+                            <TextBlock Text="Limits" Style="{StaticResource SectionHeaderStyle}" />
+                            <StackPanel Spacing="{StaticResource SettingsCardSpacing}">
+                                <toolkit:SettingsCard Header="Execution limit per Run" Description="Minutes, 1 to 60">
+                                    <toolkit:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE823;" /></toolkit:SettingsCard.HeaderIcon>
+                                    <NumberBox x:Name="ExecutionLimit" Value="10" Minimum="1" Maximum="60" SmallChange="1"
+                                               SpinButtonPlacementMode="Inline" MinWidth="140" ValueChanged="NumberDraftChanged"
+                                               AutomationProperties.Name="Execution limit per Run in minutes" />
+                                </toolkit:SettingsCard>
+                                <toolkit:SettingsExpander Header="CPU and memory limits"
+                                                          Description="Not enforceable on this backend; leave blank">
+                                    <toolkit:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE950;" /></toolkit:SettingsExpander.HeaderIcon>
+                                    <toolkit:SettingsExpander.Items>
+                                        <toolkit:SettingsCard Header="CPU limit (cores)">
+                                            <TextBox x:Name="CpuLimit" MinWidth="140" TextChanged="DraftChanged"
+                                                     AutomationProperties.Name="CPU limit in cores" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard Header="Memory limit (MiB)">
+                                            <TextBox x:Name="MemoryLimit" MinWidth="140" TextChanged="DraftChanged"
+                                                     AutomationProperties.Name="Memory limit in MiB" />
+                                        </toolkit:SettingsCard>
+                                    </toolkit:SettingsExpander.Items>
+                                </toolkit:SettingsExpander>
+                            </StackPanel>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- Step 2: Configurations -->
+                    <ScrollViewer Grid.Row="1" x:Name="ConfigurationStep" Padding="24,8,24,24" Visibility="Collapsed">
+                        <StackPanel MaxWidth="1000" HorizontalAlignment="Stretch">
+                            <TextBlock Text="Configurations" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,8,0,0" />
+                            <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       Text="Select the saved Configurations to compare, or define and save a new one. Discovery sends no model request." />
+
+                            <TextBlock Text="Run these Configurations" Style="{StaticResource SectionHeaderStyle}" />
+                            <Border Style="{StaticResource CardStyle}" Padding="8">
+                                <ListView x:Name="SavedConfigurations" SelectionMode="Multiple" DisplayMemberPath="Label" MaxHeight="240"
+                                          SelectionChanged="ConfigurationsChanged" AutomationProperties.Name="Saved Configurations"
+                                          AutomationProperties.AutomationId="SavedConfigurations" />
+                            </Border>
+                            <StackPanel Spacing="{StaticResource SettingsCardSpacing}" Margin="0,4,0,0">
+                                <toolkit:SettingsCard Header="Repetitions" Description="Runs per Task and Configuration">
+                                    <toolkit:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE8EE;" /></toolkit:SettingsCard.HeaderIcon>
+                                    <NumberBox x:Name="Repetitions" Value="3" Minimum="1" SmallChange="1" SpinButtonPlacementMode="Inline"
+                                               MinWidth="140" ValueChanged="NumberDraftChanged"
+                                               AutomationProperties.Name="Repetitions per Task and Configuration"
+                                               AutomationProperties.AutomationId="Repetitions" />
+                                </toolkit:SettingsCard>
+                            </StackPanel>
+
+                            <TextBlock Text="New Configuration" Style="{StaticResource SectionHeaderStyle}" />
+                            <StackPanel x:Name="ConfigurationForm" Spacing="{StaticResource SettingsCardSpacing}">
+                                <toolkit:SettingsCard Header="Model strategy" Description="Discovered through the pinned SDK">
+                                    <toolkit:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE950;" /></toolkit:SettingsCard.HeaderIcon>
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <ComboBox x:Name="Strategies" PlaceholderText="Discover strategies first" MinWidth="320" MaxWidth="460"
+                                                  DisplayMemberPath="Label" SelectionChanged="Strategies_SelectionChanged"
+                                                  AutomationProperties.Name="Model strategy" AutomationProperties.AutomationId="ModelStrategies" />
+                                        <Button x:Name="DiscoverButton" Click="Discover_Click" AutomationProperties.AutomationId="DiscoverStrategies">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                                                <TextBlock Text="Discover strategies" />
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+                                </toolkit:SettingsCard>
+                                <toolkit:SettingsCard Header="Reasoning effort" Description="Options come from the model catalog only">
+                                    <toolkit:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE945;" /></toolkit:SettingsCard.HeaderIcon>
+                                    <ComboBox x:Name="ReasoningEfforts" MinWidth="200" AutomationProperties.Name="Reasoning effort"
+                                              AutomationProperties.AutomationId="ReasoningEffort" />
+                                </toolkit:SettingsCard>
+                                <toolkit:SettingsExpander Header="Tools" Description="With no visible tool selected the agent gets no editing tools"
+                                                          IsExpanded="True">
+                                    <toolkit:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE90F;" /></toolkit:SettingsExpander.HeaderIcon>
+                                    <toolkit:SettingsExpander.ItemsHeader>
+                                        <Grid ColumnSpacing="24" Padding="56,12,16,12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <ListView x:Name="VisibleTools" Header="Visible tools" SelectionMode="Multiple" MaxHeight="220"
+                                                      AutomationProperties.AutomationId="VisibleTools" />
+                                            <ListView Grid.Column="1" x:Name="DeniedTools" Header="Denied tool permissions (stay visible)"
+                                                      SelectionMode="Multiple" MaxHeight="220" AutomationProperties.AutomationId="DeniedTools" />
+                                        </Grid>
+                                    </toolkit:SettingsExpander.ItemsHeader>
+                                </toolkit:SettingsExpander>
+                                <toolkit:SettingsCard Header="Task network" Description="Agent tools only; model inference is separate">
+                                    <toolkit:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE968;" /></toolkit:SettingsCard.HeaderIcon>
+                                    <ComboBox x:Name="TaskNetworkModes" MinWidth="200" AutomationProperties.Name="Task network"
+                                              AutomationProperties.AutomationId="TaskNetwork" />
+                                </toolkit:SettingsCard>
+                                <toolkit:SettingsCard Header="Web tools" Description="Shown only when this runtime verifies them">
+                                    <toolkit:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE774;" /></toolkit:SettingsCard.HeaderIcon>
+                                    <CheckBox x:Name="WebToolsOption" Content="Enable" IsEnabled="False"
+                                              AutomationProperties.Name="Web tools" AutomationProperties.AutomationId="WebTools" />
+                                </toolkit:SettingsCard>
+                                <toolkit:SettingsExpander Header="Required SDK restrictions" Description="Verified restrictions only">
+                                    <toolkit:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE72E;" /></toolkit:SettingsExpander.HeaderIcon>
+                                    <toolkit:SettingsExpander.ItemsHeader>
+                                        <ListView x:Name="AdvancedOptions" SelectionMode="Multiple" MaxHeight="220" Margin="56,8,16,8"
+                                                  AutomationProperties.Name="Required SDK restrictions"
+                                                  AutomationProperties.AutomationId="AdvancedOptions" />
+                                    </toolkit:SettingsExpander.ItemsHeader>
+                                </toolkit:SettingsExpander>
+                                <Border Style="{StaticResource CardStyle}">
+                                    <StackPanel Spacing="8">
+                                        <TextBlock Text="Local MCP servers" />
+                                        <TextBlock TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   Text="One per line: name | allowed tools, comma-separated | command. Off when blank. Preflight starts each command in a token-free, network-denied sandbox; its tools can return external information to the model." />
+                                        <TextBox x:Name="McpServers" AcceptsReturn="True" MinHeight="60" TextWrapping="Wrap"
+                                                 Style="{StaticResource MonospaceTextBoxStyle}" AutomationProperties.Name="Local MCP servers"
+                                                 AutomationProperties.AutomationId="McpServers" />
+                                    </StackPanel>
+                                </Border>
+                                <Expander Header="How this runtime enforces each control" HorizontalAlignment="Stretch"
+                                          HorizontalContentAlignment="Stretch">
+                                    <TextBlock x:Name="ControlSupportText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                               AutomationProperties.AutomationId="ConfigurationControls" />
+                                </Expander>
+                                <toolkit:SettingsCard Header="Save Configuration" Description="Saved Configurations appear in the list above">
+                                    <toolkit:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE74E;" /></toolkit:SettingsCard.HeaderIcon>
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBox x:Name="ConfigurationName" PlaceholderText="Configuration name" MinWidth="240"
+                                                 AutomationProperties.Name="Configuration name"
+                                                 AutomationProperties.AutomationId="ConfigurationName" />
+                                        <Button x:Name="SaveConfigurationButton" Content="Save Configuration" Click="SaveConfiguration_Click"
+                                                AutomationProperties.AutomationId="SaveConfiguration" />
+                                    </StackPanel>
+                                </toolkit:SettingsCard>
+                            </StackPanel>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- Step 3: Preflight and review -->
+                    <ScrollViewer Grid.Row="1" x:Name="ReviewStep" Padding="24,8,24,24" Visibility="Collapsed">
+                        <StackPanel MaxWidth="1000" HorizontalAlignment="Stretch" Spacing="12">
+                            <TextBlock Text="Preflight and review" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,8,0,0" />
+                            <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       Text="Preflight prepares each Task and checks its protected baseline without sending a model request. Nothing runs until you approve the review below." />
+                            <Button x:Name="PrepareButton" Style="{StaticResource AccentButtonStyle}" Click="Prepare_Click"
+                                    AutomationProperties.AutomationId="ComparisonPrepare">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE9D5;" FontSize="14" />
+                                    <TextBlock Text="Preflight and review" />
+                                </StackPanel>
+                            </Button>
+                            <StackPanel x:Name="ReviewPanel" Spacing="12" Visibility="Collapsed">
+                                <Border Style="{StaticResource CardStyle}">
+                                    <StackPanel x:Name="ReviewHost" Spacing="12" />
+                                </Border>
+                                <Border Style="{StaticResource CardStyle}">
+                                    <Grid ColumnSpacing="20">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="ReviewRunCount" Style="{StaticResource TitleLargeTextBlockStyle}"
+                                                   Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                        <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                                            <TextBlock x:Name="ReviewRunTitle" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                            <TextBlock x:Name="ReviewRunText" TextWrapping="Wrap"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="ApproveButton" Style="{StaticResource AccentButtonStyle}" Click="Approve_Click"
+                                            AutomationProperties.AutomationId="ComparisonApprove">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <FontIcon Glyph="&#xE768;" FontSize="14" />
+                                            <TextBlock x:Name="ApproveText" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="DeclineButton" Content="Cancel" Click="Decline_Click"
+                                            AutomationProperties.AutomationId="ComparisonDecline" />
+                                </StackPanel>
+                            </StackPanel>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- Step 4: Run -->
+                    <ScrollViewer Grid.Row="1" x:Name="RunStep" Padding="24,8,24,24" Visibility="Collapsed">
+                        <StackPanel MaxWidth="1000" HorizontalAlignment="Stretch" Spacing="12">
+                            <TextBlock Text="Run" Style="{StaticResource SubtitleTextBlockStyle}" Margin="0,8,0,0" />
+                            <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       Text="Approved Runs execute one at a time. Cancel Run stops the current Run; Stop Comparison ends the whole Comparison. Retained evidence is kept either way." />
+                            <ProgressBar x:Name="RunProgress" IsIndeterminate="True" Visibility="Collapsed"
+                                         AutomationProperties.Name="Comparison in progress" />
+                            <Border Style="{StaticResource CardStyle}">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="Live events (latest 12)" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock x:Name="LiveEvents" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                               FontFamily="Cascadia Mono, Consolas" FontSize="12" Text="No Run has started."
+                                               AutomationProperties.AutomationId="RunEvents" />
+                                </StackPanel>
+                            </Border>
+                            <Button x:Name="ViewResultsButton" Click="ViewResults_Click" IsEnabled="False"
+                                    AutomationProperties.AutomationId="ComparisonViewResults">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE9D2;" FontSize="14" />
+                                    <TextBlock Text="View results" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <Grid Grid.Row="2" Padding="24,12" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,1,0,0"
+                          ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="StepCaption" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <Button Grid.Column="1" x:Name="BackButton" Content="Back" Click="Back_Click"
+                                AutomationProperties.AutomationId="WizardBack" />
+                        <Button Grid.Column="2" x:Name="NextButton" Content="Next" Style="{StaticResource AccentButtonStyle}"
+                                Click="Next_Click" AutomationProperties.AutomationId="WizardNext" />
+                    </Grid>
+                </Grid>
+            </Grid>
         </Grid>
-    </ScrollViewer>
+    </Grid>
 </Window>
