@@ -962,7 +962,8 @@ public sealed partial class MainWindow : Window
     {
         var package = new DataPackage();
         package.SetText(_diffText);
-        Clipboard.SetContent(package);
+        // Run evidence is sensitive, untrusted text: keep it out of clipboard history and cross-device sync.
+        Clipboard.SetContentWithOptions(package, new ClipboardContentOptions { IsAllowedInHistory = false, IsRoamable = false });
     }
 
     private void DetailTabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
