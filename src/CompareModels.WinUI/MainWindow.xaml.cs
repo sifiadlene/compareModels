@@ -432,6 +432,7 @@ public sealed partial class MainWindow : Window
         RunDetails.Text = "";
         RunEvents.Text = "Not available.";
         SetDiff("Not available.");
+        DiffCaption.Text = "Code diff and agent response for the Run selected on the Runs tab. Untrusted text.";
         if (_workflow is not { } workflow || EventRun.SelectedItem is not RunChoice choice)
         {
             return;
