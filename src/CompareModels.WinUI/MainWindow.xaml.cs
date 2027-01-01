@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using ComparisonCore;
 using Microsoft.UI;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -33,7 +34,11 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         double scale = GetDpiForWindow(Win32Interop.GetWindowFromWindowId(AppWindow.Id)) / 96.0;
-        AppWindow.Resize(new SizeInt32((int)(1320 * scale), (int)(860 * scale)));
+        // Fit the preferred size inside the display's work area so the wizard's footer stays reachable.
+        var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        int width = Math.Min((int)(1320 * scale), work.Width);
+        int height = Math.Min((int)(860 * scale), work.Height);
+        AppWindow.MoveAndResize(new RectInt32(work.X + (work.Width - width) / 2, work.Y + (work.Height - height) / 2, width, height));
         StatusText.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => UpdateStatusSeverity());
         SetDiff("Not available.");
         Closed += (_, args) =>
@@ -75,9 +80,13 @@ public sealed partial class MainWindow : Window
     private void UpdateStatusSeverity()
     {
         string text = StatusText.Text;
+        bool recorded = text.StartsWith("Recorded ", StringComparison.Ordinal);
         StatusBar.Severity = text.StartsWith("Blocked", StringComparison.Ordinal) || text.StartsWith("Could not", StringComparison.Ordinal)
-                || text.Contains("could not continue", StringComparison.Ordinal) ? InfoBarSeverity.Error
+                || text.Contains("could not continue", StringComparison.Ordinal)
+                || recorded && (text.Contains(" Error", StringComparison.Ordinal) || text.Contains(" Interrupted", StringComparison.Ordinal))
+                ? InfoBarSeverity.Error
             : text.Contains("ancel", StringComparison.Ordinal) || text.StartsWith("Approval declined", StringComparison.Ordinal)
+                || recorded && text.Contains(" TimedOut", StringComparison.Ordinal)
                 ? InfoBarSeverity.Warning
             : text.StartsWith("Saved", StringComparison.Ordinal) || text.StartsWith("Ready", StringComparison.Ordinal)
                 ? InfoBarSeverity.Success
@@ -690,11 +699,12 @@ public sealed partial class MainWindow : Window
             (workflow.HasPendingArtifactDeletions ? "Some artifact deletions are pending; the app retries on restart." : "");
         selected ??= (History.SelectedItem as HistoryRow)?.Comparison.Id;
         _historyRows = [.. workflow.GetComparisons().Select(comparison => new HistoryRow(comparison))];
-        ApplyHistoryFilter(selected, fallbackToFirst: true);
+        ApplyHistoryFilter(selected, fallbackToFirst: true, reload: true);
     }
 
-    private void ApplyHistoryFilter(Guid? selected, bool fallbackToFirst)
+    private void ApplyHistoryFilter(Guid? selected, bool fallbackToFirst, bool reload)
     {
+        object? previous = History.SelectedItem;
         var kept = ComparisonDashboard.FilterHistory([.. _historyRows.Select(row => row.Comparison)], HistoryFilter.Text, selected);
         HistoryRow[] rows = [.. kept.Select(comparison => _historyRows.First(row => row.Comparison.Id == comparison.Id))];
         _refreshingHistory = true;
@@ -710,11 +720,15 @@ public sealed partial class MainWindow : Window
         }
         HistoryEmpty.Visibility = rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         HistoryEmpty.Text = _historyRows.Length == 0 ? "No Comparisons yet. Start one with New Comparison." : "No Comparison matches the filter.";
-        LoadComparison();
+        // Filtering keeps the open Comparison listed; reloading it would discard the selected Run and an unsaved review note.
+        if (reload || !ReferenceEquals(previous, History.SelectedItem))
+        {
+            LoadComparison();
+        }
     }
 
     private void HistoryFilter_TextChanged(object sender, TextChangedEventArgs args) =>
-        ApplyHistoryFilter((History.SelectedItem as HistoryRow)?.Comparison.Id, fallbackToFirst: false);
+        ApplyHistoryFilter((History.SelectedItem as HistoryRow)?.Comparison.Id, fallbackToFirst: false, reload: false);
 
     private void HistoryChanged(object sender, SelectionChangedEventArgs args)
     {
@@ -995,7 +1009,14 @@ public sealed partial class MainWindow : Window
             _refreshingHistory = false;
         }
         LoadComparison();
-        ShowWizard(_approval is not null ? 2 : _operation is not null && CancelRunButton.IsEnabled ? 3 : 0);
+        int step = _approval is not null ? 2 : _operation is not null && CancelRunButton.IsEnabled ? 3 : 0;
+        if (step == 0)
+        {
+            // A fresh wizard must not show the previous Comparison's Run step.
+            LiveEvents.Text = "";
+            ViewResultsButton.IsEnabled = false;
+        }
+        ShowWizard(step);
     }
 
     private void ViewResults_Click(object sender, RoutedEventArgs args)

@@ -17,6 +17,7 @@ public static class ComparisonDashboard
     {
         var lines = ImmutableArray.CreateBuilder<PatchLine>();
         bool patch = true;
+        bool hunk = false;
         foreach (string line in text.ReplaceLineEndings("\n").Split('\n'))
         {
             if (line == AgentResponseMarker)
@@ -25,10 +26,21 @@ public static class ComparisonDashboard
                 lines.Add(new(line, PatchLineKind.File));
                 continue;
             }
+            if (line.StartsWith("diff --git", StringComparison.Ordinal))
+            {
+                hunk = false;
+            }
+            else if (line.StartsWith("@@", StringComparison.Ordinal))
+            {
+                hunk = true;
+            }
+            // Inside a hunk, "+++x" and "---x" are an added "++x" and a removed "--x", not file headers.
             lines.Add(new(line, !patch ? PatchLineKind.Plain
+                : line.StartsWith("@@", StringComparison.Ordinal) ? PatchLineKind.Hunk
+                : hunk && line.StartsWith('+') ? PatchLineKind.Added
+                : hunk && line.StartsWith('-') ? PatchLineKind.Removed
                 : line.StartsWith("diff --git", StringComparison.Ordinal) || line.StartsWith("+++", StringComparison.Ordinal)
                     || line.StartsWith("---", StringComparison.Ordinal) ? PatchLineKind.File
-                : line.StartsWith("@@", StringComparison.Ordinal) ? PatchLineKind.Hunk
                 : line.StartsWith('+') ? PatchLineKind.Added
                 : line.StartsWith('-') ? PatchLineKind.Removed
                 : PatchLineKind.Plain));

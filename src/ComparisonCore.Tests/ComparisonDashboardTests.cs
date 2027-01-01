@@ -20,6 +20,19 @@ public sealed class ComparisonDashboardTests
     }
 
     [Fact]
+    public void HunkLinesThatLookLikeFileHeadersStayAdditionsAndRemovals()
+    {
+        var lines = ComparisonDashboard.ClassifyPatch(
+            "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n---counter;\n+++counter;\ndiff --git a/y b/y\n--- a/y\n+++ b/y");
+
+        Assert.Equal(
+        [
+            PatchLineKind.File, PatchLineKind.File, PatchLineKind.File, PatchLineKind.Hunk, PatchLineKind.Removed,
+            PatchLineKind.Added, PatchLineKind.File, PatchLineKind.File, PatchLineKind.File
+        ], lines.Select(line => line.Kind));
+    }
+
+    [Fact]
     public void HistoryFilterMatchesPromptsAndConfigurationsAndKeepsTheRequestedComparison()
     {
         var fixBug = NewComparison("Fix the login bug", "gpt");
