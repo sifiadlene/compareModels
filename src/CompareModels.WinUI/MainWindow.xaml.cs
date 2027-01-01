@@ -956,14 +956,25 @@ public sealed partial class MainWindow : Window
     {
         _diffText = agentResponse is null ? patch : $"{patch}\n{ComparisonDashboard.AgentResponseMarker}\n{agentResponse}";
         Diff.ItemsSource = DiffLine.Parse(patch, agentResponse);
+        CopyStatus.Text = "";
     }
 
     private void CopyDiff_Click(object sender, RoutedEventArgs args)
     {
         var package = new DataPackage();
         package.SetText(_diffText);
-        // Run evidence is sensitive, untrusted text: keep it out of clipboard history and cross-device sync.
-        Clipboard.SetContentWithOptions(package, new ClipboardContentOptions { IsAllowedInHistory = false, IsRoamable = false });
+        bool copied;
+        try
+        {
+            // Run evidence is sensitive, untrusted text: keep it out of clipboard history and cross-device sync.
+            copied = Clipboard.SetContentWithOptions(package, new ClipboardContentOptions { IsAllowedInHistory = false, IsRoamable = false });
+        }
+        catch (Exception)
+        {
+            copied = false;
+        }
+        // Another app can hold the clipboard open; the previous contents then stay in place.
+        CopyStatus.Text = copied ? "" : "Could not copy. The clipboard may be in use; try again.";
     }
 
     private void DetailTabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)

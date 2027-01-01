@@ -336,11 +336,15 @@
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <TextBlock x:Name="DiffCaption" VerticalAlignment="Center" TextWrapping="Wrap"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                        Text="Code diff and agent response for the Run selected on the Runs tab. Untrusted text." />
-                            <Button Grid.Column="1" Click="CopyDiff_Click" AutomationProperties.AutomationId="ComparisonCopyDiff">
+                            <TextBlock Grid.Column="1" x:Name="CopyStatus" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="260"
+                                       Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                                       AutomationProperties.LiveSetting="Assertive" AutomationProperties.AutomationId="ComparisonCopyStatus" />
+                            <Button Grid.Column="2" Click="CopyDiff_Click" AutomationProperties.AutomationId="ComparisonCopyDiff">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon Glyph="&#xE8C8;" FontSize="14" />
                                     <TextBlock Text="Copy" />
