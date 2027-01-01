@@ -5,10 +5,11 @@ namespace ComparisonCore.Tests;
 public sealed class ComparisonDashboardTests
 {
     [Fact]
-    public void PatchLinesAreClassifiedOnlyUntilTheAgentResponseStarts()
+    public void AgentResponseLinesAreNeverClassifiedAsPatchLines()
     {
         var lines = ComparisonDashboard.ClassifyPatch(
-            "diff --git a/x b/x\r\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n context\n--- Agent response ---\n+not a patch\n-also not\n@@ text");
+            "diff --git a/x b/x\r\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n context",
+            "+not a patch\n-also not\n@@ text");
 
         Assert.Equal(
         [
@@ -16,14 +17,24 @@ public sealed class ComparisonDashboardTests
             PatchLineKind.Added, PatchLineKind.Plain, PatchLineKind.File, PatchLineKind.Plain, PatchLineKind.Plain,
             PatchLineKind.Plain
         ], lines.Select(line => line.Kind));
+        Assert.Equal("--- Agent response ---", lines[7].Text);
         Assert.Equal("+not a patch", lines[8].Text);
+    }
+
+    [Fact]
+    public void AResponseMarkerInsideThePatchStaysAPatchLine()
+    {
+        var lines = ComparisonDashboard.ClassifyPatch("@@ -1,2 +1 @@\n--- Agent response ---\n+after", agentResponse: null);
+
+        Assert.Equal([PatchLineKind.Hunk, PatchLineKind.Removed, PatchLineKind.Added], lines.Select(line => line.Kind));
     }
 
     [Fact]
     public void HunkLinesThatLookLikeFileHeadersStayAdditionsAndRemovals()
     {
         var lines = ComparisonDashboard.ClassifyPatch(
-            "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n---counter;\n+++counter;\ndiff --git a/y b/y\n--- a/y\n+++ b/y");
+            "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n---counter;\n+++counter;\ndiff --git a/y b/y\n--- a/y\n+++ b/y",
+            agentResponse: null);
 
         Assert.Equal(
         [

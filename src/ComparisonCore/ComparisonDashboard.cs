@@ -10,22 +10,18 @@ public sealed record PatchLine(string Text, PatchLineKind Kind);
 /// <summary>Display helpers for the results dashboard; every value comes from recorded Runs.</summary>
 public static class ComparisonDashboard
 {
-    private const string AgentResponseMarker = "--- Agent response ---";
+    public const string AgentResponseMarker = "--- Agent response ---";
 
-    /// <summary>Classifies patch lines; lines after the agent response marker are untrusted text and stay plain.</summary>
-    public static ImmutableArray<PatchLine> ClassifyPatch(string text)
+    /// <summary>
+    /// Classifies patch lines, then appends the untrusted agent response (when present) after a marker line. Response lines
+    /// always stay plain, whatever they contain, and the patch's own lines never end the patch.
+    /// </summary>
+    public static ImmutableArray<PatchLine> ClassifyPatch(string patch, string? agentResponse)
     {
         var lines = ImmutableArray.CreateBuilder<PatchLine>();
-        bool patch = true;
         bool hunk = false;
-        foreach (string line in text.ReplaceLineEndings("\n").Split('\n'))
+        foreach (string line in patch.ReplaceLineEndings("\n").Split('\n'))
         {
-            if (line == AgentResponseMarker)
-            {
-                patch = false;
-                lines.Add(new(line, PatchLineKind.File));
-                continue;
-            }
             if (line.StartsWith("diff --git", StringComparison.Ordinal))
             {
                 hunk = false;
@@ -35,8 +31,7 @@ public static class ComparisonDashboard
                 hunk = true;
             }
             // Inside a hunk, "+++x" and "---x" are an added "++x" and a removed "--x", not file headers.
-            lines.Add(new(line, !patch ? PatchLineKind.Plain
-                : line.StartsWith("@@", StringComparison.Ordinal) ? PatchLineKind.Hunk
+            lines.Add(new(line, line.StartsWith("@@", StringComparison.Ordinal) ? PatchLineKind.Hunk
                 : hunk && line.StartsWith('+') ? PatchLineKind.Added
                 : hunk && line.StartsWith('-') ? PatchLineKind.Removed
                 : line.StartsWith("diff --git", StringComparison.Ordinal) || line.StartsWith("+++", StringComparison.Ordinal)
@@ -44,6 +39,11 @@ public static class ComparisonDashboard
                 : line.StartsWith('+') ? PatchLineKind.Added
                 : line.StartsWith('-') ? PatchLineKind.Removed
                 : PatchLineKind.Plain));
+        }
+        if (agentResponse is not null)
+        {
+            lines.Add(new(AgentResponseMarker, PatchLineKind.File));
+            lines.AddRange(agentResponse.ReplaceLineEndings("\n").Split('\n').Select(line => new PatchLine(line, PatchLineKind.Plain)));
         }
         return lines.ToImmutable();
     }

@@ -463,6 +463,7 @@ public sealed partial class MainWindow : Window
         SetDiff("Loading...");
         string eventsText;
         string diffText;
+        string? responseText = null;
         try
         {
             var (events, artifacts) = await Task.Run(() => (workflow.GetEvents(choice.Id), workflow.GetArtifacts(choice.Id)));
@@ -471,7 +472,7 @@ public sealed partial class MainWindow : Window
             diffText = artifacts.CodePatch switch { null => "Not available.", "" => "No code changes.", _ => Preview(artifacts.CodePatch) };
             if (artifacts.Transcript is { } transcript)
             {
-                diffText += $"\n--- Agent response ---\n{Preview(transcript)}";
+                responseText = Preview(transcript);
             }
         }
         catch (Exception exception)
@@ -481,7 +482,7 @@ public sealed partial class MainWindow : Window
         if (!_closeRequested && EventRun.SelectedItem == choice)
         {
             RunEvents.Text = eventsText;
-            SetDiff(diffText);
+            SetDiff(diffText, responseText);
             DiffCaption.Text = $"{choice}. Code diff and agent response; untrusted text.";
         }
 
@@ -723,7 +724,8 @@ public sealed partial class MainWindow : Window
     {
         object? previous = History.SelectedItem;
         var kept = ComparisonDashboard.FilterHistory([.. _historyRows.Select(row => row.Comparison)], HistoryFilter.Text, selected);
-        HistoryRow[] rows = [.. kept.Select(comparison => _historyRows.First(row => row.Comparison.Id == comparison.Id))];
+        var rowsById = _historyRows.ToDictionary(row => row.Comparison.Id);
+        HistoryRow[] rows = [.. kept.Select(comparison => rowsById[comparison.Id])];
         _refreshingHistory = true;
         try
         {
@@ -950,10 +952,10 @@ public sealed partial class MainWindow : Window
         return button;
     }
 
-    private void SetDiff(string text)
+    private void SetDiff(string patch, string? agentResponse = null)
     {
-        _diffText = text;
-        Diff.ItemsSource = DiffLine.Parse(text);
+        _diffText = agentResponse is null ? patch : $"{patch}\n{ComparisonDashboard.AgentResponseMarker}\n{agentResponse}";
+        Diff.ItemsSource = DiffLine.Parse(patch, agentResponse);
     }
 
     private void CopyDiff_Click(object sender, RoutedEventArgs args)

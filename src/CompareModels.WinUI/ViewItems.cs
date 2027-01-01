@@ -34,8 +34,8 @@ public sealed class DiffLine(string text, PatchLineKind kind)
     public string Text { get; } = text;
     public PatchLineKind Kind { get; } = kind;
 
-    internal static List<DiffLine> Parse(string text) =>
-        [.. ComparisonDashboard.ClassifyPatch(text).Select(line => new DiffLine(line.Text, line.Kind))];
+    internal static List<DiffLine> Parse(string patch, string? agentResponse) =>
+        [.. ComparisonDashboard.ClassifyPatch(patch, agentResponse).Select(line => new DiffLine(line.Text, line.Kind))];
 }
 
 public sealed partial class DiffLineTemplateSelector : DataTemplateSelector
