@@ -958,6 +958,7 @@ public sealed partial class MainWindow : Window
         _diffText = agentResponse is null ? patch : $"{patch}\n{ComparisonDashboard.AgentResponseMarker}\n{agentResponse}";
         Diff.ItemsSource = DiffLine.Parse(patch, agentResponse);
         CopyStatus.Text = "";
+        CopyStatus.Visibility = Visibility.Collapsed;
     }
 
     private void CopyDiff_Click(object sender, RoutedEventArgs args)
@@ -976,6 +977,7 @@ public sealed partial class MainWindow : Window
         }
         // Another app can hold the clipboard open; the previous contents then stay in place.
         CopyStatus.Text = copied ? "" : "Could not copy. The clipboard may be in use; try again.";
+        CopyStatus.Visibility = copied ? Visibility.Collapsed : Visibility.Visible;
         if (!copied)
         {
             // The text is identical on repeated failures, so announce each one explicitly.

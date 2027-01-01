@@ -16,7 +16,8 @@
                 <Setter Property="FontSize" Value="12" />
                 <Setter Property="Padding" Value="12,1" />
                 <Setter Property="TextWrapping" Value="NoWrap" />
-                <Setter Property="IsTextSelectionEnabled" Value="True" />
+                <!-- Selection would allow a built-in copy that bypasses Copy's clipboard history and sync exclusions. -->
+                <Setter Property="IsTextSelectionEnabled" Value="False" />
             </Style>
             <local:DiffLineTemplateSelector x:Key="DiffLineSelector">
                 <local:DiffLineTemplateSelector.Plain>
@@ -333,18 +334,21 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
                         <Grid ColumnSpacing="12">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <TextBlock x:Name="DiffCaption" VerticalAlignment="Center" TextWrapping="Wrap"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                        Text="Code diff and agent response for the Run selected on the Runs tab. Untrusted text." />
-                            <TextBlock Grid.Column="1" x:Name="CopyStatus" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="260"
+                            <TextBlock Grid.Row="1" Grid.ColumnSpan="2" x:Name="CopyStatus" TextWrapping="Wrap" Visibility="Collapsed"
                                        Foreground="{ThemeResource SystemFillColorCriticalBrush}"
                                        AutomationProperties.LiveSetting="Assertive" AutomationProperties.AutomationId="ComparisonCopyStatus" />
-                            <Button Grid.Column="2" Click="CopyDiff_Click" AutomationProperties.AutomationId="ComparisonCopyDiff">
+                            <Button Grid.Column="1" Click="CopyDiff_Click" AutomationProperties.AutomationId="ComparisonCopyDiff">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon Glyph="&#xE8C8;" FontSize="14" />
                                     <TextBlock Text="Copy" />
