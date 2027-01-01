@@ -83,7 +83,10 @@ public sealed partial class MainWindow : Window
     {
         bool narrow = args.NewSize.Width < 960;
         HistoryColumn.Width = new GridLength(narrow ? 240 : 320);
-        foreach (var panel in new[] { SummaryPanel, RunsPanel, EvidencePanel, TaskStep, ConfigurationStep, ReviewStep, RunStep })
+        // Results panels keep wrapping text; only their fixed-width Run selector shrinks. Wizard steps cap their content
+        // width, so they can scroll horizontally without turning paragraphs into single lines.
+        EventRun.MinWidth = narrow ? 0 : 420;
+        foreach (var panel in new[] { TaskStep, ConfigurationStep, ReviewStep, RunStep })
         {
             panel.HorizontalScrollBarVisibility = narrow ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
             panel.HorizontalScrollMode = narrow ? ScrollMode.Auto : ScrollMode.Disabled;
