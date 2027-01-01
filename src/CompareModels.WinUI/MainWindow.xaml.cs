@@ -6,6 +6,7 @@ using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
@@ -975,6 +976,11 @@ public sealed partial class MainWindow : Window
         }
         // Another app can hold the clipboard open; the previous contents then stay in place.
         CopyStatus.Text = copied ? "" : "Could not copy. The clipboard may be in use; try again.";
+        if (!copied)
+        {
+            // The text is identical on repeated failures, so announce each one explicitly.
+            FrameworkElementAutomationPeer.CreatePeerForElement(CopyStatus)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }
     }
 
     private void DetailTabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
