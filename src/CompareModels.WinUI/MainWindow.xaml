@@ -91,6 +91,7 @@
                          TextChanged="HistoryFilter_TextChanged" AutomationProperties.Name="Filter Comparisons"
                          AutomationProperties.AutomationId="ComparisonFilter" />
                 <ListView Grid.Row="3" x:Name="History" SelectionChanged="HistoryChanged" Margin="-4,0"
+                          IsItemClickEnabled="True" ItemClick="History_ItemClick"
                           AutomationProperties.Name="Saved Comparisons" AutomationProperties.AutomationId="ComparisonHistory">
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="local:HistoryRow">

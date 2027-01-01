@@ -729,6 +729,15 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    // Selecting an already selected row raises no SelectionChanged, so a click on it must still open its results.
+    private void History_ItemClick(object sender, ItemClickEventArgs args)
+    {
+        if (ReferenceEquals(args.ClickedItem, History.SelectedItem))
+        {
+            ShowDetail();
+        }
+    }
+
     private async void LoadComparison()
     {
         SetDiff("Not available.");
