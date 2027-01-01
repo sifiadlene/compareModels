@@ -736,9 +736,7 @@ public sealed partial class MainWindow : Window
         RunEvents.Text = "Not available.";
         ResultText.Text = "";
         SummaryText.Text = "";
-        Matrix.Children.Clear();
-        Matrix.RowDefinitions.Clear();
-        Matrix.ColumnDefinitions.Clear();
+        ClearDashboard();
         bool selected = History.SelectedItem is HistoryRow;
         RerunButton.IsEnabled = selected && _operation is null;
         ExportButton.IsEnabled = DeleteButton.IsEnabled = selected;
@@ -786,9 +784,26 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void ClearDashboard()
+    {
+        Matrix.Children.Clear();
+        Matrix.RowDefinitions.Clear();
+        Matrix.ColumnDefinitions.Clear();
+        foreach (var value in new[] { KpiRuns, KpiCorrect, KpiTime, KpiTokens })
+        {
+            value.Text = "—";
+        }
+        foreach (var caption in new[] { KpiRunsDetail, KpiCorrectDetail, KpiTimeDetail, KpiTokensDetail })
+        {
+            caption.Text = "";
+        }
+    }
+
     /// <summary>Fills the headline cards and the Task × Configuration grid; every value comes from the recorded Runs.</summary>
     private void BuildDashboard(Comparison comparison, ImmutableArray<Run> runs)
     {
+        // Overlapping loads of the same row can both reach this point, so always rebuild from empty.
+        ClearDashboard();
         var terminal = runs.Where(run => run.Outcome != RunOutcome.InProgress).ToArray();
         KpiRuns.Text = $"{terminal.Length} / {comparison.PlannedRunCount}";
         KpiRunsDetail.Text = runs.Length == 0 ? "No Run was started" : Outcomes(runs);
@@ -839,7 +854,8 @@ public sealed partial class MainWindow : Window
                 var cells = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
                 for (int repetition = 0; repetition < comparison.Repetitions; repetition++)
                 {
-                    cells.Children.Add(Cell(comparison, group.FirstOrDefault(run => run.Repetition == repetition), repetition));
+                    cells.Children.Add(Cell(comparison, group.FirstOrDefault(run => run.Repetition == repetition), repetition,
+                        $"{TaskLabel(comparison, task.Id)}, Configuration {config.Id}"));
                 }
                 Place(cells, row, 1);
 
@@ -860,7 +876,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private Button Cell(Comparison comparison, Run? run, int repetition)
+    private Button Cell(Comparison comparison, Run? run, int repetition, string group)
     {
         (string kind, string glyph, string description) = run switch
         {
@@ -871,7 +887,7 @@ public sealed partial class MainWindow : Window
             { Outcome: RunOutcome.TimedOut } => ("Warning", "\uE823", "TimedOut, no Correctness verdict"),
             _ => ("Neutral", "\uE738", $"{run.Outcome}, no Correctness verdict")
         };
-        string name = $"Repetition {repetition + 1}: {description}";
+        string name = $"{group}, repetition {repetition + 1}: {description}";
         var button = new Button
         {
             Padding = new(0), BorderThickness = new(0), Background = null, IsEnabled = run is not null,
@@ -1029,6 +1045,8 @@ public sealed partial class MainWindow : Window
                 string destination = Path.Combine(folder.Path, $"comparison-{item.Comparison.Id:N}-{DateTime.UtcNow:yyyyMMdd-HHmmssfff}.zip");
                 HistoryStatus.Text = "Exporting local evidence...";
                 CancelExportButton.IsEnabled = true;
+                // Keep the dashboard, and its Cancel export button, visible until the export ends.
+                NewComparisonButton.IsEnabled = false;
                 bool changed = await Task.Run(() =>
                     workflow.ExportRunEvidence(item.Comparison.Id, destination, [], operation.Token));
                 HistoryStatus.Text = $"Saved evidence to {destination}." +
@@ -1069,6 +1087,7 @@ public sealed partial class MainWindow : Window
         finally
         {
             CancelExportButton.IsEnabled = false;
+            NewComparisonButton.IsEnabled = true;
             _confirmation = null;
             _operation = null;
             RerunButton.IsEnabled = History.SelectedItem is HistoryRow;
