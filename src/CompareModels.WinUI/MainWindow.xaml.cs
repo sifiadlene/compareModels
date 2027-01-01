@@ -6,6 +6,7 @@ using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
@@ -956,13 +957,32 @@ public sealed partial class MainWindow : Window
     {
         _diffText = agentResponse is null ? patch : $"{patch}\n{ComparisonDashboard.AgentResponseMarker}\n{agentResponse}";
         Diff.ItemsSource = DiffLine.Parse(patch, agentResponse);
+        CopyStatus.Text = "";
+        CopyStatus.Visibility = Visibility.Collapsed;
     }
 
     private void CopyDiff_Click(object sender, RoutedEventArgs args)
     {
         var package = new DataPackage();
         package.SetText(_diffText);
-        Clipboard.SetContent(package);
+        bool copied;
+        try
+        {
+            // Run evidence is sensitive, untrusted text: keep it out of clipboard history and cross-device sync.
+            copied = Clipboard.SetContentWithOptions(package, new ClipboardContentOptions { IsAllowedInHistory = false, IsRoamable = false });
+        }
+        catch (Exception)
+        {
+            copied = false;
+        }
+        // Another app can hold the clipboard open; the previous contents then stay in place.
+        CopyStatus.Text = copied ? "" : "Could not copy. The clipboard may be in use; try again.";
+        CopyStatus.Visibility = copied ? Visibility.Collapsed : Visibility.Visible;
+        if (!copied)
+        {
+            // The text is identical on repeated failures, so announce each one explicitly.
+            FrameworkElementAutomationPeer.CreatePeerForElement(CopyStatus)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }
     }
 
     private void DetailTabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
