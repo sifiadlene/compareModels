@@ -695,16 +695,8 @@ public sealed partial class MainWindow : Window
 
     private void ApplyHistoryFilter(Guid? selected, bool fallbackToFirst)
     {
-        string filter = HistoryFilter.Text.Trim();
-        var rows = filter.Length == 0 ? _historyRows : [.. _historyRows.Where(row =>
-            row.Comparison.Tasks.Any(task => task.Prompt.Contains(filter, StringComparison.OrdinalIgnoreCase))
-            || row.Comparison.Configurations.Any(config => config.Id.Contains(filter, StringComparison.OrdinalIgnoreCase)))];
-        // A requested Comparison (for example one that just ran) stays listed even when the filter excludes it.
-        if (selected is Guid id && !rows.Any(row => row.Comparison.Id == id)
-            && _historyRows.FirstOrDefault(row => row.Comparison.Id == id) is { } requested)
-        {
-            rows = [requested, .. rows];
-        }
+        var kept = ComparisonDashboard.FilterHistory([.. _historyRows.Select(row => row.Comparison)], HistoryFilter.Text, selected);
+        HistoryRow[] rows = [.. kept.Select(comparison => _historyRows.First(row => row.Comparison.Id == comparison.Id))];
         _refreshingHistory = true;
         try
         {
@@ -801,26 +793,14 @@ public sealed partial class MainWindow : Window
         KpiRuns.Text = $"{terminal.Length} / {comparison.PlannedRunCount}";
         KpiRunsDetail.Text = runs.Length == 0 ? "No Run was started" : Outcomes(runs);
 
-        var perConfiguration = comparison.Configurations.Select(config =>
-        {
-            var finished = terminal.Where(run => run.ConfigurationId == config.Id).ToArray();
-            int passed = finished.Count(run => run.Evaluation?.Correctness == Correctness.Passed);
-            int evaluated = passed + finished.Count(run => run.Evaluation?.Correctness == Correctness.Failed);
-            return (config.Id, passed, evaluated,
-                Time: Median(finished.Select(run => run.Timing?.AgentElapsed?.Ticks)),
-                Tokens: Median(finished.Select(run => run.Usage?.TotalTokens)));
-        }).ToArray();
-        var best = perConfiguration.Where(row => row.evaluated > 0)
-            .OrderByDescending(row => (double)row.passed / row.evaluated).ThenByDescending(row => row.evaluated).FirstOrDefault();
-        KpiCorrect.Text = best.Id is null ? "Not available" : $"{best.passed} / {best.evaluated}";
-        KpiCorrectDetail.Text = best.Id ?? "No Run has a Correctness verdict";
-        var fastest = perConfiguration.Where(row => row.Time is not null).OrderBy(row => row.Time).FirstOrDefault();
-        KpiTime.Text = fastest.Id is null ? "Not available" : RunTelemetryPresentation.Duration(TimeSpan.FromTicks((long)fastest.Time!.Value));
-        KpiTimeDetail.Text = fastest.Id ?? "No agent time was measured";
-        var leanest = perConfiguration.Where(row => row.Tokens is not null).OrderBy(row => row.Tokens).FirstOrDefault();
-        KpiTokens.Text = leanest.Id is null ? "Not available" : Compact(leanest.Tokens!.Value);
-        KpiTokensDetail.Text = leanest.Id is null ? "No token usage was reported"
-            : $"{leanest.Id}; input + output, partial reports included";
+        var headlines = ComparisonDashboard.Headlines(comparison, runs);
+        KpiCorrect.Text = headlines.MostCorrect is { } best ? $"{best.Stats.Passed} / {best.Stats.Evaluated}" : "Not available";
+        KpiCorrectDetail.Text = headlines.MostCorrect?.ConfigurationId ?? "No Run has a Correctness verdict";
+        KpiTime.Text = RunTelemetryPresentation.Duration(headlines.Fastest?.Stats.MedianAgentTime);
+        KpiTimeDetail.Text = headlines.Fastest?.ConfigurationId ?? "No agent time was measured";
+        KpiTokens.Text = headlines.Leanest?.Stats.MedianTokens is decimal tokens ? ComparisonDashboard.CompactTokens(tokens) : "Not available";
+        KpiTokensDetail.Text = headlines.Leanest is { } leanest ? $"{leanest.ConfigurationId}; input + output, partial reports included"
+            : "No token usage was reported";
 
         // Header row, then one row per Task and Configuration.
         string[] headers = ["Configuration", "Repetitions", "Correct", "Median agent time", "Median tokens"];
@@ -844,7 +824,7 @@ public sealed partial class MainWindow : Window
             foreach (var config in comparison.Configurations)
             {
                 var group = runs.Where(run => run.TaskId == task.Id && run.ConfigurationId == config.Id).ToArray();
-                var finished = group.Where(run => run.Outcome != RunOutcome.InProgress).ToArray();
+                var stats = ComparisonDashboard.Stats(group);
                 Matrix.RowDefinitions.Add(new() { Height = GridLength.Auto });
                 var label = new StackPanel { Margin = new(0, 10, 0, 10), VerticalAlignment = VerticalAlignment.Center };
                 label.Children.Add(new TextBlock { Text = config.Id, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
@@ -863,13 +843,9 @@ public sealed partial class MainWindow : Window
                 }
                 Place(cells, row, 1);
 
-                int passed = finished.Count(run => run.Evaluation?.Correctness == Correctness.Passed);
-                int evaluated = passed + finished.Count(run => run.Evaluation?.Correctness == Correctness.Failed);
-                Place(Value(evaluated == 0 ? "Not available" : $"{passed} / {evaluated}"), row, 2);
-                var time = Median(finished.Select(run => run.Timing?.AgentElapsed?.Ticks));
-                Place(Value(time is null ? "Not available" : RunTelemetryPresentation.Duration(TimeSpan.FromTicks((long)time.Value))), row, 3);
-                var tokens = Median(finished.Select(run => run.Usage?.TotalTokens));
-                Place(Value(tokens is null ? "Not available" : Compact(tokens.Value)), row, 4);
+                Place(Value(stats.Evaluated == 0 ? "Not available" : $"{stats.Passed} / {stats.Evaluated}"), row, 2);
+                Place(Value(RunTelemetryPresentation.Duration(stats.MedianAgentTime)), row, 3);
+                Place(Value(stats.MedianTokens is decimal median ? ComparisonDashboard.CompactTokens(median) : "Not available"), row, 4);
                 row++;
             }
         }
@@ -917,16 +893,6 @@ public sealed partial class MainWindow : Window
         }
         return button;
     }
-
-    private static decimal? Median(IEnumerable<long?> values)
-    {
-        var measured = values.OfType<long>().Where(value => value >= 0).Order().ToArray();
-        return measured.Length == 0 ? null
-            : measured[(measured.Length - 1) / 2] + (measured[measured.Length / 2] - measured[(measured.Length - 1) / 2]) / 2m;
-    }
-
-    private static string Compact(decimal value) => value >= 1000
-        ? FormattableString.Invariant($"{value / 1000:0.#}k") : FormattableString.Invariant($"{value:0.#}");
 
     private void SetDiff(string text)
     {

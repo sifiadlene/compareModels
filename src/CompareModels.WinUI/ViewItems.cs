@@ -28,36 +28,14 @@ public sealed class HistoryRow(Comparison comparison)
     internal static string Plural(int count, string noun) => $"{count} {noun}{(count == 1 ? "" : "s")}";
 }
 
-public enum DiffLineKind { Plain, Added, Removed, Hunk, File }
-
 /// <summary>One line of an untrusted patch preview; only its leading character selects the style.</summary>
-public sealed class DiffLine(string text, DiffLineKind kind)
+public sealed class DiffLine(string text, PatchLineKind kind)
 {
     public string Text { get; } = text;
-    public DiffLineKind Kind { get; } = kind;
+    public PatchLineKind Kind { get; } = kind;
 
-    internal static List<DiffLine> Parse(string text)
-    {
-        var lines = new List<DiffLine>();
-        bool patch = true;
-        foreach (string line in text.ReplaceLineEndings("\n").Split('\n'))
-        {
-            if (line == "--- Agent response ---")
-            {
-                patch = false;
-                lines.Add(new(line, DiffLineKind.File));
-                continue;
-            }
-            lines.Add(new(line, !patch ? DiffLineKind.Plain
-                : line.StartsWith("diff --git", StringComparison.Ordinal) || line.StartsWith("+++", StringComparison.Ordinal)
-                    || line.StartsWith("---", StringComparison.Ordinal) ? DiffLineKind.File
-                : line.StartsWith("@@", StringComparison.Ordinal) ? DiffLineKind.Hunk
-                : line.StartsWith('+') ? DiffLineKind.Added
-                : line.StartsWith('-') ? DiffLineKind.Removed
-                : DiffLineKind.Plain));
-        }
-        return lines;
-    }
+    internal static List<DiffLine> Parse(string text) =>
+        [.. ComparisonDashboard.ClassifyPatch(text).Select(line => new DiffLine(line.Text, line.Kind))];
 }
 
 public sealed partial class DiffLineTemplateSelector : DataTemplateSelector
@@ -70,10 +48,10 @@ public sealed partial class DiffLineTemplateSelector : DataTemplateSelector
 
     protected override DataTemplate? SelectTemplateCore(object item) => (item as DiffLine)?.Kind switch
     {
-        DiffLineKind.Added => Added,
-        DiffLineKind.Removed => Removed,
-        DiffLineKind.Hunk => Hunk,
-        DiffLineKind.File => File,
+        PatchLineKind.Added => Added,
+        PatchLineKind.Removed => Removed,
+        PatchLineKind.Hunk => Hunk,
+        PatchLineKind.File => File,
         _ => Plain
     };
 
